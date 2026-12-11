@@ -157,8 +157,498 @@
   },
   "guideline": {
    "stage": "M6",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "65세 이상인 노인에게 지급한다. 다만, 시설 입소자는 그러하지 아니하다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:FAC",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ],
+       "meanings": {
+        "Y": "시설 입소자"
+       }
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "65세 이상인 노인에게 지급한다. 다만, 시설 입소자는 그러하지 아니하다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "EXCEPTION",
+          "when": {
+           "term": "T:FAC",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "65세 이상인 노인에게 지급한다. 다만, 시설 입소자는 그러하지 아니하다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "EXCEPTION",
+          "when": {
+           "term": "T:FAC",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": [],
+     "code": {
+      "rules": [
+       {
+        "id": "c",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        },
+        "entry": "E1"
+       }
+      ],
+      "terms": [
+       {
+        "id": "T:AGE",
+        "domain": "int"
+       },
+       {
+        "id": "T:FAC",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N"
+        ]
+       },
+       {
+        "id": "T:PAY",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       }
+      ],
+      "pairs": [
+       {
+        "guide": {
+         "term": "T:PAY",
+         "value": "Y"
+        },
+        "code": {
+         "term": "T:PAY",
+         "value": "Y",
+         "paths": []
+        }
+       }
+      ]
+     }
+    },
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "65세 이상인 노인에게 지급한다. 다만, 시설 입소자는 그러하지 아니하다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:FAC",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ],
+       "meanings": {
+        "Y": "시설 입소자"
+       }
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "65세 이상인 노인에게 지급한다. 다만, 시설 입소자는 그러하지 아니하다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "65세 이상인 노인에게 지급한다. 다만, 시설 입소자는 그러하지 아니하다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": []
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "넓음",
+      "counterexample": {
+       "what": "넓음",
+       "entry": "E1",
+       "self": {
+        "T:FAC": "Y"
+       }
+      }
+     },
+     {
+      "function": "지침 장부",
+      "verdict": "닫힘",
+      "value": {
+       "닫힘": "1/1",
+       "상태": {
+        "D1#1": "closed"
+       },
+       "규칙": {
+        "D1#1": [
+         "D1#1.r1 GRANT T:PAY=Y",
+         "D1#1.r2 REQUIRE T:PAY=Y",
+         "D1#1.r3 EXCEPTION T:PAY=Y 예외:D1#1.r1"
+        ]
+       }
+      }
+     }
+    ],
+    [
+     {
+      "function": "지침 장부",
+      "verdict": "열림",
+      "value": {
+       "닫힘": "0/1",
+       "상태": {
+        "D1#1": "사람 확인"
+       },
+       "규칙": {},
+       "사유": {
+        "D1#1": [
+         "1회차: 역할: 예외 표지가 있는데 EXCEPTION 규칙이 없음"
+        ]
+       }
+      }
+     }
+    ]
+   ]
   }
  }
 }

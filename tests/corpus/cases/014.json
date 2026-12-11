@@ -64,8 +64,268 @@
   },
   "guideline": {
    "stage": "M6",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "65세 이상인 경우 담당자가 판단하여 지급한다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "65세 이상인 경우 담당자가 판단하여 지급한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "MANUAL",
+           "reason": "담당자 판단"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "65세 이상인 경우 담당자가 판단하여 지급한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "MANUAL",
+           "reason": "담당자 판단"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": [],
+     "code": {
+      "rules": [],
+      "pairs": []
+     }
+    },
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "65세 이상인 경우 담당자가 판단하여 지급한다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "65세 이상인 경우 담당자가 판단하여 지급한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "MANUAL"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "65세 이상인 경우 담당자가 판단하여 지급한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "MANUAL"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": []
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "rule:D1#1.r1",
+      "verdict": "적용 제외",
+      "subtype": [
+       "MANUAL"
+      ]
+     },
+     {
+      "function": "지침 장부",
+      "verdict": "닫힘",
+      "value": {
+       "닫힘": "1/1",
+       "상태": {
+        "D1#1": "closed"
+       },
+       "규칙": {
+        "D1#1": [
+         "D1#1.r1 GRANT T:PAY=Y 대상:MANUAL"
+        ]
+       }
+      }
+     }
+    ],
+    [
+     {
+      "function": "지침 장부",
+      "verdict": "열림",
+      "value": {
+       "닫힘": "0/1",
+       "상태": {
+        "D1#1": "사람 확인"
+       },
+       "규칙": {},
+       "사유": {
+        "D1#1": [
+         "1회차: 규칙 1: target MANUAL에 사유 없음"
+        ]
+       }
+      }
+     }
+    ]
+   ]
   }
  }
 }

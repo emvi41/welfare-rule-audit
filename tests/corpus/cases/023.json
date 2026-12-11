@@ -175,8 +175,319 @@
   },
   "guideline": {
    "stage": "M6",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "guide-1",
+    "documents": [
+     {
+      "id": "D1",
+      "kind": "사업안내",
+      "priority": 1,
+      "effective": "2026-01-01",
+      "pages": [
+       {
+        "page": 1,
+        "text": "가. 지급 대상은 신청자 전원이다.\n나. 지급 대상자에게는 월 800,000원을 지급한다."
+       }
+      ]
+     },
+     {
+      "id": "D2",
+      "kind": "고시",
+      "priority": 2,
+      "effective": "2026-01-01",
+      "pages": [
+       {
+        "page": 1,
+        "text": "기준액은 월 820,556원으로 한다."
+       }
+      ]
+     }
+    ],
+    "glossary": [
+     {
+      "id": "T:AMT",
+      "domain": "money"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ],
+      "meanings": {
+       "Y": "지급",
+       "N": "미지급",
+       "H": "보류"
+      }
+     }
+    ],
+    "profile": {},
+    "answers": {
+     "select": [
+      {
+       "fragment": "가. 지급 대상은 신청자 전원이다.",
+       "class": "규칙 있음"
+      }
+     ],
+     "fill": [
+      {
+       "fragment": "가. 지급 대상은 신청자 전원이다.",
+       "round": 1,
+       "rules": [
+        {
+         "kind": "ELIGIBILITY",
+         "role": "GRANT",
+         "when": true,
+         "then": [
+          {
+           "type": "decide",
+           "term": "T:PAY",
+           "value": "Y"
+          }
+         ],
+         "context": {
+          "program": "T:PRG",
+          "stage": "PAY"
+         },
+         "target": {
+          "value": "SYSTEM"
+         }
+        },
+        {
+         "kind": "ELIGIBILITY",
+         "role": "REQUIRE",
+         "when": true,
+         "then": [
+          {
+           "type": "decide",
+           "term": "T:PAY",
+           "value": "Y"
+          }
+         ],
+         "context": {
+          "program": "T:PRG",
+          "stage": "PAY"
+         },
+         "target": {
+          "value": "SYSTEM"
+         }
+        }
+       ]
+      },
+      {
+       "fragment": "나. 지급 대상자에게는 월 800,000원을 지급한다.",
+       "round": 1,
+       "rules": [
+        {
+         "kind": "CALCULATION",
+         "role": "SET",
+         "when": true,
+         "then": [
+          {
+           "type": "assign",
+           "term": "T:AMT",
+           "value": 800000
+          }
+         ],
+         "context": {
+          "program": "T:PRG",
+          "stage": "PAY"
+         },
+         "target": {
+          "value": "SYSTEM"
+         }
+        }
+       ]
+      },
+      {
+       "fragment": "나. 지급 대상자에게는 월 800,000원을 지급한다.",
+       "round": 2,
+       "rules": [
+        {
+         "kind": "CALCULATION",
+         "role": "SET",
+         "when": true,
+         "then": [
+          {
+           "type": "assign",
+           "term": "T:AMT",
+           "value": 800000
+          }
+         ],
+         "context": {
+          "program": "T:PRG",
+          "stage": "PAY"
+         },
+         "target": {
+          "value": "SYSTEM"
+         }
+        }
+       ]
+      },
+      {
+       "fragment": "기준액은 월 820,556원으로 한다.",
+       "round": 1,
+       "rules": [
+        {
+         "kind": "CALCULATION",
+         "role": "SET",
+         "when": true,
+         "then": [
+          {
+           "type": "assign",
+           "term": "T:AMT",
+           "value": 820556
+          }
+         ],
+         "context": {
+          "program": "T:PRG",
+          "stage": "PAY"
+         },
+         "target": {
+          "value": "SYSTEM"
+         }
+        }
+       ]
+      },
+      {
+       "fragment": "기준액은 월 820,556원으로 한다.",
+       "round": 2,
+       "rules": [
+        {
+         "kind": "CALCULATION",
+         "role": "SET",
+         "when": true,
+         "then": [
+          {
+           "type": "assign",
+           "term": "T:AMT",
+           "value": 820556
+          }
+         ],
+         "context": {
+          "program": "T:PRG",
+          "stage": "PAY"
+         },
+         "target": {
+          "value": "SYSTEM"
+         }
+        }
+       ]
+      }
+     ],
+     "links": []
+    },
+    "confirmations": [],
+    "code": {
+     "rules": [
+      {
+       "id": "c",
+       "side": "code",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": true,
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       },
+       "entry": "E1"
+      },
+      {
+       "id": "ca",
+       "side": "code",
+       "kind": "CALCULATION",
+       "role": "SET",
+       "when": true,
+       "then": [
+        {
+         "type": "assign",
+         "term": "T:AMT",
+         "value": 820556
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       },
+       "entry": "E1"
+      }
+     ],
+     "terms": [
+      {
+       "id": "T:AMT",
+       "domain": "money"
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y",
+        "paths": []
+       }
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@PAY",
+     "verdict": "일치"
+    },
+    {
+     "function": "T:AMT@PAY",
+     "verdict": "일치",
+     "value": {
+      "E1": "일치"
+     }
+    },
+    {
+     "function": "지침 장부",
+     "verdict": "닫힘",
+     "value": {
+      "닫힘": "3/3",
+      "상태": {
+       "D1#1": "closed",
+       "D1#2": "closed",
+       "D2#1": "closed"
+      },
+      "규칙": {
+       "D1#1": [
+        "D1#1.r1 GRANT T:PAY=Y",
+        "D1#1.r2 REQUIRE T:PAY=Y"
+       ],
+       "D1#2": [
+        "D1#2.r1 SET T:AMT=800000 기댐:T:PAY"
+       ],
+       "D2#1": [
+        "D2#1.r1 SET T:AMT=820556 대체:D1#2.r1 기댐:T:PAY"
+       ]
+      }
+     }
+    }
+   ]
   }
  }
 }

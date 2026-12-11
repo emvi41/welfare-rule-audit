@@ -174,8 +174,567 @@
   },
   "guideline": {
    "stage": "M6",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "가. 65세 이상인 노인을 지급 대상으로 한다.\n나. 지급액은 월 820,556원으로 한다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:AMT",
+       "domain": "money"
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "가. 65세 이상인 노인을 지급 대상으로 한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "가. 65세 이상인 노인을 지급 대상으로 한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "나. 지급액은 월 820,556원으로 한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "CALCULATION",
+          "role": "SET",
+          "when": true,
+          "then": [
+           {
+            "type": "assign",
+            "term": "T:AMT",
+            "value": 820556
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "나. 지급액은 월 820,556원으로 한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "CALCULATION",
+          "role": "SET",
+          "when": true,
+          "then": [
+           {
+            "type": "assign",
+            "term": "T:AMT",
+            "value": 820556
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": [],
+     "code": {
+      "rules": [
+       {
+        "id": "c",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        },
+        "entry": "E1"
+       },
+       {
+        "id": "ca",
+        "side": "code",
+        "kind": "CALCULATION",
+        "role": "SET",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "assign",
+          "term": "T:AMT",
+          "value": 820000
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        },
+        "entry": "E1"
+       }
+      ],
+      "terms": [
+       {
+        "id": "T:AGE",
+        "domain": "int"
+       },
+       {
+        "id": "T:AMT",
+        "domain": "money"
+       },
+       {
+        "id": "T:PAY",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       }
+      ],
+      "pairs": [
+       {
+        "guide": {
+         "term": "T:PAY",
+         "value": "Y"
+        },
+        "code": {
+         "term": "T:PAY",
+         "value": "Y",
+         "paths": []
+        }
+       }
+      ]
+     }
+    },
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "가. 65세 이상인 노인을 지급 대상으로 한다.\n나. 지급액은 월 820,556원으로 한다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:AMT",
+       "domain": "money"
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "가. 65세 이상인 노인을 지급 대상으로 한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "가. 65세 이상인 노인을 지급 대상으로 한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "나. 지급액은 월 820,556원으로 한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "CALCULATION",
+          "role": "SET",
+          "when": true,
+          "then": [
+           {
+            "type": "assign",
+            "term": "T:AMT",
+            "value": 820556
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "나. 지급액은 월 820,556원으로 한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "CALCULATION",
+          "role": "SET",
+          "when": true,
+          "then": [
+           {
+            "type": "assign",
+            "term": "T:AMT",
+            "value": 802556
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "PAY"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": []
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "T:PAY=Y@PAY",
+      "verdict": "일치",
+      "warnings": []
+     },
+     {
+      "function": "T:AMT@PAY",
+      "verdict": "값 불일치",
+      "value": {
+       "E1": "값 불일치"
+      }
+     },
+     {
+      "function": "지침 장부",
+      "verdict": "닫힘",
+      "value": {
+       "닫힘": "2/2",
+       "상태": {
+        "D1#1": "closed",
+        "D1#2": "closed"
+       },
+       "규칙": {
+        "D1#1": [
+         "D1#1.r1 GRANT T:PAY=Y",
+         "D1#1.r2 REQUIRE T:PAY=Y"
+        ],
+        "D1#2": [
+         "D1#2.r1 SET T:AMT=820556 기댐:T:PAY"
+        ]
+       }
+      }
+     }
+    ],
+    [
+     {
+      "function": "지침 장부",
+      "verdict": "열림",
+      "value": {
+       "닫힘": "1/2",
+       "상태": {
+        "D1#1": "closed",
+        "D1#2": "사람 확인"
+       },
+       "규칙": {
+        "D1#1": [
+         "D1#1.r1 GRANT T:PAY=Y",
+         "D1#1.r2 REQUIRE T:PAY=Y"
+        ]
+       },
+       "사유": {
+        "D1#2": [
+         "2회차: 규칙 1: 효과 값 802556가 조각 원자에 없음",
+         "2회차: 원자 회계: 수량 820,556원가 규칙에 쓰이지 않음"
+        ]
+       }
+      }
+     }
+    ]
+   ]
   }
  }
 }

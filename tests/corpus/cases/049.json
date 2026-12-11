@@ -4,8 +4,270 @@
  "layers": {
   "guideline": {
    "stage": "M6",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "의료급여 수급자는 지원하지 아니한다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:MED",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ],
+       "meanings": {
+        "Y": "의료급여 수급자"
+       }
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "의료급여 수급자는 지원하지 아니한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "EXCLUDE",
+          "when": {
+           "term": "T:MED",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "의료급여 수급자는 지원하지 아니한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "EXCLUDE",
+          "when": {
+           "term": "T:MED",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": []
+    },
+    {
+     "format": "guide-1",
+     "documents": [
+      {
+       "id": "D1",
+       "kind": "사업안내",
+       "priority": 1,
+       "effective": "2026-01-01",
+       "pages": [
+        {
+         "page": 1,
+         "text": "의료급여 수급자는 지원하지 아니한다."
+        }
+       ]
+      }
+     ],
+     "glossary": [
+      {
+       "id": "T:MED",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ],
+       "meanings": {
+        "Y": "의료급여 수급자"
+       }
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {},
+     "answers": {
+      "select": [],
+      "fill": [
+       {
+        "fragment": "의료급여 수급자는 지원하지 아니한다.",
+        "round": 1,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:MED",
+           "subject": "self",
+           "op": "=",
+           "value": "N"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "의료급여 수급자는 지원하지 아니한다.",
+        "round": 2,
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:MED",
+           "subject": "self",
+           "op": "=",
+           "value": "N"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          },
+          "target": {
+           "value": "SYSTEM"
+          }
+         }
+        ]
+       }
+      ],
+      "links": []
+     },
+     "confirmations": []
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "지침 장부",
+      "verdict": "닫힘",
+      "value": {
+       "닫힘": "1/1",
+       "상태": {
+        "D1#1": "closed"
+       },
+       "규칙": {
+        "D1#1": [
+         "D1#1.r1 EXCLUDE T:PAY=Y"
+        ]
+       }
+      }
+     }
+    ],
+    [
+     {
+      "function": "지침 장부",
+      "verdict": "열림",
+      "value": {
+       "닫힘": "0/1",
+       "상태": {
+        "D1#1": "사람 확인"
+       },
+       "규칙": {},
+       "사유": {
+        "D1#1": [
+         "1회차: 규칙 1: 코드 값 T:MED=N의 뜻이 조각에 없음",
+         "1회차: 역할: 금지 양태가 있는데 EXCLUDE·효과 reject 규칙이 없음"
+        ]
+       }
+      }
+     }
+    ]
+   ]
   }
  }
 }

@@ -5,7 +5,8 @@
 - `db`: 오라클 MCP 중계 기록(`db-case-1`, `dbsnap.run_transcript`) 또는 GitLab 트리·파일 중계(`gitlab-relay-1`) (M2).
 - `code`: 연결(`code-link-1`, M3)·경로 조건과 상태 쓰기(`code-1`, M4).
 - `align`: 정렬 전 묶음과 정렬 근거(`align-1`, M5, `align.run`).
-- 다른 층(guideline·report)은 그 단계(M6·M7)에서 더한다.
+- `guideline`: 문서 등록부·쪽 글·대역 판단 답(`guide-1`, M6, `guidepath.run`). 판정 끝에 `지침 장부` 한 줄.
+- 다른 층(report)은 그 단계(M7)에서 더한다.
 """
 from __future__ import annotations
 
@@ -36,6 +37,9 @@ def run(layer: str, data):
     if layer == "align" and _fmt(data) == "align-1":
         from . import align
         return align.run(data)
+    if layer == "guideline" and _fmt(data) == "guide-1":
+        from . import guidepath
+        return guidepath.run(data)
     raise NotYet(f"{layer} 층 실행기는 아직 없음")
 
 

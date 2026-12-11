@@ -1,0 +1,31 @@
+{
+  "_doc": "지침 표지 집합 기본값(설계도 §8.2 guide-markers). 프로필 guide_markers의 같은 칸이 있으면 그 칸을 통째로 바꾼다. 패턴은 정규식이다.",
+  "words": {
+    "exception_word": ["다만", "단\\s*,", "그러하지\\s*아니하다", "제외", "예외", "불구하고"],
+    "restrict": ["에\\s*한하여", "에\\s*한한다", "에\\s*한정(?:하여|한다)", "(?:인|한)\\s*자만"],
+    "prohibition": ["(?:하|되|지급하|지원하|인정하)지\\s*아니한다", "(?:하|되)지\\s*않는다"],
+    "condition": ["인\\s*경우", "경우에는", "에\\s*해당하는\\s*자"],
+    "enumeration": ["다음\\s*각\\s*호", "어느\\s*하나에\\s*해당"],
+    "ambiguous_role": ["관계없이", "불문하고", "포함한다"]
+  },
+  "fill": ["quantity", "comparison", "exception", "modality", "exception_word", "restrict", "prohibition",
+           "condition", "enumeration", "ambiguous_role"],
+  "risk": ["quantity", "comparison", "exception", "exception_word", "restrict", "prohibition",
+           "modality:PROHIBITION", "modality:OBLIGATION", "ambiguous_role"],
+  "role_checks": [
+    {"pattern": "그러하지\\s*아니하다|다만", "roles": ["EXCEPTION"], "why": "예외 표지"},
+    {"pattern": "제외", "roles": ["EXCLUDE", "EXCEPTION"], "why": "제외 표지"},
+    {"marker": "restrict", "roles": ["REQUIRE"], "why": "한정 표지"},
+    {"marker": "prohibition", "roles": ["EXCLUDE"], "effects": ["reject"], "why": "금지 양태"},
+    {"marker": "modality:PROHIBITION", "roles": ["EXCLUDE"], "effects": ["reject"], "why": "금지 양태"}
+  ],
+  "subject_words": {},
+  "drop": ["^\\s*[-–]?\\s*\\d{1,4}\\s*[-–]?\\s*$"],
+  "outline": [
+    {"level": 1, "pattern": "^\\s*(?:제\\s*\\d+\\s*장|[IVX]+\\.)"},
+    {"level": 2, "pattern": "^\\s*\\d{1,2}\\.(?!\\d)"},
+    {"level": 3, "pattern": "^\\s*[가-하]\\."},
+    {"level": 4, "pattern": "^\\s*\\(\\d{1,2}\\)"},
+    {"level": 5, "pattern": "^\\s*[①-⑳]"}
+  ]
+}
