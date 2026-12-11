@@ -220,6 +220,27 @@ class _Ognl:
 
 # ================================================================ 코드 쪽
 
+class _Lru(dict):
+    """크기 상한이 있는 캐시. 읽거나 넣을 때 맨 뒤로 옮기고, 넘치면 가장 오래 안 쓴 것을 버린다.
+    값은 다시 만들 수 있는 것(소스 글자·파싱 결과)만 넣으므로 버려도 출력은 같다."""
+
+    def __init__(self, cap):
+        super().__init__()
+        self.cap = max(1, int(cap))
+
+    def __getitem__(self, k):
+        v = super().pop(k)
+        super().__setitem__(k, v)
+        return v
+
+    def __setitem__(self, k, v):
+        if k in self:
+            super().pop(k)
+        super().__setitem__(k, v)
+        while len(self) > self.cap:
+            super().pop(next(iter(self)))
+
+
 class CodeSide:
     def __init__(self, graph, read, gloss: Glossary, profile: dict, platform: dict, db: dict | None = None,
                  cfg: dict | None = None):
@@ -227,7 +248,7 @@ class CodeSide:
         platform: 플랫폼 프로필(이름 → 값), db: 테이블 명세(§9.9), cfg: 경로 수·깊이·변형 수 상한."""
         self.g, self.read, self.gloss, self.profile, self.plat = graph, read, gloss, profile, platform
         self.db = db or {}
-        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64}, **(cfg or {}))
+        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64, "source_cache": 512}, **(cfg or {}))
         rb = profile.get("row_binding") or {}
         self.keys = {norm_name(k) for k in rb.get("applicant_keys", ())}
         # 가구원 테이블(§9.6 술어 주체): 관계 코드 열·본인 관계 코드·구성원 정의 술어·관계 이름·1인 관계는 프로필 값
@@ -242,7 +263,8 @@ class CodeSide:
         self.pending_unresolved: list = []
         self._meta_sink = None
         self.extra_paths: list = []
-        self._srcs, self._texts, self._fns, self._stmts = {}, {}, {}, {}
+        n = self.cfg["source_cache"]                # 파싱한 소스는 상한까지만 들고 오래된 것부터 버림(전체 규모 메모리)
+        self._srcs, self._texts, self._fns, self._stmts = _Lru(n), _Lru(n), _Lru(n), {}
         self.ledger: list = []                     # 미해석·근사(장부, §9.10)
         self.stats = {"entries": 0, "trails": 0, "effects": 0, "variants": 0, "unresolved_writes": 0,
                       "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
@@ -1443,6 +1465,7 @@ class CodeSide:
         raw = []
         for entry in self.entries():
             self.stats["entries"] += 1
+            self._rx_cache = {}                              # 열쇠에 진입점이 들어 있어 다른 진입점엔 안 맞음
             ctx = self.context(entry)
             if ctx is None or "program" not in ctx:
                 self.stats["context_unknown"] += 1
