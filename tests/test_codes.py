@@ -1,8 +1,12 @@
 """Common codes from ssis-api (WiseMeta) and non-numeric values as sets (review M4)."""
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rulekit import api, compare as C, terms as T
 
@@ -58,6 +62,24 @@ class CodeTest(unittest.TestCase):
         f.write_text(json.dumps([{"x": 1, "cdValNm": "생계급여"}]), encoding="utf-8")
         with self.assertRaises(T.TermError):
             api.terms_import(self.work, str(f), kind="code")
+
+
+class EffectTest(unittest.TestCase):
+    """Review M4: a code rule is the negated branch only when the effect has two values."""
+    def pair(self, gv, cv, d=None):
+        from test_rule_checks import _Dict
+        g = {"rule_id": "G-1", "atoms": [{"item": "STD:A", "op": "<=", "value": 100}], "effect": {"item": "STD:E", "value": gv}}
+        c = {"rule_id": "C-1", "atoms": [{"item": "STD:A", "op": ">", "value": 100}], "effect": {"item": "STD:E", "value": cv}}
+        return C.compare_pair(d or _Dict(), g, c, C.Snapshot([]))
+
+    def test_two_valued_effects_negate(self):
+        for gv, cv in ((True, False), ("충족", "미충족"), ("Y", "N")):
+            p = self.pair(gv, cv)
+            self.assertEqual((p["effect"], p["verdict"]), ("opposite", "일치"), (gv, cv))
+
+    def test_third_value_is_not_a_negation(self):
+        p = self.pair("지급", "지급정지")
+        self.assertEqual((p["effect"], p["verdict"]), ("other_value", "다른 효과"))
 
 
 if __name__ == "__main__":

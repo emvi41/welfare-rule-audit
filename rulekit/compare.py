@@ -472,7 +472,30 @@ def _effect_relation(d, g, c) -> tuple[str, dict | None]:
         return "other_item", None
     if str(ge.get("value")) == str(ce.get("value")):
         return "same", None
-    return "opposite", None
+    # 'opposite' only when the effect has two values (review M4): true/false, a known pair such as 충족/미충족,
+    # or a common code group with exactly two codes. 지급 against 지급정지 is another value, not the negation.
+    if _two_valued(d, ge, ce):
+        return "opposite", None
+    return "other_value", None
+
+
+_PAIRS = [("충족", "미충족"), ("적합", "부적합"), ("가능", "불가능"), ("가능", "불가"), ("해당", "비해당"),
+          ("대상", "비대상"), ("대상", "제외"), ("인정", "불인정"), ("승인", "불승인"), ("y", "n"), ("예", "아니오")]
+
+
+def _two_valued(d, ge, ce) -> bool:
+    gv, cv = ge.get("value"), ce.get("value")
+    if isinstance(gv, bool) and isinstance(cv, bool):
+        return True
+    a, b = T.korean_key(str(gv)), T.korean_key(str(cv))
+    if {a, b} in [{"true", "false"}] or any({a, b} == {T.korean_key(x), T.korean_key(y)} for x, y in _PAIRS):
+        return True
+    grp = d.code_group(ce.get("item"), ce.get("code_group")) if hasattr(d, "code_group") else None
+    codes = d.codes.get(grp, {}).get("codes", {}) if grp else {}
+    if len(codes) == 2:
+        names = {T.korean_key(v) for v in codes.values()} | {T.korean_key(k) for k in codes}
+        return a in names and b in names
+    return False
 
 
 def compare_pair(d, g, c, snap) -> dict:
@@ -486,6 +509,11 @@ def compare_pair(d, g, c, snap) -> dict:
     c_atoms = list(enumerate(c.get("atoms", []) or []))
     if rel == "other_item":
         out["verdict"] = "다른 효과"  # same input item, decides something else: context, not this rule's implementation
+        return out
+    if rel == "other_value":
+        # same item, a third value (지급 vs 지급정지): neither the same rule nor its else branch
+        out["verdict"] = "다른 효과"
+        out["effect_values"] = {"guideline": (g.get("effect") or {}).get("value"), "code": (c.get("effect") or {}).get("value")}
         return out
     if rel == "opposite" and len(c_atoms) != 1:
         out["unresolved"].append({"side": "code", "reason": "효과가 반대인 여러 조건 규칙은 조건의 부정을 정할 수 없습니다(사람 확인)",

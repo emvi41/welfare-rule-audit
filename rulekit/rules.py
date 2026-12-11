@@ -188,6 +188,13 @@ def fill_code_rule(rule: dict, atom_get) -> list[str]:
         atom = atom_get(cid) if atom_get else None
         if atom is None:
             continue  # reported as a missing atom
+        lines = (rule.setdefault("source", {})).setdefault("atom_lines", {})
+        if cid not in lines:
+            lines[cid] = atom.get("line")
+        elif re.search(r"~[0-9a-f]{4}\.\d+$", cid) and lines[cid] != atom.get("line"):
+            p.append(f"{where}: 같은 글자·같은 분기의 원자가 여럿인 {cid}의 줄이 {lines[cid]}에서 {atom.get('line')}로 "
+                     "바뀌었습니다. 같은 조건을 가리키는지 원자를 다시 보고, 맞으면 source.atom_lines에서 그 원자를 지우고 규칙을 다시 넣습니다")
+            continue
         d = derive_code_atom(atom, a.get("code_side"), a.get("code_branch"))
         if d["problems"]:
             p += [f"{where}: {x}" for x in d["problems"]]
@@ -485,18 +492,24 @@ def check_all(work) -> dict:
     d = T.Dictionary.load(work)
     led = store.read_json(store.path(work, "guideline_ledger"), {"fragments": []})
     fragments = {f["id"]: f for f in led.get("fragments", [])}
-    code_atoms = {a["id"]: a for a in store.read_jsonl(store.path(work, "code_atoms"))}
-    atom_ids = set(code_atoms)
     cfg = B.load_config(work)
     g = store.read_jsonl(store.path(work, "guideline_rules"))
     c = store.read_jsonl(store.path(work, "code_rules"))
     problems, ids = [], {}
+    all_ids = {q.get("rule_id") for q in g + c}
+    # atoms through the SQLite index, never the whole ledger in memory (review M5: 100,000-file sources)
+    from .codeatoms import AtomIndex
+    with AtomIndex(work) as idx:
+        for r in g + c:
+            for msg in check(r, dictionary=d, fragments=fragments, atom_ids=idx, cfg=cfg, atom_get=idx.get):
+                problems.append({"rule_id": r.get("rule_id"), "problem": msg})
     for r in g + c:
-        for msg in check(r, dictionary=d, fragments=fragments, atom_ids=atom_ids, cfg=cfg, atom_get=code_atoms.get):
-            problems.append({"rule_id": r.get("rule_id"), "problem": msg})
         rid = r.get("rule_id")
+        if r.get("revision_rejected"):
+            problems.append({"rule_id": rid, "problem": "고친 판이 반려되어 이전 판이 남아 있습니다(revision_rejected). "
+                                                        "고친 판을 다시 넣어 통과시키기 전에는 대조하지 않습니다"})
         for x in r.get("exceptions") or []:
-            if x not in {q.get("rule_id") for q in g + c}:
+            if x not in all_ids:
                 problems.append({"rule_id": rid, "problem": f"exceptions의 규칙 {x}가 없습니다"})
         if rid in ids:
             problems.append({"rule_id": rid, "problem": "같은 rule_id가 두 번 있습니다"})

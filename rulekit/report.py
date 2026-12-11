@@ -556,6 +556,19 @@ def _state_html(summary: dict) -> str:
             + "".join(f"<li>{_e(x)}</li>" for x in lines) + "</ul></div>")
 
 
+def _ranges(pages) -> str:
+    """[1,2,3,7,8] -> '1-3, 7-8쪽'."""
+    ps = sorted({int(x) for x in pages})
+    out, start = [], None
+    for i, x in enumerate(ps):
+        if start is None:
+            start = x
+        if i + 1 == len(ps) or ps[i + 1] != x + 1:
+            out.append(f"{start}" if start == x else f"{start}-{x}")
+            start = None
+    return ", ".join(out) + "쪽"
+
+
 def build(work) -> str:
     g = _gather(work)
     rows, summary = g["rows"], g["summary"]
@@ -594,6 +607,16 @@ def build(work) -> str:
                   f"소스에서 찾은 진입점 {scope.get('entries_in_source', 0)} · 닿은 진입점 {len(scope.get('entries_reached') or [])} · "
                   f"진입점에서 닿지 않는 데이터 접근 {len(scope.get('touching_unreached') or [])}") if scope else "코드 범위 없음"
 
+    led = store.read_json(store.path(work, "guideline_ledger"), {}) or {}
+    ranges = []
+    for doc, info in sorted((led.get("docs") or {}).items()):
+        pr, cnt = info.get("page_range"), info.get("page_count")
+        what = (f"{pr}쪽" if isinstance(pr, str) else _ranges(pr)) if pr else "전체"
+        ranges.append(f"{doc or '지침'}: {what}" + (f" (문서 {cnt}쪽 중)" if cnt else ""))
+    range_line = "지침 감사 범위 " + (" · ".join(ranges) if ranges else "모름") + \
+        " (범위 밖 쪽은 대조하지 않았습니다)" if any((i or {}).get("page_range") for i in (led.get("docs") or {}).values()) \
+        else "지침 감사 범위 " + (" · ".join(ranges) if ranges else "모름")
+
     data = {"rows": rows, "color": COLOR, "order": FAMILY_ORDER}
     data_json = (json.dumps(data, ensure_ascii=False).replace("&", "\\u0026").replace("<", "\\u003c")
                  .replace(">", "\\u003e"))
@@ -607,7 +630,7 @@ def build(work) -> str:
 <section><h2>한눈에</h2><div class="kpis">{kpis}</div><p class="muted">{_e(sub_note)}</p>
 {_svg_direction_bars(gc, cc)}</section>
 <section><h2>어디까지 봤나</h2><div class="grid2">{_svg_funnel("지침", g["g_funnel"])}{_svg_funnel("소스", g["c_funnel"])}</div>
-<p class="muted">{_e(scope_line)}</p></section>
+<p class="muted">{_e(range_line)}</p><p class="muted">{_e(scope_line)}</p></section>
 <section><h2>지침의 어디에서 나왔나</h2><p class="muted">쪽마다 그 쪽을 인용한 규칙의 가장 나쁜 판정 색입니다. 아래 검은 표시는 사람이 볼 쪽(OCR 보류·글자 수 측정 없음·불일치)입니다. 쪽을 누르면 그 쪽의 규칙만 봅니다.</p>
 {_svg_page_strip(g["page_list"], g["page_worst"], g["flags"])}</section>
 <section><div class="grid2"><div><h2>규칙 유형별 판정</h2>{_svg_heatmap([r for r in rows if r["d"] == "g"])}</div>

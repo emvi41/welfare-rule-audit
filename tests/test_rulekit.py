@@ -354,6 +354,7 @@ class CompareTest(Base):
         html = Path(api.report_build(self.work)["report"]).read_text(encoding="utf-8")
         self.assertIn("적용 제외", html)
         self.assertIn("3044848", html)
+        self.assertIn("지침 감사 범위 지침: 77쪽", html)
         # one self-contained file: no external script/style/image, embedded data parses
         import re, json as _j
         self.assertIsNone(re.search(r'(?:src|href)\s*=\s*["\']?(?:https?:)?//', html))

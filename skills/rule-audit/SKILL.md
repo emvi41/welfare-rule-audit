@@ -106,8 +106,8 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - 참조 표지: `ref:<조각ID>`, `ref:page:<쪽>`(두 번째 문서면 `ref:page:<문서>/<쪽>`), 장부 밖 법령·고시는 `ref:external:<이름>`.
    - 규칙에 넣지 않는 표지는 `"explained: 예시 금액"`처럼 사유를 쓴다. `non_rule` 조각에 수량·비교어·예외어가 있으면 하나하나 `explained:`로 닫는다.
 8. `RK guideline coverage`가 `complete: true`가 될 때까지 2~7을 되풀이한다. `page_states`도 비어야 한다:
-   - `missing_pages`(쪽 번호 빠짐), `unmeasured_pages`(글자 수를 잴 수 없음), `held_pages`(OCR 품질 미달), `char_accounting_mismatch_pages`(조각 글자 합 ≠ 잰 글자 수).
-   - 이 쪽들은 **사람이** PDF 원본을 보고 확인한다. 너는 확인하지 않는다. 사람이 확인했다고 말하면 그 사람 이름으로 기록한다:
+   - `missing_source_pages`(쪽 번호 빠짐), `blank_pages`(글자가 하나도 없음), `unmeasured_pages`(글자 수를 잴 수 없음), `held_pages`(OCR 품질 미달), `char_accounting_mismatch_pages`(조각 글자 합 ≠ 잰 글자 수), `page_count_unknown_docs`(문서 전체 쪽 수를 모름: `--page-count`), `pages_beyond_count`(전체 쪽 수보다 큰 쪽).
+   - 이 쪽들은 **사람이** PDF 원본을 보고 확인한다. 너는 확인하지 않고 확인 명령도 실행하지 않는다. 사람이 콘솔에서 직접 친다(화면의 숫자를 입력해야 기록된다; 파이프·모델 이름은 거절):
      `RK guideline confirm-page --page 77 --kind checked --reason "원본과 대조" --by <이름>` (`no_text`: 글자 없는 쪽, `unmeasured_ok`: 잴 수 없는 전사본). 품질 미달 쪽은 `checked`만 된다. 쪽 글자가 바뀌면 확인은 무효가 된다.
 
 지침 규칙 예:

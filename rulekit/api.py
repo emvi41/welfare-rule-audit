@@ -172,6 +172,10 @@ def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, p
     return out
 
 
+_MODEL_NAME = re.compile(r"qwen|claude|gpt|gemini|llama|codex|model|\bai\b|assistant|agent|\bbot\b|llm|auto|system|"
+                         r"큐웬|퀜|클로드|모델|에이전트|자동|시스템|도구|인공지능", re.I)
+
+
 def guideline_confirm_page(work, page, kind, reason, by, doc=""):
     """A person's confirmation of one page, for its text as it is now (a later re-extraction that changes the
     page text voids it). kind: checked (read against the page image) | no_text (the page has no text to
@@ -180,6 +184,8 @@ def guideline_confirm_page(work, page, kind, reason, by, doc=""):
         return {"ok": False, "error": f"kind는 {G.CONFIRM_KINDS} 중 하나"}
     if not (reason or "").strip() or not (by or "").strip():
         return {"ok": False, "error": "reason과 by(확인한 사람)가 필요합니다"}
+    if _MODEL_NAME.search(str(by)):
+        return {"ok": False, "error": f"by는 확인한 사람의 이름입니다(모델·프로그램 이름 거절): {by}"}
     led = store.read_json(store.path(work, "guideline_ledger"), {"pages": [], "docs": {}})
     page = int(page)
     row = next((p for p in led["pages"] if p.get("doc", "") == (doc or "") and p["page"] == page), None)
@@ -354,9 +360,39 @@ def rules_put(work, rules):
             accepted[r["stage"]].append(r)
     if atom_index is not None:
         atom_index.close()
+    for st in ("guideline", "code"):
+        for r in accepted[st]:
+            r.pop("revision_rejected", None)
     n = _upsert(store.path(work, "guideline_rules"), accepted["guideline"], "rule_id")
     n += _upsert(store.path(work, "code_rules"), accepted["code"], "rule_id")
-    return {"ok": not rejected, "saved": n, "rejected": rejected, "problems": problems, "term_problems": term_problems}
+    # Review M7: a rejected revision of a rule already stored must not leave the old version looking settled.
+    # The stored rule is marked and `rules check` (hence compare) treats it as an open problem until a
+    # revision is accepted.
+    stale = _mark_rejected_revisions(work, rows, rejected, problems + term_problems)
+    return {"ok": not rejected, "saved": n, "rejected": rejected, "problems": problems, "term_problems": term_problems,
+            **({"stored_version_kept_but_marked": stale} if stale else {})}
+
+
+def _mark_rejected_revisions(work, rows, rejected, problems) -> list:
+    if not rejected:
+        return []
+    by_rule = {}
+    for p in problems:
+        by_rule.setdefault(p.get("rule_id"), []).append(p.get("problem") or f"용어 {p.get('where')}: {p.get('value')}")
+    marked = []
+    for key in ("guideline_rules", "code_rules"):
+        path = store.path(work, key)
+        cur = store.read_jsonl(path)
+        changed = False
+        for r in cur:
+            rid = r.get("rule_id")
+            if rid in rejected:
+                r["revision_rejected"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "problems": by_rule.get(rid, [])[:20]}
+                marked.append(rid)
+                changed = True
+        if changed:
+            store.write_jsonl(path, cur)
+    return marked
 
 
 def rules_check(work):
@@ -496,3 +532,23 @@ def _upsert(p, rows, key) -> int:
             cur.append(r)
     store.write_jsonl(p, cur)
     return len(rows)
+
+
+# ----- one writer at a time per work folder (re-review minor: jsonl writes had no lock)
+def _locked(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def run(work, *a, **k):
+        try:
+            with store.work_lock(work):
+                return fn(work, *a, **k)
+        except store.LockTimeout as e:
+            return {"ok": False, "error": str(e)}
+    return run
+
+
+for _name in ("terms_import", "terms_add", "terms_alias", "terms_promote", "terms_check", "guideline_ingest",
+              "guideline_confirm_page", "guideline_assign", "code_db_source_put", "code_source_put", "code_scope",
+              "code_mark", "rules_put", "db_snapshot_put", "mcp_tools_put", "compare_run", "report_build"):
+    globals()[_name] = _locked(globals()[_name])

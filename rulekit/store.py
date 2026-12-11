@@ -7,7 +7,9 @@ modification times).
 from __future__ import annotations
 
 import hashlib
+import contextlib
 import json
+import time
 import os
 import re
 import unicodedata
@@ -77,8 +79,65 @@ def write_if_changed(p: str | os.PathLike, text: str) -> bool:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")  # two processes writing the same file never share a tmp
     tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, p)
+    for i in range(50):  # Windows refuses to replace a file another process is reading at that moment
+        try:
+            os.replace(tmp, p)
+            break
+        except PermissionError:
+            if i == 49:
+                raise
+            time.sleep(0.1)
     return True
+
+
+class LockTimeout(RuntimeError):
+    pass
+
+
+_held: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def work_lock(work, timeout: float = 60.0, stale_after: float = 600.0):
+    """One writer at a time in a work folder (re-review: jsonl writes had no lock). The MCP server, a background
+    job and a command line can run together; each read-modify-write of the ledgers happens under this lock.
+    Re-entrant in one process. A lock file older than stale_after (a killed process) is taken over."""
+    key = str(Path(work).resolve())
+    if _held.get(key):
+        _held[key] += 1
+        try:
+            yield
+        finally:
+            _held[key] -= 1
+        return
+    lp = Path(work) / ".rulekit.lock"
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(str(lp), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f"{os.getpid()} {time.time():.0f}".encode())
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lp.stat().st_mtime > stale_after:
+                    lp.unlink()
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.monotonic() > end:
+                raise LockTimeout(f"작업 폴더를 다른 명령이 쓰고 있습니다({lp}). 잠시 뒤 다시 합니다") from None
+            time.sleep(0.1)
+    _held[key] = 1
+    try:
+        yield
+    finally:
+        _held.pop(key, None)
+        try:
+            lp.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def write_json(p: str | os.PathLike, obj) -> bool:

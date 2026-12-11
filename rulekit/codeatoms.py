@@ -31,12 +31,15 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-9"
+PARSER_VERSION = "atoms-10"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
                    # third-party script libraries copied into web folders: not the audited business code
-                   "*/ckeditor/*", "*/codemirror/*", "*jquery*", "*/bootstrap/*", "*/lodash*", "*/moment*"]
+                   # (only .js names or library folders: '*/moment*' also hid MomentService.java on Windows, where
+                   # fnmatch ignores case)
+                   "*/ckeditor/*", "*/codemirror/*", "*/jquery/*", "*/jquery*.js", "*/jquery-ui/*", "*/bootstrap/*",
+                   "*/lodash/*", "*/lodash*.js", "*/moment/*", "*/moment*.js"]
 REL_OPS = {"<", "<=", ">", ">=", "==", "!=", "===", "!=="}
 ARITH_OPS = {"+", "-", "*", "/", "%"}
 BIG_ARITH = {"multiply", "divide", "setScale", "subtract", "add", "remainder", "pow", "negate", "abs", "movePointLeft",
@@ -1250,14 +1253,34 @@ def stable_ids(r: dict, rel: str) -> None:
     """Atom IDs from what the atom is, not where it sits: <file>:<owner>:<kind>:<hash of the normalized text>,
     with ~2, ~3 for repeats inside the same owner. Editing other lines of the file keeps the IDs; the line
     number stays a field."""
-    seen = {}
+    import json as _json
+    bases = []
     for a in r.get("atoms", []):
         owner = a["owner"].split(":", 1)[-1]
         if owner.startswith(rel):
             owner = owner[len(rel):] or "(file)"
-        base = f"{rel}:{owner}:{a['kind']}:" + store.fingerprint(f"{a['op']}|{a['text']}", 8)
-        seen[base] = seen.get(base, 0) + 1
-        a["id"] = base if seen[base] == 1 else f"{base}~{seen[base]}"
+        bases.append(f"{rel}:{owner}:{a['kind']}:" + store.fingerprint(f"{a['op']}|{a['text']}", 8))
+    count = {}
+    for b in bases:
+        count[b] = count.get(b, 0) + 1
+    # The same text twice in one owner: every copy is told apart by its branch (then/else, logic, context), so
+    # removing one copy does not hand its ID to another (review: '~n' shifted). Copies that are the same even
+    # there keep a number; a code rule that cites one records its line and is re-checked when it moves.
+    sub, seen = {}, {}
+    for a, b in zip(r.get("atoms", []), bases):
+        if count[b] == 1:
+            a["id"] = b
+            continue
+        ctx = store.fingerprint(_json.dumps([a.get("cond"), a.get("context")], ensure_ascii=False, sort_keys=True), 4)
+        k = f"{b}~{ctx}"
+        sub[k] = sub.get(k, 0) + 1
+        a["_k"] = k
+    for a in r.get("atoms", []):
+        k = a.pop("_k", None)
+        if k is None:
+            continue
+        seen[k] = seen.get(k, 0) + 1
+        a["id"] = k if sub[k] == 1 else f"{k}.{seen[k]}"
 
 
 _DB_TYPE_EXT = {"PACKAGE BODY": "pkb", "PACKAGE": "pks", "FUNCTION": "fnc", "PROCEDURE": "prc", "TRIGGER": "trg",

@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--kind", choices=["term", "word", "code"], default="term", help="code=공통코드(그룹·코드값·뜻)")
     x.add_argument("--map", action="append", help="필드 지정, 예: name=stndTrmNm (여러 번)")
     x = t.add_parser("codes", help="가져온 공통코드 보기")
-    x.add_argument("--group")
+    x.add_argument("--group", dest="code_group")
     x = t.add_parser("resolve", help="말·식별자를 용어 ID로")
     x.add_argument("words", nargs="+")
     x = t.add_parser("add", help="임시 용어(PRJ-) 등록")
@@ -155,11 +155,29 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _confirm_page_by_person(ns) -> dict:
+    """Review M6: a page confirmation is a person's act. The command asks at the keyboard for a code it shows;
+    piped or redirected input (a model running the command) is refused, and the MCP server has no such tool."""
+    import secrets
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return {"ok": False, "error": "쪽 확인은 사람이 콘솔에서 직접 입력합니다(입력이 파이프·파일이라 거절)"}
+    code = f"{secrets.randbelow(9000) + 1000}"
+    print(f"{ns.doc + '/' if ns.doc else ''}{ns.page}쪽을 '{ns.kind}'로 확인한 사람: {ns.by}. "
+          f"원본과 대조했으면 이 숫자를 입력하세요: {code}", file=sys.stderr)
+    try:
+        typed = input().strip()
+    except EOFError:
+        typed = ""
+    if typed != code:
+        return {"ok": False, "error": "확인 숫자가 다릅니다. 기록하지 않았습니다"}
+    return api.guideline_confirm_page(ns.work, ns.page, ns.kind, ns.reason, ns.by, ns.doc)
+
+
 def dispatch(ns) -> dict:
     w, g, c = ns.work, ns.group, getattr(ns, "cmd", None)
     if g == "terms":
         return {"import": lambda: api.terms_import(w, ns.file, ns.kind, ns.map),
-                "codes": lambda: api.codes_list(w, ns.group),
+                "codes": lambda: api.codes_list(w, ns.code_group),
                 "resolve": lambda: api.terms_resolve(w, ns.words),
                 "add": lambda: api.terms_add(w, ns.name, ns.synonym, ns.physical, ns.note),
                 "alias": lambda: api.terms_alias(w, ns.id, ns.alias, ns.kind),
@@ -169,7 +187,7 @@ def dispatch(ns) -> dict:
     if g == "guideline":
         return {"ingest": lambda: api.guideline_ingest(w, ns.pages, ns.previous_work, ns.doc, ns.page_count, ns.page_range),
                 "next": lambda: api.guideline_next(w, ns.limit, ns.page, ns.doc),
-                "confirm-page": lambda: api.guideline_confirm_page(w, ns.page, ns.kind, ns.reason, ns.by, ns.doc),
+                "confirm-page": lambda: _confirm_page_by_person(ns),
                 "assign": lambda: api.guideline_assign(w, _load_rows(ns.src)),
                 "coverage": lambda: api.guideline_coverage(w)}[c]()
     if g == "code":
