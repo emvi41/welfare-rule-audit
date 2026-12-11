@@ -25,7 +25,15 @@ def run(layer: str, data):
         if isinstance(data, list):
             return [[_db(x)] for x in data]
         return _db(data)
+    if layer == "code" and _fmt(data) == "code-link-1":
+        from .. import linker
+        return linker.run_case(data)
     raise NotYet(f"{layer} 층 실행기는 아직 없음")
+
+
+def _fmt(data):
+    first = data[0] if isinstance(data, list) and data else data
+    return first.get("format") if isinstance(first, dict) else None
 
 
 def _db(data):

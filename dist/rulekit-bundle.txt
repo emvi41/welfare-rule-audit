@@ -8289,7 +8289,7 @@ if __name__ == "__main__":
 #|    }
 #|  }
 #|}
-#@FILE make_bundle.py 5db89582379d4fda062a045ba34998a286eb514d00e5dc3550ef9d678b076c89
+#@FILE make_bundle.py 4b688d6dacd8f976c01d8e6852d808ebf5a77b1232f42b1117a3cba4025737f2
 #|r"""Make dist/rulekit-bundle.txt: the whole kit as one text file for a PC that accepts only .md/.txt.
 #|
 #|The bundle is itself a Python program (standard library only). On the closed PC:
@@ -8307,7 +8307,7 @@ if __name__ == "__main__":
 #|HERE = Path(__file__).resolve().parent
 #|INCLUDE = ["rk.py", "README.md", "make_bundle.py", "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
 #|           "skills/**/*.md", "contracts/**/*", "tests/*.py", "tests/fixtures/**/*", "tests/corpus/**/*",
-#|           "tests/scale/*.py"]
+#|           "tests/scale/*.py", "rulekit/platforms/*.json"]
 #|
 #|HEADER = r'''# rulekit bundle: run with  py -3.14 <this file> install <target folder>
 #|import hashlib, sys
@@ -12518,7 +12518,7 @@ if __name__ == "__main__":
 #|
 #|__all__ = ["AcquireError", "parse_pom", "find_poms", "Poms", "read_workspace", "plan", "blob_sha", "tree_sha",
 #|           "verify_listing", "decode_content", "accept"]
-#@FILE rulekit/api.py 0edf98a4114dca230c8f74b32be778662eeac873062c18c18406cd8fef5acb9b
+#@FILE rulekit/api.py 9e9f9a42a8cbfdde9597d9c387a8143058219389c496fdf8098b9b5c9b659942
 #|"""Every operation the skill can call, shared by the command line (cli.py) and the MCP server (mcp_server.py).
 #|
 #|Each function takes the work folder first and returns a JSON-serialisable dict.
@@ -12811,10 +12811,66 @@ if __name__ == "__main__":
 #|        return {"ok": False, "error": str(e)}
 #|    db = store.path(work, "code_facts")
 #|    db.parent.mkdir(parents=True, exist_ok=True)
-#|    st = F.build(roots, db, workers=int(workers) if workers else None, rehash=bool(rehash),
+#|    from . import platform
+#|    try:
+#|        prof = platform.load(work)
+#|    except platform.ProfileError as e:
+#|        return {"ok": False, "error": str(e)}
+#|    st = F.build(roots, db, profile=prof, workers=int(workers) if workers else None, rehash=bool(rehash),
 #|                 include=_list(include) or None, exclude=_list(exclude) or None)
 #|    errs = F.error_ledger(db)
 #|    return {"ok": True, "db": str(db)} | st | {"errors": errs[:50], "errors_total": len(errs)}
+#|
+#|
+#|def code_link(work, frameworks=None):
+#|    """Design §9.4 link-1 (M3): the whole connection graph from the fact index (code_index first). frameworks:
+#|    which source roots are framework jars, {label: "artifactId@version"} or a list of labels; a label alone takes
+#|    its version from the acquisition plan (code_deps), where its artifactId is an internal dependency. Left out,
+#|    every root whose label is an internal artifactId of the plan (one version) is a framework root."""
+#|    from . import linker, platform
+#|    import json as _json
+#|    import sqlite3 as _sq
+#|    db = store.path(work, "code_facts")
+#|    if not db.exists():
+#|        return {"ok": False, "error": "사실 색인이 없습니다: code_index를 먼저 실행합니다"}
+#|    try:
+#|        prof = platform.load(work)
+#|    except platform.ProfileError as e:
+#|        return {"ok": False, "error": str(e)}
+#|    con = _sq.connect(str(db))
+#|    try:
+#|        row = con.execute("SELECT v FROM meta WHERE k = 'roots'").fetchone()
+#|    finally:
+#|        con.close()
+#|    labels = _json.loads(row[0]) if row else [""]
+#|    plan = store.read_json(store.path(work, "code_deps")) or {}
+#|    versions = {}
+#|    for it in plan.get("internal") or ():
+#|        versions.setdefault(it.get("artifactId"), set()).add(it.get("version"))
+#|    fw, notes = {}, []
+#|    if frameworks is None:
+#|        for lb in labels:
+#|            vs = versions.get(lb) or set()
+#|            if len(vs) == 1:
+#|                fw[lb] = f"{lb}@{next(iter(vs))}"
+#|            elif len(vs) > 1:
+#|                notes.append(f"{lb}: 확보 계획에 판이 여럿({sorted(map(str, vs))}) — frameworks로 정해 주십시오")
+#|    else:
+#|        items = frameworks.items() if isinstance(frameworks, dict) else ((x, None) for x in _list(frameworks))
+#|        for lb, coord in items:
+#|            if coord:
+#|                fw[lb] = coord
+#|                continue
+#|            vs = versions.get(lb) or set()
+#|            if len(vs) != 1:
+#|                return {"ok": False, "error": f"framework 최상위 {lb!r}의 판을 확보 계획에서 하나로 정할 수 없습니다"
+#|                                              f"({sorted(map(str, vs)) or '없음'}): 이름=artifactId@판으로 주십시오"}
+#|            fw[lb] = f"{lb}@{next(iter(vs))}"
+#|    try:
+#|        st = linker.link(db, store.path(work, "code_link"), prof, fw)
+#|    except linker.LinkError as e:
+#|        return {"ok": False, "error": str(e)}
+#|    return {"ok": True, "db": str(store.path(work, "code_link")), "frameworks": fw, "notes": notes} | st
 #|
 #|
 #|def code_deps(work, root, group_projects, refs=None, kit_root=None):
@@ -13338,7 +13394,7 @@ if __name__ == "__main__":
 #|    if b == "MANUAL":
 #|        return "적용 제외(수작업)"
 #|    return None
-#@FILE rulekit/cli.py 2f0f968eb0f4643e429ba6549ed410896bfa6c0f682967e03a743d3a6391417d
+#@FILE rulekit/cli.py 6863299f68e5ef0ab5dc73320eaef3f5fd8e418fd16b4b07adb80bd3cc270f51
 #|"""Command line: `python -X utf8 -m rulekit --work <작업폴더> <명령> ...` (or `py -3.14 rk.py ...` on the closed PC).
 #|
 #|Every command prints one JSON object to stdout and exits 0 when the command ran (a check that finds open
@@ -13355,6 +13411,17 @@ if __name__ == "__main__":
 #|from pathlib import Path
 #|
 #|from . import api, jobs, store
+#|
+#|
+#|def _frameworks(items):
+#|    """--framework fw 또는 --framework fw=artifactId@판 → None(자동) | {이름: 좌표 또는 None}."""
+#|    if not items:
+#|        return None
+#|    out = {}
+#|    for it in items:
+#|        lb, _, coord = it.partition("=")
+#|        out[lb] = coord or None
+#|    return out
 #|
 #|
 #|def _load_rows(p: str):
@@ -13449,6 +13516,8 @@ if __name__ == "__main__":
 #|    x.add_argument("--include", action="append")
 #|    x.add_argument("--exclude", action="append")
 #|    x.add_argument("--rehash", action="store_true", help="시각이 같아도 바이트 해시를 다시 확인")
+#|    x = c.add_parser("link", help="연결 그래프(link-1): 사실 색인에서 전체 간선")
+#|    x.add_argument("--framework", action="append", help="framework 최상위 이름 또는 이름=artifactId@판(여러 번)")
 #|    x = c.add_parser("deps", help="pom.xml 사내 의존과 확보 계획")
 #|    x.add_argument("--root", action="append", required=True)
 #|    x.add_argument("--group-projects", required=True, help="GitLab 그룹 프로젝트 목록 JSON/JSONL(이름 문자열 또는 name·path)")
@@ -13564,6 +13633,7 @@ if __name__ == "__main__":
 #|                                                          ns.fetched_at, _load_rows(ns.tree), ns.root_tree_sha,
 #|                                                          ns.root_tree_sha_check),
 #|                "index": lambda: api.code_index(w, ns.root, ns.workers, ns.include, ns.exclude, ns.rehash),
+#|                "link": lambda: api.code_link(w, _frameworks(ns.framework)),
 #|                "deps": lambda: api.code_deps(w, ns.root, _load_rows(ns.group_projects),
 #|                                              json.loads(Path(ns.refs).read_text(encoding="utf-8-sig")) if ns.refs else None),
 #|                "mark": lambda: api.code_mark(w, _load_rows(ns.src)),
@@ -13640,7 +13710,7 @@ if __name__ == "__main__":
 #|    if hasattr(sys.stdout, "reconfigure"):
 #|        sys.stdout.reconfigure(encoding="utf-8")
 #|    sys.exit(run())
-#@FILE rulekit/codeatoms.py 238a461ac5206a18e96e3e649465dc822fbe5fad55a052f39ae2533984bc1fc6
+#@FILE rulekit/codeatoms.py a0221c2921a92b8f4221133d6de4139a3193f164dcb1de200ec0510056055ecc
 #|"""Stage 2 ledger: every decision point in the source, and the call graph between programs.
 #|
 #|Deterministic. Qwen does not read files to find conditions; it reads the atoms this module collects.
@@ -13674,7 +13744,7 @@ if __name__ == "__main__":
 #|from . import store
 #|from ._vendor import _javaparse, _jsparse
 #|
-#|PARSER_VERSION = "atoms-11"
+#|PARSER_VERSION = "atoms-12"
 #|PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 #|DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 #|DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -13799,11 +13869,108 @@ if __name__ == "__main__":
 #|
 #|
 #|# ------------------------------------------------------------------ Java
+#|def _no_generics(t: str) -> str:
+#|    """Foo<Bar<Baz>>[] -> Foo[]; 'final Foo' -> Foo (link-1 needs the raw type name, qualified or not)."""
+#|    prev = None
+#|    while prev != t:
+#|        prev, t = t, re.sub(r"<[^<>]*>", "", t)
+#|    return " ".join(w for w in t.split() if w not in ("final",) and not w.startswith("@")).strip()
+#|
+#|
+#|def _super_types(src, cls) -> list[str]:
+#|    """Direct supertypes as written (qualified names kept, type arguments dropped): extends X implements Y, Z."""
+#|    out = []
+#|    for c in cls.children:
+#|        if c.type == "superclass":
+#|            out += [_no_generics(_text(src, t)) for t in c.named_children]
+#|        elif c.type in ("super_interfaces", "extends_interfaces"):
+#|            for tl in c.named_children:
+#|                out += [_no_generics(_text(src, t)) for t in (tl.named_children if tl.type == "type_list" else [tl])]
+#|    return [t for t in out if t]
+#|
+#|
+#|def _ann_map(src, mods) -> dict:
+#|    """{annotation simple name: its first string value or ''} (Qualifier("x"), Resource(name = "x"), Service("y"))."""
+#|    out = {}
+#|    if mods is None:
+#|        return out
+#|    for a in mods.named_children:
+#|        if a.type not in ("annotation", "marker_annotation"):
+#|            continue
+#|        nm = a.child_by_field_name("name")
+#|        nm = _text(src, nm).split(".")[-1] if nm else ""
+#|        val = ""
+#|        args = a.child_by_field_name("arguments")
+#|        if args is not None:
+#|            for s in _walk(args):
+#|                if s.type == "string_literal":
+#|                    p = s.parent
+#|                    key = p.child_by_field_name("key") if p is not None and p.type == "element_value_pair" else None
+#|                    val = _strip_quotes(_text(src, s)) if not val else val
+#|                    if key is not None:
+#|                        out[f"{nm}.{_text(src, key)}"] = _strip_quotes(_text(src, s))
+#|        out[nm] = val
+#|    return out
+#|
+#|
+#|def _arg_type(src, a, locals_):
+#|    """Best-effort static type of an argument for overload choice: literal kinds, a local or field, new X(), (X) e."""
+#|    t = a.type
+#|    if t == "string_literal":
+#|        return "String"
+#|    if t in ("decimal_integer_literal", "hex_integer_literal", "octal_integer_literal", "binary_integer_literal"):
+#|        return "long" if _text(src, a).rstrip().endswith(("l", "L")) else "int"
+#|    if t == "decimal_floating_point_literal":
+#|        return "float" if _text(src, a).rstrip().endswith(("f", "F")) else "double"
+#|    if t in ("true", "false"):
+#|        return "boolean"
+#|    if t == "character_literal":
+#|        return "char"
+#|    if t == "identifier":
+#|        return locals_.get(_text(src, a)) or None
+#|    if t == "object_creation_expression":
+#|        ty = a.child_by_field_name("type")
+#|        return _no_generics(_text(src, ty)) if ty is not None else None
+#|    if t == "cast_expression":
+#|        ty = a.child_by_field_name("type")
+#|        return _no_generics(_text(src, ty)) if ty is not None else None
+#|    return None
+#|
+#|
 #|def scan_java(src: bytes, rel: str) -> dict:
 #|    tree = _javaparse.parse(src)
 #|    line = _lines(src)
 #|    out = {"methods": [], "atoms": [], "calls": [], "strings": [], "classes": []}
 #|    root = tree.root_node
+#|    # link-1 (M3): the package and imports name every type the file uses; a simple name alone is not enough at
+#|    # 100k files, where the same class name sits in many packages
+#|    pkg, imports, static_imports = "", [], []
+#|    for n in root.named_children:
+#|        if n.type == "package_declaration":
+#|            pkg = next((_text(src, c) for c in n.named_children if c.type in ("scoped_identifier", "identifier")), "")
+#|        elif n.type == "import_declaration":
+#|            t = _text(src, n)
+#|            body = re.sub(r"^import\s+|;\s*$", "", t.strip()).strip()
+#|            if body.startswith("static "):
+#|                static_imports.append(body[7:].strip().replace(" ", ""))
+#|            else:
+#|                imports.append(body.replace(" ", ""))
+#|    out["java_file"] = [{"package": pkg, "imports": imports, "static_imports": static_imports}]
+#|
+#|    def outer_names(cls):
+#|        names, p = [], cls.parent
+#|        while p is not None:
+#|            if p.type in ("class_declaration", "interface_declaration", "enum_declaration", "record_declaration",
+#|                          "annotation_type_declaration"):
+#|                nm = p.child_by_field_name("name")
+#|                names.append(_text(src, nm) if nm is not None else "?")
+#|            elif p.type in ("object_creation_expression", "method_declaration", "constructor_declaration",
+#|                            "lambda_expression", "block"):
+#|                if p.type != "block" or p.parent is None or p.parent.type not in (
+#|                        "class_body", "interface_body", "enum_body_declarations"):
+#|                    return None  # a local or anonymous class: no stable name outside its method
+#|            p = p.parent
+#|        return list(reversed(names))
 #|
 #|    def ann_info(mods):
 #|        names, urls = [], []
@@ -13836,7 +14003,7 @@ if __name__ == "__main__":
 #|        for c in cls.children:
 #|            if c.type in ("superclass", "super_interfaces", "extends_interfaces"):
 #|                supers += [_text(src, t).split("<")[0] for t in _walk(c) if t.type == "type_identifier"]
-#|        fields = {}
+#|        fields, fquals = {}, {}
 #|        body = cls.child_by_field_name("body")
 #|        if body is None:
 #|            continue
@@ -13846,9 +14013,13 @@ if __name__ == "__main__":
 #|                fmods = next((c for c in fd.children if c.type == "modifiers"), None)
 #|                words = _text(src, fmods).split() if fmods is not None else []
 #|                const = fd.type == "constant_declaration" or ("static" in words and "final" in words)
+#|                fann = _ann_map(src, fmods)
 #|                for d in fd.children_by_field_name("declarator"):
 #|                    fname = _text(src, d.child_by_field_name("name"))
 #|                    fields[fname] = _text(src, t).split("<")[0] if t else ""
+#|                    q = fann.get("Qualifier") or fann.get("Resource.name") or ""
+#|                    if q:
+#|                        fquals[fname] = q
 #|                    val = d.child_by_field_name("value")
 #|                    if const and val is not None:
 #|                        lit = _literal_value(src, val)
@@ -13858,8 +14029,14 @@ if __name__ == "__main__":
 #|                            out.setdefault("constants", {})[f"{cname}.{fname}"] = lit
 #|                        elif val.type == "binary_expression" and _op(src, val) == "+":  # NS = BASE + "Income."
 #|                            out.setdefault("const_concat", {})[f"{cname}.{fname}"] = _concat_parts(src, val)
+#|        outer = outer_names(cls)
+#|        fqn = ".".join(([pkg] if pkg else []) + (outer or []) + [cname]) if outer is not None else None
+#|        cann = _ann_map(src, mods)
 #|        out["classes"].append({"name": cname, "kind": cls.type.split("_")[0], "supers": supers,
-#|                               "fields": fields, "file": rel})
+#|                               "fields": fields, "file": rel, "fqn": fqn,
+#|                               "outer": ".".join(([pkg] if pkg else []) + outer) if outer else None,
+#|                               "super_types": _super_types(src, cls), "annotations": cann,
+#|                               "field_qualifiers": fquals})
 #|        for m in body.named_children:
 #|            if m.type not in ("method_declaration", "constructor_declaration"):
 #|                continue
@@ -13873,15 +14050,24 @@ if __name__ == "__main__":
 #|                    urls.append(("/" + cu.strip("/") + "/" + mu.strip("/")).replace("//", "/") if cu else mu)
 #|            locals_ = dict(fields)
 #|            params = m.child_by_field_name("parameters")
+#|            ptypes, varargs = [], False
 #|            if params is not None:
 #|                for p in params.named_children:
 #|                    if p.type == "formal_parameter":
 #|                        locals_[_text(src, p.child_by_field_name("name"))] = _text(src, p.child_by_field_name("type")).split("<")[0]
+#|                        ptypes.append(_no_generics(_text(src, p.child_by_field_name("type"))))
+#|                    elif p.type == "spread_parameter":
+#|                        varargs = True
+#|                        ty = next((c for c in p.named_children if c.type not in ("modifiers", "variable_declarator")), None)
+#|                        ptypes.append(_no_generics(_text(src, ty)) + "..." if ty is not None else "?...")
 #|            static = mmods is not None and "static" in _text(src, mmods).split()
 #|            batch = (mname == "main" and static) or "Scheduled" in anns or (
 #|                mname == "execute" and any(s.endswith(("Tasklet", "Job")) for s in supers))
 #|            out["methods"].append({"id": mid, "class": cname, "name": mname, "file": rel,
-#|                                   "line": line(m.start_byte), "urls": urls, "batch": bool(batch)})
+#|                                   "line": line(m.start_byte), "urls": urls, "batch": bool(batch),
+#|                                   "cls_fqn": fqn, "params": ptypes, "varargs": varargs,
+#|                                   "ctor": m.type == "constructor_declaration", "annotations": sorted(anns)})
+#|            mi = len(out["methods"]) - 1
 #|            mbody = m.child_by_field_name("body")
 #|            if mbody is None:
 #|                continue
@@ -13921,9 +14107,15 @@ if __name__ == "__main__":
 #|                        rtype = supers[0] if supers else ""
 #|                    else:
 #|                        rtype = locals_.get(recv.replace("this.", ""), "")
-#|                    out["calls"].append({"from": mid, "name": name, "receiver": recv, "receiver_type": rtype,
-#|                                         "line": line(n.start_byte)})
 #|                    args = n.child_by_field_name("arguments")
+#|                    alist = list(args.named_children) if args is not None else []
+#|                    call = {"from": mid, "name": name, "receiver": recv, "receiver_type": rtype,
+#|                            "line": line(n.start_byte), "mi": mi, "argc": len(alist),
+#|                            "arg_types": [_arg_type(src, a, locals_) for a in alist]}
+#|                    sargs = _string_args(src, alist, locals_, local_str, assigned)
+#|                    if sargs:
+#|                        call["str_args"] = sargs
+#|                    out["calls"].append(call)
 #|                    if name in DAO_METHODS and args is not None and args.named_children and (
 #|                            DAO_RECEIVER.search(recv.split(".")[-1].split("(")[0]) or DAO_RECEIVER.search(rtype or "")):
 #|                        parts = []
@@ -13945,8 +14137,29 @@ if __name__ == "__main__":
 #|                        _java_contains(src, n, mid, rel, line, out, loop_vars)
 #|                    elif name in BIG_ARITH and _is_big_arith(src, n, name, rtype):
 #|                        _atom(out, src, n, mid, rel, line, "compute", name, loop_vars, context="bigdecimal")
+#|                elif n.type == "method_reference":
+#|                    # this::conv, Svc::check, svc::check, Foo::new: 인자 수를 모르는 참조(link-1이 이름으로 모든 오버로드에)
+#|                    left, _, right = _text(src, n).rpartition("::")
+#|                    left = left.strip()
+#|                    if right.strip() == "new":
+#|                        out["calls"].append({"from": mid, "name": "<init>", "receiver": "", "line": line(n.start_byte),
+#|                                             "receiver_type": _no_generics(left), "mi": mi, "new": True, "ref": True})
+#|                    else:
+#|                        rt = cname if left in ("this", "") else ("" if left == "super" else locals_.get(left, ""))
+#|                        out["calls"].append({"from": mid, "name": right.strip(), "receiver": left,
+#|                                             "receiver_type": rt, "line": line(n.start_byte), "mi": mi, "ref": True})
+#|                elif n.type == "object_creation_expression":
+#|                    ty = n.child_by_field_name("type")
+#|                    args = n.child_by_field_name("arguments")
+#|                    alist = list(args.named_children) if args is not None else []
+#|                    if ty is not None:
+#|                        out["calls"].append({"from": mid, "name": "<init>", "receiver": "", "line": line(n.start_byte),
+#|                                             "receiver_type": _no_generics(_text(src, ty)), "mi": mi,
+#|                                             "argc": len(alist), "arg_types": [_arg_type(src, a, locals_) for a in alist],
+#|                                             "new": True})
 #|                elif n.type == "string_literal":
-#|                    out["strings"].append({"from": mid, "value": _strip_quotes(_text(src, n)), "line": line(n.start_byte)})
+#|                    out["strings"].append({"from": mid, "value": _strip_quotes(_text(src, n)), "line": line(n.start_byte),
+#|                                           "mi": mi})
 #|                elif n.type == "binary_expression":
 #|                    op = _op(src, n)
 #|                    if op in REL_OPS:
@@ -14163,6 +14376,30 @@ if __name__ == "__main__":
 #|
 #|
 #|# commonDao.selectList("ns.id", param): the query is named by a string, not an annotation (user, 12-11)
+#|def _string_args(src, alist, locals_, local_str, assigned):
+#|    """[[인자 위치, 문자열 조각]]: 문자열 상수·이어 붙임·상수 이름 인자(link-1이 DAO 호출을 배우고 문장 ID를 푼다).
+#|    한 번만 정해진 지역 문자열은 그 값으로 바꾼다. 다른 식(메서드 호출 등)만 있는 인자는 적지 않는다."""
+#|    out = []
+#|    for i, a in enumerate(alist):
+#|        if a.type == "identifier":
+#|            nm = _text(src, a)
+#|            if nm not in local_str and locals_.get(nm) not in (None, "", "String"):
+#|                continue  # a local or field of another type (param, map, int)
+#|        elif a.type not in ("string_literal", "binary_expression", "field_access", "parenthesized_expression"):
+#|            continue
+#|        parts = []
+#|        for kind, v in _concat_parts(src, a):
+#|            if kind == "name" and v in local_str and not assigned.get(v):
+#|                parts += local_str[v]
+#|            elif kind == "name" and v in local_str:
+#|                parts.append(("expr", v))
+#|            else:
+#|                parts.append((kind, v))
+#|        if any(k in ("lit", "name") for k, _ in parts):
+#|            out.append([i, [list(x) for x in parts]])
+#|    return out
+#|
+#|
 #|DAO_METHODS = {"select", "selectOne", "selectList", "selectMap", "selectCursor", "selectPage", "insert", "update",
 #|               "delete", "queryForObject", "queryForList", "queryForMap"}
 #|DAO_RECEIVER = re.compile(r"(?i)(dao|sqlsession\w*|sqlmapclient\w*|sqltemplate|mybatis\w*)$")
@@ -14272,8 +14509,14 @@ if __name__ == "__main__":
 #|            fn = n.child_by_field_name("function")
 #|            name = _text(src, fn).split(".")[-1] if fn is not None else ""
 #|            recv = _text(src, fn.child_by_field_name("object")) if fn is not None and fn.type == "member_expression" else ""
-#|            out["calls"].append({"from": owner_of(n), "name": name, "receiver": recv, "receiver_type": "",
-#|                                 "line": line(n.start_byte)})
+#|            args = n.child_by_field_name("arguments")
+#|            alist = list(args.named_children) if args is not None else []
+#|            jcall = {"from": owner_of(n), "name": name, "receiver": recv, "receiver_type": "",
+#|                     "line": line(n.start_byte), "argc": len(alist)}
+#|            sargs = [[i, [["lit", _strip_quotes(_text(src, a))]]] for i, a in enumerate(alist) if a.type == "string"]
+#|            if sargs:
+#|                jcall["str_args"] = sargs
+#|            out["calls"].append(jcall)
 #|            # a function handed to a wrapper by name (ComUtil.send(app, "subSearch", onSearchDone)): the wrapper
 #|            # calls it back, so the caller reaches it. Linked only to a function defined in the same file.
 #|            args = n.child_by_field_name("arguments")
@@ -14578,7 +14821,8 @@ if __name__ == "__main__":
 #|    found: list = []
 #|    sql, tests = _mybatis_sql(el, frags, ns, found=found)
 #|    facts = sql_facts(sql)
-#|    writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INTO|MERGE\s+INTO)\s+([A-Za-z_][\w$#]*)", sql, re.I)})
+#|    writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INTO|MERGE\s+INTO|DELETE\s+FROM|DELETE)\s+([A-Za-z_][\w$#]*)", sql, re.I)}
+#|                    - {"FROM"})
 #|    row = {"id": node, "kind": st, "file": rel, "line": ln, "tables": facts["tables"], "writes": writes,
 #|           "columns": facts["columns"], "binds": facts["binds"],
 #|           "includes": [f["refid"] for f in found if f["resolved"]],
@@ -14636,7 +14880,50 @@ if __name__ == "__main__":
 #|    return re.sub(r"<!DOCTYPE[^>]*>", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, count=1)
 #|
 #|
-#|def scan_xml(src: bytes, rel: str) -> dict | None:
+#|def _profile(profile):
+#|    if profile is None:
+#|        from . import platform
+#|        global _DEFAULT_PROFILE
+#|        if _DEFAULT_PROFILE is None:
+#|            _DEFAULT_PROFILE = platform.load()
+#|        return _DEFAULT_PROFILE
+#|    return profile
+#|
+#|
+#|_DEFAULT_PROFILE = None
+#|
+#|
+#|def _screen_facts(root, text, line_of, ex):
+#|    """eXBuilder6 화면의 이벤트 바인딩(컨트롤·이벤트·핸들러)과 다른 화면을 여는 속성. 태그·속성 이름은 프로필 값."""
+#|    local = lambda e: e.tag.split("}")[-1].lower() if isinstance(e.tag, str) else ""  # noqa: E731
+#|    ltags = {t.lower() for t in ex.get("listener_tags") or ()}
+#|    ev_attr, h_attr = ex.get("listener_event_attr", "name"), ex.get("listener_handler_attr", "handler")
+#|    id_attr, app_name = ex.get("control_id_attr", "id"), ex.get("app_control_name", "app")
+#|    refs = {k.lower(): v for k, v in (ex.get("app_ref_attrs") or {}).items()}
+#|    parent = {c: p for p in root.iter() for c in p}
+#|    events, app_refs, controls = [], [], []
+#|    pos = 0
+#|    for el in root.iter():
+#|        lt = local(el)
+#|        if el.get(id_attr) and lt not in ltags:
+#|            controls.append({"id": el.get(id_attr), "type": lt})
+#|        if lt in ltags and el.get(h_attr):
+#|            p = parent.get(el)
+#|            ctl = p.get(id_attr) if p is not None and p.get(id_attr) else app_name
+#|            h = el.get(h_attr)
+#|            at = text.find(f'{h_attr}="{h}"', pos)
+#|            at = at if at >= 0 else text.find(f'{h_attr}="{h}"')
+#|            if at >= 0:
+#|                pos = at + 1
+#|            events.append({"control": ctl, "event": el.get(ev_attr) or "", "handler": h,
+#|                           "line": line_of(len(text[:at].encode("utf-8"))) if at >= 0 else 1})
+#|        for attr in refs.get(lt, ()):
+#|            if el.get(attr):
+#|                app_refs.append({"tag": lt, "app": el.get(attr)})
+#|    return events, app_refs, controls
+#|
+#|
+#|def scan_xml(src: bytes, rel: str, profile=None) -> dict | None:
 #|    out = {"methods": [], "atoms": [], "calls": [], "strings": [], "submissions": [], "statements": [], "screen": None}
 #|    text = _blank_doctype(src.decode("utf-8", "replace"))
 #|    try:
@@ -14668,8 +14955,11 @@ if __name__ == "__main__":
 #|                out["mapper_xml"][row["id"]] = {"xml": ET.tostring(el, encoding="unicode"), "line": ln, "ns": ns,
 #|                                                "kind": st}
 #|        return out
-#|    if tag == "screen" or rel.lower().endswith(".clx"):
+#|    ex = _profile(profile).get("exbuilder6") or {}
+#|    if tag == "screen" or rel.lower().endswith(tuple(e.lower() for e in ex.get("screen_extensions") or (".clx",))):
 #|        out["screen"] = f"screen:{rel}"
+#|        ev, refs, ctls = _screen_facts(root, text, line_of, ex)
+#|        out["ui_events"], out["app_refs"], out["ui_controls"] = ev, refs, ctls
 #|        for el in root.iter():
 #|            et = el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
 #|            if et.lower() == "submission" and el.get("id"):
@@ -14721,7 +15011,8 @@ if __name__ == "__main__":
 #|        pos = text.find(jid)
 #|        ln = line_of(len(text[:pos].encode("utf-8"))) if pos >= 0 else 1
 #|        out["batch_jobs"].append({"id": f"batchjob:{rel}#{jid}", "file": rel, "line": ln,
-#|                                  "classes": sorted(c.split(".")[-1] for c in classes), "methods": sorted(methods)})
+#|                                  "classes": sorted(c.split(".")[-1] for c in classes), "methods": sorted(methods),
+#|                                  "classes_fqn": sorted(classes)})
 #|    return out if out["batch_jobs"] else None
 #|
 #|
@@ -14760,6 +15051,9 @@ if __name__ == "__main__":
 #|    return out
 #|
 #|
+#|_SQLPLUS_END = re.compile(r"^[ \t]*/[ \t]*$", re.M)
+#|
+#|
 #|def _plsql_statements(code: str) -> list[tuple[int, int]]:
 #|    """(start, end) of each SQL statement in a PL/SQL body, ending at its own semicolon (strings are blanked in
 #|    code, so a ';' inside a literal does not end it); a sub-query stays inside its statement."""
@@ -14785,6 +15079,9 @@ if __name__ == "__main__":
 #|    for i, m in enumerate(units):
 #|        kind, name = m.group(1).upper().split()[0], m.group(2).upper()
 #|        end = units[i + 1].start() if i + 1 < len(units) else len(code)
+#|        slash = _SQLPLUS_END.search(code, m.end(), end)   # SQL*Plus의 '/' 줄: 단위가 거기서 끝난다
+#|        if slash:
+#|            end = slash.start()
 #|        if kind == "PACKAGE" and "BODY" in m.group(1).upper():
 #|            subs = list(_PLSQL_SUB.finditer(code, m.end(), end))
 #|            for j, sm in enumerate(subs):
@@ -14802,9 +15099,16 @@ if __name__ == "__main__":
 #|        writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INSERT\s+INTO|MERGE\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][\w$#]*)", body, re.I)})
 #|        calls = sorted({c.upper() for c in re.findall(r"\b([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?)\s*\(", body)}
 #|                       - _SQL_KEYWORDS)
-#|        out["plsql_units"].append({"id": nid, "kind": kind, "file": rel, "line": ln, "tables": facts["tables"],
-#|                                   "writes": writes, "columns": facts["columns"], "calls": calls,
-#|                                   "entry": "trigger" if kind == "TRIGGER" else None})
+#|        unit = {"id": nid, "kind": kind, "file": rel, "line": ln, "tables": facts["tables"],
+#|                "writes": writes, "columns": facts["columns"], "calls": calls,
+#|                "entry": "trigger" if kind == "TRIGGER" else None}
+#|        if kind == "TRIGGER":  # BEFORE INSERT OR UPDATE OF STAT ON T_X: the table writes that fire it (link-1)
+#|            tm = re.search(r"\b(?:BEFORE|AFTER|INSTEAD\s+OF)\b(.*?)\bON\s+(?:\"?[\w$#]+\"?\.)?\"?([\w$#]+)\"?",
+#|                           body, re.I | re.S)
+#|            if tm:
+#|                unit["on_table"] = tm.group(2).upper()
+#|                unit["events"] = sorted({e.upper() for e in re.findall(r"\b(INSERT|UPDATE|DELETE)\b", tm.group(1), re.I)})
+#|        out["plsql_units"].append(unit)
 #|        for i, (cs, ce) in enumerate(_plsql_conditions(body)):
 #|            cond = nocomment[a + cs:a + ce]  # same offsets, string literals kept
 #|            joins: list = []
@@ -15025,7 +15329,7 @@ if __name__ == "__main__":
 #|    return scan_bytes(src, rel, enc)
 #|
 #|
-#|def scan_bytes(src: bytes, rel: str, enc: str = "utf-8") -> dict:
+#|def scan_bytes(src: bytes, rel: str, enc: str = "utf-8", profile=None) -> dict:
 #|    """Facts of one file from its UTF-8 bytes (the decoding policy is the caller's: scan_file, facts.index_file)."""
 #|    low = rel.lower()
 #|    try:
@@ -15034,7 +15338,7 @@ if __name__ == "__main__":
 #|        elif low.endswith(".js"):
 #|            r = scan_js(src, rel)
 #|        elif low.endswith((".xml", ".clx")):
-#|            r = scan_xml(src, rel)
+#|            r = scan_xml(src, rel, profile)
 #|            if r is None:
 #|                return {"skipped": "매퍼·화면·배치 작업이 아닌 XML"}
 #|        elif low.endswith(PLSQL_EXT):
@@ -17689,7 +17993,7 @@ if __name__ == "__main__":
 #|    if pos and has_bot:
 #|        s = s.union(_bottom_only(dom))
 #|    return s
-#@FILE rulekit/engine/corpus_runner.py 7af9ab3ea238911b93cd55d684353642c91ff77254cae2ff3638d9ce7e584d9f
+#@FILE rulekit/engine/corpus_runner.py ea49ebea3e4b0becdc02ae7daab1d983c7a41331bd7ccc6a733766ae57b03d78
 #|"""코퍼스 사례 실행기(설계도 §18 M0·M1-h). 층마다 그 층의 입력을 받아 판정 목록을 돌려준다.
 #|
 #|- `ir`: IR 묶음(`pipeline` 형식) 하나 또는 변형 목록. 결과는 결정 함수마다 판정 하나(`function` 이름으로 맞춤).
@@ -17717,7 +18021,15 @@ if __name__ == "__main__":
 #|        if isinstance(data, list):
 #|            return [[_db(x)] for x in data]
 #|        return _db(data)
+#|    if layer == "code" and _fmt(data) == "code-link-1":
+#|        from .. import linker
+#|        return linker.run_case(data)
 #|    raise NotYet(f"{layer} 층 실행기는 아직 없음")
+#|
+#|
+#|def _fmt(data):
+#|    first = data[0] if isinstance(data, list) and data else data
+#|    return first.get("format") if isinstance(first, dict) else None
 #|
 #|
 #|def _db(data):
@@ -25551,7 +25863,7 @@ if __name__ == "__main__":
 #|__all__ = ["Bound", "Judge", "EAnd", "EOr", "ENot", "domain_expr", "JudgeConfig", "JudgeLimit", "Check", "Domain", "Verdict", "GuideBool", "Entry",
 #|           "CodeBool", "GuideValue", "ValueEntry", "CodeValue", "judge_bool", "judge_value", "all_of", "any_of",
 #|           "same_value", "t_and", "t_or", "t_not"]
-#@FILE rulekit/facts.py c7a437432b3d86441aba9d2cf0e1c1260d0a408ff6139014ef18586084cb54a9
+#@FILE rulekit/facts.py 6847bbbd896283d294f966703a9b7cd4d277ade4ac64fcdb60cd7e86a952549f
 #|"""사실 색인 facts-1(설계도 §9.3, M2).
 #|
 #|- 파일 단위 순수 함수 `index_file`: (경로 이름, 내용, 프로필 지문, 파서 판) → 사실. 사실의 ID에 파일 경로가 들어가므로
@@ -25585,9 +25897,12 @@ if __name__ == "__main__":
 #|    "dao_calls": "dao_candidates", "statements": "statements", "sql_fragments": "fragments",
 #|    "submissions": "submissions", "screen": "ui_objects", "js_objects": "modules", "plsql_units": "plsql_units",
 #|    "jobs": "jobs", "batch_jobs": "jobs", "atoms": "atoms",
+#|    # M3(link-1): 형식 해석·화면 이벤트·상수
+#|    "java_file": "java_files", "ui_events": "ui_events", "app_refs": "app_refs", "ui_controls": "ui_controls",
+#|    "constants": "constants", "const_concat": "const_concat",
 #|}
-#|# 설계도 §9.3의 표 가운데 이 판의 파서가 아직 채우지 않는 것(M3·M4에서 채움): 만들어만 둔다
-#|LATER = ("predicates", "ui_events", "effects", "state_writes")
+#|# 설계도 §9.3의 표 가운데 이 판의 파서가 아직 채우지 않는 것(M4에서 채움): 만들어만 둔다
+#|LATER = ("predicates", "effects", "state_writes")
 #|
 #|
 #|class FactsError(RuntimeError):
@@ -25632,20 +25947,28 @@ if __name__ == "__main__":
 #|    return f"{FACTS_VERSION}/{ca.PARSER_VERSION}/{profile_fp}"
 #|
 #|
-#|def index_file(rel: str, raw: bytes, profile_fp: str = "") -> dict:
-#|    """순수 함수. status: ok | skipped | error."""
+#|def index_file(rel: str, raw: bytes, profile_fp: str = "", profile: dict | None = None) -> dict:
+#|    """순수 함수. status: ok | skipped | error. profile: 플랫폼 프로필(없으면 키트 기본값), 지문은 profile_fp."""
 #|    out = {"rel": rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw), "key": index_key(profile_fp)}
 #|    src, enc, err = decode(raw)
 #|    out["encoding"] = enc
 #|    if err:
 #|        return out | {"status": "error", "error": f"인코딩: {err}"}
-#|    r = ca.scan_bytes(normalize_newlines(src), rel, enc)
+#|    r = ca.scan_bytes(normalize_newlines(src), rel, enc, profile)
 #|    if "error" in r:
 #|        return out | {"status": "error", "error": r["error"]}
 #|    if "skipped" in r:
 #|        return out | {"status": "skipped", "why": r["skipped"]}
 #|    r.pop("encoding", None)
 #|    return out | {"status": "ok", "facts": r}
+#|
+#|
+#|_PROFILE = None
+#|
+#|
+#|def _init(profile):
+#|    global _PROFILE
+#|    _PROFILE = profile
 #|
 #|
 #|def _work(task):
@@ -25657,7 +25980,7 @@ if __name__ == "__main__":
 #|                "bytes": 0, "encoding": None, "key": key}
 #|    if old_sha is not None and hashlib.sha256(raw).hexdigest() == old_sha:
 #|        return {"rel": rel, "same": True, "size": size, "mtime": mtime}
-#|    r = index_file(rel, raw, profile_fp)
+#|    r = index_file(rel, raw, profile_fp, _PROFILE)
 #|    r["size"], r["mtime"] = size, mtime
 #|    if "facts" in r:
 #|        r["facts"] = zlib.compress(json.dumps(r["facts"], ensure_ascii=False, separators=(",", ":")).encode(), 6)
@@ -25777,6 +26100,9 @@ if __name__ == "__main__":
 #|    key = index_key(fp)
 #|    con = connect(db)
 #|    con.execute("INSERT OR REPLACE INTO meta VALUES('version', ?)", (FACTS_VERSION,))
+#|    # 연결(link-1)이 시스템 이름을 안다: 이름 없는 최상위 하나면 [""], 여럿이면 붙인 이름들
+#|    con.execute("INSERT OR REPLACE INTO meta VALUES('roots', ?)",
+#|                (json.dumps([lb for lb, _ in ca.parse_roots(roots)]),))
 #|    files = walk(roots, include, exclude)
 #|    t_walk = time.perf_counter() - t0
 #|    old = {r: (s, m, h, k) for r, s, m, h, k in con.execute("SELECT rel, size, mtime, sha256, key FROM files")}
@@ -25797,10 +26123,11 @@ if __name__ == "__main__":
 #|    t1 = time.perf_counter()
 #|    if n > 1 and len(tasks) >= min_parallel:
 #|        ctx = mp.get_context("spawn")
-#|        pool = ctx.Pool(n)
+#|        pool = ctx.Pool(n, initializer=_init, initargs=(profile,))
 #|        it = pool.imap_unordered(_work, tasks, chunksize=max(1, min(64, len(tasks) // (n * 8) or 1)))
 #|    else:
 #|        pool = None
+#|        _init(profile)
 #|        it = map(_work, tasks)
 #|    try:
 #|        buf = []
@@ -26625,7 +26952,1125 @@ if __name__ == "__main__":
 #|
 #|def dumps(obj) -> str:
 #|    return json.dumps(obj, ensure_ascii=False, indent=1)
-#@FILE rulekit/mcp_server.py 227d76426fd52d77c9af306bb0dee7f109b403d4e070699a8b2d64d822efb53f
+#@FILE rulekit/linker.py 2543b2fe99a356bccba462ed4e79efd92d2560b629c0009ffedabf8b552705db
+#|"""연결 link-1(설계도 §9.4, M3): 사실 색인(facts-1)에서 전체 연결 그래프를 만든다.
+#|
+#|- 입력은 사실 색인 sqlite 하나와 플랫폼 프로필(`rulekit/platforms`, 작업 폴더 `profiles/`)이다. 출력은 연결 그래프
+#|  sqlite(`nodes`·`edges`·`gaps`·`meta`)다. 파일 결과를 메모리에 다 올리지 않는다: 기호표(형식·메서드·문장·화면)를 먼저
+#|  읽고, 호출·문자열은 파일 단위로 읽어 간선을 바로 쓴다.
+#|- ID(§9.3): `java:<시스템>:<FQN>.<메서드>(<인자 수>)`, framework 최상위는 `fw:<artifactId>@<버전>:<FQN>…`. 같은 이름·같은
+#|  인자 수의 오버로드가 있으면 `(<인자 형식들>)`. 문장 `sql:<시스템>:<namespace>.<id>`, DB 객체 `db:<이름>`, 화면
+#|  `ui:<시스템>:<앱 ID>`, 이벤트 `event:<시스템>:<앱 ID>#<컨트롤>.<이벤트>`, 서브미션 `sub:<시스템>:<앱 ID>#<ID>`,
+#|  주소 `url:<시스템>:<경로>`, 화면 스크립트 함수 `js:<시스템>:<경로>#<함수>`.
+#|- 이름만으로 잇지 않는다: 형식은 패키지·import·같은 패키지·중첩·와일드카드·java.lang 순으로 풀고, 못 풀면 장부에 둔다.
+#|  호출은 받는 쪽 형식(지역·매개변수·필드, 상속받은 필드 포함)의 상속 사슬에서 이름·인자 수로 찾고, 같은 인자 수의
+#|  오버로드는 인자 형식으로 고른다. 하위 형식의 재정의는 `override` 간선으로 잇는다(가상 호출은 넓게: 놓치지 않음).
+#|- DAO 호출은 이름으로 정하지 않고 배운다(§9.2): 같은 (받는 형식, 메서드, 인자 위치)의 문자열 인자가 실제 문장 ID인
+#|  비율·건수가 프로필 기준 이상이면 DAO 호출이다. 사람이 확인한 래퍼는 프로필 `mybatis.dao_methods`.
+#|- 화면 쪽 서브미션 ID는 그 화면 안에서만 찾는다(같은 ID가 여러 화면에 있어도 다른 화면으로 새지 않는다).
+#|- 못 이은 것은 `gaps`(종류, 대상, 건수, 예시)에 남긴다: 소스 없는 형식, 못 푼 형식·받는 쪽, 찾지 못한 메서드·문장·
+#|  핸들러·주소, 동적 문장 ID, 모호한 오버로드.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|import re
+#|import sqlite3
+#|import sys
+#|import time
+#|from collections import defaultdict, deque
+#|from pathlib import Path
+#|
+#|from . import codeatoms as ca
+#|
+#|LINK_VERSION = "link-1"
+#|EXAMPLES = 5
+#|_IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
+#|_NEW = re.compile(r"^\(?\s*new\s+([A-Za-z_$][\w$.]*)\s*(?:<[^()]*>)?\s*\([^()]*\)\s*\)?$")
+#|_CAST = re.compile(r"^\(\s*\(\s*([A-Za-z_$][\w$.]*)(?:<[^()]*>)?\s*\)\s*[\w$.]+\s*\)$")
+#|_QUAL = re.compile(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$")
+#|
+#|_SCHEMA = """
+#|CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+#|CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, kind TEXT, system TEXT, file TEXT, line INTEGER, entry TEXT,
+#|  data TEXT);
+#|CREATE TABLE IF NOT EXISTS edges(src TEXT, dst TEXT, via TEXT, file TEXT, line INTEGER, data TEXT);
+#|CREATE UNIQUE INDEX IF NOT EXISTS edges_key ON edges(src, dst, via);
+#|CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst);
+#|CREATE TABLE IF NOT EXISTS gaps(kind TEXT, ref TEXT, count INTEGER, examples TEXT, PRIMARY KEY(kind, ref));
+#|"""
+#|
+#|
+#|class LinkError(RuntimeError):
+#|    pass
+#|
+#|
+#|def _rows(con, table, rel=None):
+#|    q = f"SELECT rel, seq, id, line, data FROM {table}" + (" WHERE rel = ?" if rel is not None else "") + \
+#|        " ORDER BY rel, seq"
+#|    for r, seq, rid, line, data in con.execute(q, (rel,) if rel is not None else ()):
+#|        x = json.loads(data)
+#|        back = {"file": r, "id": rid, "line": line}
+#|        yield r, seq, {k: back[k] for k in x.pop("~", ())} | x
+#|
+#|
+#|class _Gaps:
+#|    def __init__(self):
+#|        self.d = {}
+#|
+#|    def add(self, kind, ref, example=None):
+#|        g = self.d.setdefault((kind, ref), [0, []])
+#|        g[0] += 1
+#|        if example is not None and len(g[1]) < EXAMPLES and example not in g[1]:
+#|            g[1].append(example)
+#|
+#|    def rows(self):
+#|        return [(k, r, c, json.dumps(ex, ensure_ascii=False)) for (k, r), (c, ex) in sorted(self.d.items())]
+#|
+#|    def summary(self):
+#|        out = defaultdict(lambda: [0, 0])
+#|        for (k, _), (c, _) in self.d.items():
+#|            out[k][0] += 1
+#|            out[k][1] += c
+#|        return {k: {"distinct": a, "occurrences": b} for k, (a, b) in sorted(out.items())}
+#|
+#|
+#|class Linker:
+#|    def __init__(self, facts_db, profile: dict, frameworks: dict | None = None):
+#|        self.fdb = Path(facts_db)
+#|        if not self.fdb.exists():
+#|            raise LinkError(f"사실 색인이 없습니다: {self.fdb}")
+#|        self.con = sqlite3.connect(str(self.fdb))
+#|        self.prof = profile
+#|        js = profile.get("java-spring") or {}
+#|        self.lib_pkgs = tuple(js.get("library_packages") or ())
+#|        self.java_lang = set(js.get("java_lang") or ())
+#|        self.primitives = set(js.get("primitives") or ())
+#|        self.bean_anns = set(js.get("bean_annotations") or ())
+#|        self.entry_anns = set(js.get("entry_annotations") or ())
+#|        mb = profile.get("mybatis") or {}
+#|        self.learn = mb.get("dao_learning") or {"min_hits": 2, "min_ratio": 0.6}
+#|        self.dao_seeds = {(d.get("type", ""), d.get("method", ""), int(d.get("arg", 0))) for d in mb.get("dao_methods") or ()}
+#|        self.ex = profile.get("exbuilder6") or {}
+#|        self.db_lib = tuple((profile.get("oracle") or {}).get("library_prefixes") or ())
+#|        self.batch_methods = tuple((profile.get("spring-batch") or {}).get("entry_methods") or ())
+#|        meta = dict(self.con.execute("SELECT k, v FROM meta").fetchall())
+#|        self.labels = json.loads(meta.get("roots") or '[""]')
+#|        self.single = self.labels == [""]
+#|        self.fw = dict(frameworks or {})
+#|        unknown = sorted(set(self.fw) - set(self.labels))
+#|        if unknown:
+#|            raise LinkError(f"framework로 적은 최상위 이름이 색인에 없습니다: {unknown}")
+#|        self.gaps = _Gaps()
+#|        self.stats = defaultdict(int)
+#|        self.submit_actions, self.screen_info, self.screen_scripts = [], {}, {}
+#|        self._rcache = {}
+#|        self.dao_learned = {}
+#|
+#|    # ------------------------------------------------------------ 이름·ID
+#|
+#|    def sys_of(self, rel):
+#|        if self.single:
+#|            return "main", rel
+#|        s, _, rest = rel.partition("/")
+#|        return s, rest
+#|
+#|    def jprefix(self, sys_):
+#|        return f"fw:{self.fw[sys_]}:" if sys_ in self.fw else f"java:{sys_}:"
+#|
+#|    def visible(self, sys_):
+#|        """한 시스템이 볼 수 있는 형식: 자기 것, 그다음 framework 최상위들(이름 순)."""
+#|        return [sys_] + sorted(s for s in self.fw if s != sys_)
+#|
+#|    # ------------------------------------------------------------ 1. 기호표
+#|
+#|    def load(self):
+#|        t0 = time.perf_counter()
+#|        self.files = {}
+#|        for rel, pkg_row in ((r, x) for r, _, x in _rows(self.con, "java_files")):
+#|            self.files[rel] = (pkg_row.get("package") or "", tuple(pkg_row.get("imports") or ()),
+#|                               tuple(pkg_row.get("static_imports") or ()))
+#|        self.types = {}                    # (sys, fqn) -> info
+#|        self.simple_in_pkg = defaultdict(set)   # (sys, pkg) -> {simple}
+#|        for rel, _, c in _rows(self.con, "types"):
+#|            if not c.get("fqn"):
+#|                continue
+#|            s, _ = self.sys_of(rel)
+#|            pkg = self.files.get(rel, ("",))[0]
+#|            info = {"rel": rel, "kind": c.get("kind"), "supers": c.get("super_types") or [],
+#|                    "fields": c.get("fields") or {}, "quals": c.get("field_qualifiers") or {},
+#|                    "anns": c.get("annotations") or {}, "outer": c.get("outer"), "methods": defaultdict(list),
+#|                    "name": c.get("name")}
+#|            key = (s, c["fqn"])
+#|            if key in self.types:
+#|                self.gaps.add("duplicate_type", f"{s}:{c['fqn']}", rel)
+#|                continue
+#|            self.types[key] = info
+#|            top = c["fqn"][len(pkg) + 1:] if pkg and c["fqn"].startswith(pkg + ".") else c["fqn"]
+#|            self.simple_in_pkg[(s, pkg)].add(sys.intern(top.split(".")[0]))
+#|        for rel, seq, m in _rows(self.con, "members"):
+#|            if not m.get("cls_fqn") or not m["id"].startswith("java:"):
+#|                continue
+#|            s, _ = self.sys_of(rel)
+#|            t = self.types.get((s, m["cls_fqn"]))
+#|            if t is None:
+#|                continue
+#|            name = sys.intern(m["name"])
+#|            t["methods"][name].append((len(m.get("params") or ()), tuple(m.get("params") or ()), bool(m.get("varargs")),
+#|                                       rel, seq, m.get("line"), tuple(m.get("urls") or ()), bool(m.get("batch")),
+#|                                       tuple(a for a in m.get("annotations") or () if a in self.entry_anns)))
+#|        # 상위 형식 풀기(선언한 파일 맥락으로)
+#|        self.supers, self.subs = {}, defaultdict(set)
+#|        self.external_super, self.library_super = {}, set()
+#|        for key, t in self.types.items():
+#|            res, ext = [], []
+#|            for st in t["supers"]:
+#|                r = self.resolve_type(key[0], t["rel"], st, key[1])
+#|                if r[0] == "src":
+#|                    res.append(r[1])
+#|                    self.subs[r[1]].add(key)
+#|                elif r[0] in ("external", "unknown"):
+#|                    ext.append(r[1])
+#|                elif r[0] == "library":
+#|                    self.library_super.add(key)
+#|            self.supers[key] = res
+#|            if ext:
+#|                self.external_super[key] = ext
+#|                for e in ext:
+#|                    self.gaps.add("type_without_source", e, f"{t['rel']} {key[1]}")
+#|        self._rcache = {}   # 상위 형식을 다 푼 뒤 다시(중첩 형식은 상위 형식의 멤버일 수 있다)
+#|        by_name = defaultdict(list)        # (파일, 단순 이름) -> FQN: 상수 키는 선언한 형식의 단순 이름
+#|        for (s, fq), t in self.types.items():
+#|            by_name[(t["rel"], t["name"])].append(fq)
+#|        # 상수(문장 ID에 쓰인 static final 문자열)
+#|        self.consts = {}
+#|        for table in ("constants", "const_concat"):
+#|            for rel, _, c in _rows(self.con, table):
+#|                s, _ = self.sys_of(rel)
+#|                cls, _, fld = c["key"].rpartition(".")
+#|                owners = by_name.get((rel, cls)) or []
+#|                if len(owners) == 1:
+#|                    fq = f"{owners[0]}.{fld}"
+#|                else:
+#|                    pkg = self.files.get(rel, ("",))[0]
+#|                    fq = f"{pkg}.{c['key']}" if pkg else c["key"]
+#|                self.consts[(s, fq)] = (table, c.get("value"))
+#|        # 매퍼 문장
+#|        self.stmts = defaultdict(dict)       # sys -> {ns.id: node}
+#|        self.stmt_info = {}
+#|        for rel, _, st in _rows(self.con, "statements"):
+#|            s, _ = self.sys_of(rel)
+#|            full = st["id"][4:]
+#|            node = f"sql:{s}:{full}"
+#|            if full in self.stmts[s]:
+#|                self.gaps.add("duplicate_statement", node, rel)
+#|                continue
+#|            self.stmts[s][full] = node
+#|            self.stmt_info[node] = {"rel": rel, "line": st.get("line"), "kind": st.get("kind"),
+#|                                    "tables": st.get("tables") or [], "writes": st.get("writes") or [],
+#|                                    "includes": st.get("includes") or [], "calls": st.get("calls") or [],
+#|                                    "unresolved": st.get("unresolved_includes") or []}
+#|        self.stats["load_s"] = round(time.perf_counter() - t0, 2)
+#|
+#|    # ------------------------------------------------------------ 형식 풀기
+#|
+#|    def is_library(self, fqn):
+#|        return fqn.startswith(self.lib_pkgs)
+#|
+#|    def find_type(self, sys_, fqn):
+#|        for s in self.visible(sys_):
+#|            if (s, fqn) in self.types:
+#|                return (s, fqn)
+#|        return None
+#|
+#|    def resolve_type(self, sys_, rel, text, cur=None):
+#|        """('src', (sys, fqn)) | ('library', fqn) | ('external', fqn) | ('unknown', text) | ('prim', text)."""
+#|        text = ca._no_generics(text or "").replace("...", "").replace("[]", "").strip()
+#|        if not text:
+#|            return ("unknown", "")
+#|        ck = (rel, text, cur)
+#|        hit = self._rcache.get(ck)
+#|        if hit is None:
+#|            hit = self._rcache[ck] = self._resolve(sys_, rel, text, cur)
+#|        return hit
+#|
+#|    def _resolve(self, sys_, rel, text, cur):
+#|        if text in self.primitives:
+#|            return ("prim", text)
+#|        pkg, imports, _ = self.files.get(rel, ("", (), ()))
+#|        head, _, rest = text.partition(".")
+#|        if rest:  # Outer.Inner 또는 전체 이름
+#|            f = self.find_type(sys_, text)
+#|            if f:
+#|                return ("src", f)
+#|            h = self._resolve(sys_, rel, head, cur)
+#|            if h[0] == "src":
+#|                f = self.find_type(sys_, f"{h[1][1]}.{rest}")
+#|                return ("src", f) if f else ("unknown", text)
+#|            if h[0] in ("library", "external"):
+#|                return (h[0], f"{h[1]}.{rest}")
+#|            if _QUAL.match(text) and text[:1].islower():
+#|                return ("library", text) if self.is_library(text) else ("external", text)
+#|            return ("unknown", text)
+#|        # 중첩 형식: 지금 형식과 그 바깥들, 그 상위 형식들의 멤버 형식
+#|        c = cur
+#|        while c:
+#|            f = self.find_type(sys_, f"{c}.{text}")
+#|            if f:
+#|                return ("src", f)
+#|            t = self.types.get(self.find_type(sys_, c) or ("", ""))
+#|            for sup in (self.supers.get(self.find_type(sys_, c)) or []) if t else []:
+#|                f = self.find_type(sys_, f"{sup[1]}.{text}")
+#|                if f:
+#|                    return ("src", f)
+#|            c = t.get("outer") if t else None
+#|        for imp in imports:  # 단일 import
+#|            if imp.endswith("." + text):
+#|                f = self.find_type(sys_, imp)
+#|                if f:
+#|                    return ("src", f)
+#|                return ("library", imp) if self.is_library(imp) else ("external", imp)
+#|        for s in self.visible(sys_):  # 같은 패키지
+#|            if text in self.simple_in_pkg.get((s, pkg), ()):
+#|                return ("src", (s, f"{pkg}.{text}" if pkg else text))
+#|        for imp in imports:  # 와일드카드
+#|            if imp.endswith(".*"):
+#|                base = imp[:-2]
+#|                f = self.find_type(sys_, f"{base}.{text}")
+#|                if f:
+#|                    return ("src", f)
+#|        if text in self.java_lang:
+#|            return ("library", f"java.lang.{text}")
+#|        wild_ext = [i[:-2] for i in imports if i.endswith(".*") and not self.is_library(i[:-2])]
+#|        if wild_ext:  # 와일드카드 import가 소스에 없는 패키지를 가리킨다: 그중 하나에 있을 수 있음
+#|            return ("external", f"{wild_ext[0]}.*.{text}" if len(wild_ext) > 1 else f"{wild_ext[0]}.{text}")
+#|        if any(i.endswith(".*") for i in imports):
+#|            return ("library", f"?.{text}")  # java.util.* 같은 라이브러리 와일드카드에서 온 형식
+#|        return ("unknown", text)
+#|
+#|    # ------------------------------------------------------------ 메서드 ID·상속
+#|
+#|    def mid(self, key, name, arity, params):
+#|        t = self.types[key]
+#|        same = [m for m in t["methods"][name] if m[0] == arity]
+#|        inner = f"{arity}" if len(same) <= 1 else ",".join(params)
+#|        return f"{self.jprefix(key[0])}{key[1]}.{name}({inner})"
+#|
+#|    def ancestors(self, key):
+#|        """key 자신부터 위로(넓이 우선), 한 번씩."""
+#|        seen, q, out = {key}, deque([key]), []
+#|        while q:
+#|            k = q.popleft()
+#|            out.append(k)
+#|            for s in self.supers.get(k, ()):
+#|                if s not in seen:
+#|                    seen.add(s)
+#|                    q.append(s)
+#|        return out
+#|
+#|    def descendants(self, key):
+#|        seen, q = {key}, deque([key])
+#|        while q:
+#|            k = q.popleft()
+#|            for s in self.subs.get(k, ()):
+#|                if s not in seen:
+#|                    seen.add(s)
+#|                    q.append(s)
+#|        seen.discard(key)
+#|        return seen
+#|
+#|    def _arity_ok(self, m, argc):
+#|        return argc is None or m[0] == argc or (m[2] and argc >= m[0] - 1)
+#|
+#|    def _pick(self, key, cands, arg_types, rel):
+#|        """같은 인자 수의 오버로드 가운데 인자 형식이 맞는 것. 못 고르면 전부(모호, 장부)."""
+#|        if len(cands) <= 1:
+#|            return cands, False
+#|        known = [(i, t) for i, t in enumerate(arg_types or ()) if t]
+#|        if known:
+#|            def fits(m):
+#|                for i, t in known:
+#|                    if i >= len(m[1]):
+#|                        return False
+#|                    p = m[1][i].replace("...", "")
+#|                    if p.split(".")[-1] != t.split(".")[-1] and not (p in ("Object",)):
+#|                        return False
+#|                return True
+#|            good = [m for m in cands if fits(m)]
+#|            if len(good) == 1:
+#|                return good, False
+#|            if good:
+#|                cands = good
+#|        return cands, True
+#|
+#|    def find_method(self, key, name, argc, arg_types, rel):
+#|        """(대상 메서드 ID들, 모호함, 상위에 소스 없는 형식이 있음)."""
+#|        for k in self.ancestors(key):
+#|            ms = [m for m in self.types[k]["methods"].get(name, ()) if self._arity_ok(m, argc)]
+#|            if ms:
+#|                ms, amb = self._pick(k, ms, arg_types, rel)
+#|                return [self.mid(k, name, m[0], m[1]) for m in ms], amb, False
+#|        ancs = self.ancestors(key)
+#|        if any(k in self.external_super for k in ancs):
+#|            return [], False, "external"
+#|        return [], False, "library" if any(k in self.library_super for k in ancs) else None
+#|
+#|    # ------------------------------------------------------------ 2. 간선
+#|
+#|    def link(self, graph_db) -> dict:
+#|        t0 = time.perf_counter()
+#|        self.load()
+#|        gdb = Path(graph_db)
+#|        gdb.parent.mkdir(parents=True, exist_ok=True)
+#|        tmp = gdb.with_name(gdb.name + ".tmp")
+#|        for p in (tmp, Path(str(tmp) + "-wal"), Path(str(tmp) + "-shm")):
+#|            if p.exists():
+#|                p.unlink()
+#|        self.g = sqlite3.connect(str(tmp))
+#|        self.g.execute("PRAGMA journal_mode=WAL")
+#|        self.g.execute("PRAGMA synchronous=OFF")
+#|        self.g.executescript(_SCHEMA)
+#|        self.nbuf, self.ebuf = [], []
+#|        self._java_nodes()
+#|        self._java_calls()
+#|        self._overrides()
+#|        self._mapper_interfaces()
+#|        self._screens()
+#|        self._web()
+#|        self._batch()
+#|        self._db()
+#|        self._flush(final=True)
+#|        self._entries()
+#|        self.g.executemany("INSERT OR REPLACE INTO gaps VALUES(?,?,?,?)", self.gaps.rows())
+#|        st = dict(self.stats) | {"gaps": self.gaps.summary()}
+#|        n_nodes = self.g.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+#|        n_edges = self.g.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+#|        by_via = dict(self.g.execute("SELECT via, COUNT(*) FROM edges GROUP BY via").fetchall())
+#|        st |= {"nodes": n_nodes, "edges": n_edges, "edges_by_via": by_via, "total_s": round(time.perf_counter() - t0, 2)}
+#|        for k, v in (("version", LINK_VERSION), ("stats", json.dumps(st, ensure_ascii=False)),
+#|                     ("frameworks", json.dumps(self.fw)), ("facts", str(self.fdb))):
+#|            self.g.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (k, v))
+#|        self.g.commit()
+#|        self.g.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+#|        self.g.close()
+#|        self.con.close()
+#|        tmp.replace(gdb)
+#|        return st
+#|
+#|    def node(self, nid, kind, system, file=None, line=None, entry=None, data=None):
+#|        self.nbuf.append((nid, kind, system, file, line, entry, json.dumps(data, ensure_ascii=False) if data else None))
+#|        if len(self.nbuf) >= 20000:
+#|            self._flush()
+#|
+#|    def edge(self, src, dst, via, file=None, line=None, data=None):
+#|        self.ebuf.append((src, dst, via, file, line, json.dumps(data, ensure_ascii=False) if data else None))
+#|        if len(self.ebuf) >= 50000:
+#|            self._flush()
+#|
+#|    def _flush(self, final=False):
+#|        if self.nbuf:
+#|            self.g.executemany("INSERT OR IGNORE INTO nodes VALUES(?,?,?,?,?,?,?)", self.nbuf)
+#|            self.nbuf = []
+#|        if self.ebuf:
+#|            self.g.executemany("INSERT OR IGNORE INTO edges VALUES(?,?,?,?,?,?)", self.ebuf)
+#|            self.ebuf = []
+#|        if final:
+#|            self.g.commit()
+#|
+#|    def _java_nodes(self):
+#|        self.urls = defaultdict(lambda: defaultdict(set))   # sys -> url -> {method id}
+#|        self.method_at = {}                                  # (rel, seq) -> (method id, key)
+#|        for key, t in self.types.items():
+#|            for name, ms in t["methods"].items():
+#|                for m in ms:
+#|                    mid = self.mid(key, name, m[0], m[1])
+#|                    self.method_at[(m[3], m[4])] = (mid, key)
+#|                    entry = "scheduled" if m[8] else ("main" if name == "main" and m[7] else None)
+#|                    self.node(mid, "method", key[0], m[3], m[5], entry)
+#|                    for u in m[6]:
+#|                        self.urls[key[0]][u].add(mid)
+#|
+#|    def _str_value(self, sys_, rel, cls_key, parts, seen=()):
+#|        """문자열 조각 → 값(못 풀면 None). 이름 조각은 같은 형식·import한 형식·static import의 상수."""
+#|        out = ""
+#|        for kind, v in parts:
+#|            if kind == "lit":
+#|                out += v
+#|            elif kind == "name":
+#|                c = self._const(sys_, rel, cls_key, v, seen)
+#|                if c is None:
+#|                    return None
+#|                out += c
+#|            else:
+#|                return None
+#|        return out
+#|
+#|    def _const(self, sys_, rel, cls_key, name, seen):
+#|        head, _, field = name.rpartition(".")
+#|        cands = []
+#|        if not head:
+#|            k = cls_key
+#|            while k:  # 자기 형식과 바깥 형식, 상위 형식의 상수
+#|                for a in self.ancestors(k):
+#|                    cands.append(f"{a[1]}.{field}")
+#|                o = self.types[k].get("outer")
+#|                k = self.find_type(sys_, o) if o else None
+#|            for si in self.files.get(rel, ("", (), ()))[2]:
+#|                if si.endswith("." + field):
+#|                    cands.append(si)
+#|                elif si.endswith(".*"):
+#|                    cands.append(f"{si[:-2]}.{field}")
+#|        else:
+#|            r = self.resolve_type(sys_, rel, head, cls_key[1] if cls_key else None)
+#|            if r[0] == "src":
+#|                cands += [f"{a[1]}.{field}" for a in self.ancestors(r[1])]
+#|        for fq in cands:
+#|            for s in self.visible(sys_):
+#|                v = self.consts.get((s, fq))
+#|                if v is None or (s, fq) in seen:
+#|                    continue
+#|                table, val = v
+#|                if table == "constants":
+#|                    return val if isinstance(val, str) else None
+#|                # const_concat: 정의한 형식의 맥락에서 다시 푼다
+#|                owner = self.find_type(s, fq.rsplit(".", 1)[0])
+#|                orel = self.types[owner]["rel"] if owner else rel
+#|                return self._str_value(s, orel, owner, val, seen + ((s, fq),))
+#|        return None
+#|
+#|    def _field_type(self, key, name):
+#|        """상속받은 필드까지: (형식 풀기 결과, 한정자)."""
+#|        for k in self.ancestors(key):
+#|            t = self.types[k]
+#|            if name in t["fields"]:
+#|                return self.resolve_type(k[0], t["rel"], t["fields"][name], k[1]), t["quals"].get(name), k
+#|        return None, None, None
+#|
+#|    def _receiver(self, sys_, rel, key, c):
+#|        recv = (c.get("receiver") or "").replace("this.", "")
+#|        if c.get("new"):
+#|            return self.resolve_type(sys_, rel, c.get("receiver_type") or "", key[1]), None
+#|        if not recv or recv == "this":
+#|            return ("src", key), None
+#|        if recv == "super":
+#|            sup = self.supers.get(key) or []
+#|            if sup:
+#|                return ("src", sup[0]), None
+#|            ext = self.external_super.get(key)
+#|            return (("external", ext[0]) if ext else ("library", "java.lang.Object")), None
+#|        rt = c.get("receiver_type") or ""
+#|        if rt:
+#|            # 지역 변수·매개변수 형식(필드면 상속까지 같은 형식): 이 파일 맥락으로
+#|            return self.resolve_type(sys_, rel, rt, key[1]), None
+#|        if _IDENT.match(recv):
+#|            ft, q, _ = self._field_type(key, recv)
+#|            if ft is not None:
+#|                return ft, q or recv
+#|            r = self.resolve_type(sys_, rel, recv, key[1])  # 정적 호출 Foo.bar()
+#|            if r[0] != "unknown" or recv[:1].isupper():
+#|                return r, None
+#|            return None, None
+#|        m = _NEW.match(recv) or _CAST.match(recv)     # new S().f(), ((S) o).f()
+#|        if m:
+#|            return self.resolve_type(sys_, rel, m.group(1), key[1]), None
+#|        if _QUAL.match(recv):
+#|            r = self.resolve_type(sys_, rel, recv, key[1])  # a.b.Foo.bar(), Outer.Inner.bar()
+#|            if r[0] != "unknown":
+#|                return r, None
+#|            head, _, tail = recv.partition(".")
+#|            ft, _, _ = self._field_type(key, head)
+#|            if ft is not None and ft[0] == "src" and "." not in tail:
+#|                ft2, q2, _ = self._field_type(ft[1], tail)
+#|                if ft2 is not None:
+#|                    return ft2, q2 or tail
+#|        return None, None
+#|
+#|    def _java_calls(self):
+#|        method_names = defaultdict(set)   # 이름 -> {인자 수}: 받는 쪽을 못 풀었을 때 장부 판단용
+#|        for t in self.types.values():
+#|            for name, ms in t["methods"].items():
+#|                for m in ms:
+#|                    method_names[name].add(m[0])
+#|        learn = defaultdict(lambda: [0, 0, 0])   # (형식, 메서드, 위치) -> [맞음, 어긋남, 동적]
+#|        hits, misses, dyn = [], [], []
+#|        cur_rel, buf = None, []
+#|
+#|        def run_file(rel, calls):
+#|            sys_, _ = self.sys_of(rel)
+#|            for seq, c in calls:
+#|                at = self.method_at.get((rel, c.get("mi")))
+#|                if at is None:
+#|                    continue
+#|                caller, key = at
+#|                self.stats["java_calls"] += 1
+#|                if c.get("ref"):
+#|                    c = c | {"argc": None}       # 메서드 참조: 인자 수를 모른다
+#|                r, qual = self._receiver(sys_, rel, key, c)
+#|                name = "<init>" if c.get("new") else c["name"]
+#|                tkey = None
+#|                targets, amb = [], False
+#|                if r is None:
+#|                    exts = next((self.external_super[k] for k in self.ancestors(key) if k in self.external_super), None)
+#|                    recv0 = (c.get("receiver") or "").replace("this.", "")
+#|                    if exts and _IDENT.match(recv0) and recv0[:1].islower():
+#|                        # 소스에 없는 상위 형식에서 물려받았을 필드
+#|                        self.gaps.add("call_into_missing_source", f"{exts[0]}#{recv0}.{c['name']}/{c.get('argc', 0)}",
+#|                                      f"{rel}:{c.get('line')}")
+#|                    elif c["name"] in method_names and c.get("argc", 0) in method_names[c["name"]]:
+#|                        self.gaps.add("receiver_unknown", f"{c['name']}/{c.get('argc', 0)}",
+#|                                      f"{rel}:{c.get('line')} {c.get('receiver')}")
+#|                    else:
+#|                        self.stats["library_calls"] += 1
+#|                elif r[0] == "src":
+#|                    tkey = r[1]
+#|                    if c.get("new"):
+#|                        simple = self.types[tkey]["name"]
+#|                        ms = [m for m in self.types[tkey]["methods"].get(simple, ()) if self._arity_ok(m, c.get("argc", 0))]
+#|                        ms, amb = self._pick(tkey, ms, c.get("arg_types"), rel)
+#|                        targets = [self.mid(tkey, simple, m[0], m[1]) for m in ms]
+#|                        if targets:
+#|                            self.stats["constructor_calls"] += 1
+#|                    else:
+#|                        targets, amb, ext = self.find_method(tkey, name, c.get("argc", 0), c.get("arg_types"), rel)
+#|                        if not targets and not c.get("receiver") and "." not in name:
+#|                            k = tkey  # 바깥 형식의 메서드(중첩 클래스 안에서 이름만으로 부름)
+#|                            while not targets and self.types[k].get("outer"):
+#|                                k = self.find_type(k[0], self.types[k]["outer"])
+#|                                if k is None:
+#|                                    break
+#|                                targets, amb, ext2 = self.find_method(k, name, c.get("argc", 0), c.get("arg_types"), rel)
+#|                                ext = ext or ext2
+#|                        if not targets and not c.get("receiver"):
+#|                            targets = self._static_import(sys_, rel, name, c.get("argc", 0))
+#|                        if not targets:
+#|                            if ext == "library" or name in _OBJECT_METHODS:
+#|                                self.stats["library_calls"] += 1
+#|                            elif ext:
+#|                                exts = self.external_super.get(next(k for k in self.ancestors(tkey)
+#|                                                                     if k in self.external_super))
+#|                                self.gaps.add("call_into_missing_source", f"{exts[0]}#{name}/{c.get('argc', 0)}",
+#|                                              f"{rel}:{c.get('line')}")
+#|                            else:
+#|                                self.gaps.add("method_not_found", f"{self.jprefix(tkey[0])}{tkey[1]}#{name}/{c.get('argc', 0)}",
+#|                                              f"{rel}:{c.get('line')}")
+#|                    if amb:
+#|                        self.gaps.add("ambiguous_overload", targets[0].rsplit("(", 1)[0], f"{rel}:{c.get('line')}")
+#|                    for tg in targets:
+#|                        self.edge(caller, tg, "call", rel, c.get("line"), {"ambiguous": True} if amb else None)
+#|                    if targets:
+#|                        self.stats["java_calls_linked"] += 1
+#|                elif r[0] == "library":
+#|                    self.stats["library_calls"] += 1
+#|                elif r[0] == "external":
+#|                    self.gaps.add("type_without_source", r[1], f"{rel}:{c.get('line')}")
+#|                elif r[0] == "unknown":
+#|                    self.gaps.add("unresolved_type", r[1], f"{rel}:{c.get('line')}")
+#|                # DAO 학습 자료: 문자열 인자
+#|                for pos, parts in c.get("str_args") or ():
+#|                    tname = tkey[1] if tkey else (r[1] if r and isinstance(r[1], str) else "?" + (c.get("receiver") or ""))
+#|                    lk = (tname, c["name"], pos)
+#|                    val = self._str_value(sys_, rel, key, parts)
+#|                    if val is None:
+#|                        if any(k == "expr" for k, _ in parts) or any(k == "name" for k, _ in parts):
+#|                            learn[lk][2] += 1
+#|                            dyn.append((lk, caller, rel, c.get("line"), "".join(v for _, v in parts)))
+#|                        continue
+#|                    stmt = self._stmt(sys_, val)
+#|                    if stmt:
+#|                        learn[lk][0] += 1
+#|                        hits.append((lk, caller, stmt, rel, c.get("line")))
+#|                    elif ca._MAPPER_ID.match(val):
+#|                        learn[lk][1] += 1
+#|                        misses.append((lk, caller, rel, c.get("line"), val))
+#|
+#|        for rel, seq, c in _rows(self.con, "call_sites"):
+#|            if not rel.endswith(".java"):
+#|                continue
+#|            if rel != cur_rel:
+#|                if buf:
+#|                    run_file(cur_rel, buf)
+#|                cur_rel, buf = rel, []
+#|            buf.append((seq, c))
+#|        if buf:
+#|            run_file(cur_rel, buf)
+#|        # 배운 DAO 메서드
+#|        mh, mr = int(self.learn.get("min_hits", 2)), float(self.learn.get("min_ratio", 0.6))
+#|        dao = {}
+#|        for lk, (h, m, d) in learn.items():
+#|            # 동적 인자(변수로 넘긴 ID)는 DAO인지 아닌지 말해 주지 않는다: 비율은 문장 ID처럼 생긴 문자열 가운데 맞은 몫
+#|            if (h >= mh and h / (h + m) >= mr) or lk in self.dao_seeds:
+#|                dao[lk] = {"hits": h, "misses": m, "dynamic": d}
+#|        self.stats["dao_methods_learned"] = len(dao)
+#|        self.dao_learned = {f"{k[0]}#{k[1]}@{k[2]}": v for k, v in sorted(dao.items())}
+#|        linked = set()
+#|        for lk, caller, stmt, rel, line in hits:
+#|            linked.add((caller, stmt))
+#|            self.edge(caller, stmt, "dao_call" if lk in dao else "statement_literal", rel, line,
+#|                      {"dao": f"{lk[0]}#{lk[1]}"} if lk in dao else None)
+#|            self.stats["dao_calls_linked" if lk in dao else "statement_literals"] += 1
+#|        for lk, caller, rel, line, val in misses:
+#|            if lk in dao:
+#|                self.gaps.add("statement_not_found", val, f"{rel}:{line}")
+#|        for lk, caller, rel, line, expr in dyn:
+#|            if lk in dao:
+#|                self.gaps.add("dynamic_statement_id", f"{lk[0]}#{lk[1]}", f"{rel}:{line} {expr}")
+#|        # 호출 인자가 아닌 곳의 문장 ID 문자열(배열·맵에 담아 넘기기 등)
+#|        for rel, seq, s in _rows(self.con, "strings"):
+#|            if not rel.endswith(".java"):
+#|                continue
+#|            at = self.method_at.get((rel, s.get("mi")))
+#|            if at is None:
+#|                continue
+#|            stmt = self._stmt(self.sys_of(rel)[0], s["value"])
+#|            if stmt and (at[0], stmt) not in linked:
+#|                linked.add((at[0], stmt))
+#|                self.edge(at[0], stmt, "statement_literal", rel, s.get("line"))
+#|                self.stats["statement_literals"] += 1
+#|        self._flush()
+#|
+#|    def _static_import(self, sys_, rel, name, argc):
+#|        out = []
+#|        for si in self.files.get(rel, ("", (), ()))[2]:
+#|            owner = si[:-2] if si.endswith(".*") else (si.rsplit(".", 1)[0] if si.endswith("." + name) else None)
+#|            if not owner:
+#|                continue
+#|            k = self.find_type(sys_, owner)
+#|            if k:
+#|                out += self.find_method(k, name, argc, None, rel)[0]
+#|        return out
+#|
+#|    def _stmt(self, sys_, val):
+#|        for s in self.visible(sys_):
+#|            n = self.stmts.get(s, {}).get(val)
+#|            if n:
+#|                return n
+#|        return None
+#|
+#|    def _overrides(self):
+#|        n = 0
+#|        for key, t in self.types.items():
+#|            ancs = self.ancestors(key)[1:]
+#|            if not ancs:
+#|                continue
+#|            for name, ms in t["methods"].items():
+#|                for m in ms:
+#|                    for a in ancs:
+#|                        hit = [x for x in self.types[a]["methods"].get(name, ()) if x[0] == m[0] and x[2] == m[2]]
+#|                        if len(hit) > 1:
+#|                            hit = [x for x in hit if tuple(p.split(".")[-1] for p in x[1]) ==
+#|                                   tuple(p.split(".")[-1] for p in m[1])] or hit
+#|                        for x in hit:
+#|                            self.edge(self.mid(a, name, x[0], x[1]), self.mid(key, name, m[0], m[1]), "override",
+#|                                      t["rel"], m[5])
+#|                            n += 1
+#|        self.stats["override_edges"] = n
+#|        self._flush()
+#|
+#|    def _mapper_interfaces(self):
+#|        n = 0
+#|        for key, t in self.types.items():
+#|            if t["kind"] != "interface":
+#|                continue
+#|            for s in self.visible(key[0]):
+#|                stm = self.stmts.get(s, {})
+#|                for name, ms in t["methods"].items():
+#|                    node = stm.get(f"{key[1]}.{name}")
+#|                    if node:
+#|                        for m in ms:
+#|                            self.edge(self.mid(key, name, m[0], m[1]), node, "mapper_interface", t["rel"], m[5])
+#|                            n += 1
+#|        self.stats["mapper_interface_edges"] = n
+#|
+#|    # ------------------------------------------------------------ 화면(eXBuilder6)
+#|
+#|    def _screens(self):
+#|        exts = tuple(e.lower() for e in self.ex.get("screen_extensions") or (".clx",))
+#|        self.screens = {}                      # rel -> (sys, app id, node)
+#|        js_fns = defaultdict(set)              # js rel -> {function name}
+#|        for rel, _, m in _rows(self.con, "members"):
+#|            if m["id"].startswith("js:") and "#" in m["id"]:
+#|                js_fns[rel].add(m["id"].split("#", 1)[1])
+#|        for rel, _, x in _rows(self.con, "ui_objects"):
+#|            s, r = self.sys_of(rel)
+#|            low = r.lower()
+#|            ext = next((e for e in exts if low.endswith(e)), None)
+#|            if ext is None and low.endswith(".clx.js"):
+#|                ext = ".clx.js"
+#|            if ext is None:
+#|                continue
+#|            app = r[: len(r) - len(ext)]
+#|            node = f"ui:{s}:{app}"
+#|            self.screens[rel] = (s, app, node)
+#|            self.node(node, "screen", s, rel, 1, "screen")
+#|        # 컴파일된 .clx.js와 원본 .clx가 둘 다 있으면 화면 하나
+#|        for rel in [r for r in self.screens if r.lower().endswith(".clx.js") and r[:-3] in self.screens]:
+#|            del self.screens[rel]
+#|        by_app = defaultdict(list)
+#|        for rel, (s, app, node) in self.screens.items():
+#|            by_app[s].append((app, node))
+#|        self.screen_scripts = {}
+#|        subs_of = defaultdict(dict)            # screen rel -> {sub id: action}
+#|        for rel, _, sb in _rows(self.con, "submissions"):
+#|            sid = sb.get("id")
+#|            if not sid and sb.get("var"):      # app.lookup("subX").action = "/x.do"
+#|                m = re.search(r"lookup\(\s*[\"']([^\"']+)[\"']\s*\)$", sb["var"])
+#|                sid = m.group(1) if m else None
+#|            if sid:
+#|                if sb.get("action") or sid not in subs_of[rel]:
+#|                    subs_of[rel][sid] = sb.get("action")
+#|            elif sb.get("action"):
+#|                self.gaps.add("submission_unnamed", sb["action"], rel)
+#|        for rel, (s, app, node) in self.screens.items():
+#|            script = None
+#|            for cand in (rel.rsplit(".", 1)[0] + ".js", rel + ".js") if not rel.lower().endswith(".js") else (rel,):
+#|                if cand in js_fns or self.con.execute("SELECT 1 FROM files WHERE rel = ?", (cand,)).fetchone():
+#|                    script = cand
+#|                    break
+#|            subs = dict(subs_of.get(rel, {}))
+#|            if script and script != rel:
+#|                for k, v in subs_of.get(script, {}).items():
+#|                    if v or k not in subs:
+#|                        subs[k] = v
+#|            if script:
+#|                self.screen_scripts[script] = rel
+#|            for sid, action in subs.items():
+#|                sn = f"sub:{s}:{app}#{sid}"
+#|                self.node(sn, "submission", s, rel, None, None, {"action": action})
+#|                self.edge(node, sn, "declares", rel)
+#|                if action:
+#|                    self.submit_actions.append((s, sn, action, rel))
+#|                else:
+#|                    self.gaps.add("submission_without_action", sn, rel)
+#|            self.screen_info[rel] = (s, app, node, script, set(subs))
+#|        # 이벤트 → 핸들러
+#|        for rel, _, ev in _rows(self.con, "ui_events"):
+#|            if rel not in self.screen_info:
+#|                continue
+#|            s, app, node, script, _ = self.screen_info[rel]
+#|            en = f"event:{s}:{app}#{ev['control']}.{ev['event']}"
+#|            self.node(en, "event", s, rel, ev.get("line"), "event")
+#|            self.edge(node, en, "declares", rel, ev.get("line"))
+#|            if script and ev["handler"] in js_fns.get(script, ()):
+#|                self.edge(en, f"js:{s}:{self.sys_of(script)[1]}#{ev['handler']}", "handler", rel, ev.get("line"))
+#|            else:
+#|                self.gaps.add("handler_not_found", f"{en}->{ev['handler']}", rel)
+#|        # 다른 화면을 담는 속성(embeddedapp 등)
+#|        for rel, _, ar in _rows(self.con, "app_refs"):
+#|            if rel in self.screen_info:
+#|                s = self.screen_info[rel][0]
+#|                hit = self._app_match(by_app[s], ar["app"])
+#|                if hit:
+#|                    self.edge(self.screen_info[rel][2], hit, "embeds", rel)
+#|                else:
+#|                    self.gaps.add("app_ref_unmatched", ar["app"], rel)
+#|        # 스크립트 함수 노드, 문자열(서브미션 ID·화면 ID), 호출
+#|        js_objects = defaultdict(set)
+#|        for rel, _, mo in _rows(self.con, "modules"):
+#|            s, _ = self.sys_of(rel)
+#|            js_objects[(s, mo["key"])].add(f"js:{s}:{self.sys_of(rel)[1]}#{mo['value'].split('#', 1)[1]}"
+#|                                           if "#" in str(mo.get("value")) else None)
+#|        for rel, fns in js_fns.items():
+#|            s, r = self.sys_of(rel)
+#|            for f in fns:
+#|                self.node(f"js:{s}:{r}#{f}", "js_function", s, rel)
+#|        need_slash = bool(self.ex.get("screen_ref_needs_slash", True))
+#|        for rel, _, st in _rows(self.con, "strings"):
+#|            owner = st.get("from") or ""
+#|            if not rel.lower().endswith(".js") or "#" not in owner:
+#|                continue
+#|            s, r = self.sys_of(rel)
+#|            fn = f"js:{s}:{r}#{owner.split('#', 1)[1]}"
+#|            scr = self.screen_scripts.get(rel)
+#|            v = st["value"]
+#|            if scr and v in self.screen_info[scr][4]:
+#|                self.edge(fn, f"sub:{s}:{self.screen_info[scr][1]}#{v}", "submission_ref", rel, st.get("line"))
+#|            elif (not need_slash or "/" in v) and len(v) > 1:
+#|                hit = self._app_match(by_app[s], v)
+#|                if hit:
+#|                    self.edge(fn, hit, "opens_screen", rel, st.get("line"))
+#|        for rel, _, c in _rows(self.con, "call_sites"):
+#|            if not rel.lower().endswith(".js"):
+#|                continue
+#|            s, r = self.sys_of(rel)
+#|            frm = c["from"]
+#|            src = f"js:{s}:{r}#{frm.split('#', 1)[1]}" if "#" in frm else f"js:{s}:{r}#(file)"
+#|            if "#" not in frm:
+#|                self.node(src, "js_function", s, rel)
+#|            if c.get("callback"):
+#|                if c["name"] in js_fns.get(rel, ()) and f"js:{s}:{r}#{c['name']}" != src:
+#|                    self.edge(src, f"js:{s}:{r}#{c['name']}", "callback", rel, c.get("line"))
+#|                continue
+#|            recv = (c.get("receiver") or "").removeprefix("window.")
+#|            if recv:
+#|                tg = {x for x in js_objects.get((s, f"{recv}.{c['name']}"), ()) if x}
+#|                for t in sorted(tg):
+#|                    self.edge(src, t, "call", rel, c.get("line"))
+#|                if not tg:
+#|                    self.stats["js_platform_calls"] += 1
+#|            elif c["name"] in js_fns.get(rel, ()):
+#|                self.edge(src, f"js:{s}:{r}#{c['name']}", "call", rel, c.get("line"))
+#|        self._flush()
+#|
+#|    def _app_match(self, apps, value):
+#|        v = value.strip().lstrip("/")
+#|        for e in self.ex.get("screen_extensions") or (".clx",):
+#|            if v.lower().endswith(e.lower()):
+#|                v = v[: -len(e)]
+#|        if not v:
+#|            return None
+#|        exact = [n for a, n in apps if a == v]
+#|        if exact:
+#|            return exact[0]
+#|        suf = [n for a, n in apps if a.endswith("/" + v)]
+#|        return suf[0] if len(suf) == 1 else None
+#|
+#|    def _web(self):
+#|        n_exact = n_norm = 0
+#|        norm = defaultdict(lambda: defaultdict(set))
+#|        for s, um in self.urls.items():
+#|            for u, ms in um.items():
+#|                k = ca._url_key(u)
+#|                norm[s][k].add(u)
+#|                un = f"url:{s}:{k}"
+#|                self.node(un, "url", s)
+#|                for m in ms:
+#|                    self.edge(un, m, "mapping")
+#|        for s, sn, action, rel in self.submit_actions:
+#|            k = ca._url_key(action)
+#|            hit = norm[s].get(k)
+#|            if not hit and k.count("/") >= 2:      # /<컨텍스트>/income/find.do -> /income/find
+#|                hit = norm[s].get("/" + k.split("/", 2)[2])
+#|                if hit:
+#|                    k = "/" + k.split("/", 2)[2]
+#|            if hit:
+#|                self.edge(sn, f"url:{s}:{k}", "action", rel)
+#|                n_exact += ca._url_key(action) == k
+#|                n_norm += ca._url_key(action) != k
+#|            else:
+#|                self.gaps.add("action_unmatched", f"{s}:{action}", sn)
+#|        self.stats["actions_linked"] = n_exact + n_norm
+#|        self.stats["actions_context_stripped"] = n_norm
+#|        self._flush()
+#|
+#|    def _batch(self):
+#|        for rel, _, j in _rows(self.con, "jobs"):
+#|            if not j["id"].startswith("batchjob:"):
+#|                continue
+#|            s, r = self.sys_of(rel)
+#|            jn = f"batch:{s}:{r}#{j['id'].split('#', 1)[1]}"
+#|            self.node(jn, "batch_job", s, rel, j.get("line"), "batch_job")
+#|            for cls in j.get("classes_fqn") or j.get("classes") or ():
+#|                key = self.find_type(s, cls)
+#|                if key is None:
+#|                    cand = [k for k in self.types if k[0] in self.visible(s) and k[1].endswith("." + cls)]
+#|                    key = cand[0] if len(cand) == 1 else None
+#|                if key is None:
+#|                    self.gaps.add("batch_class_not_found", cls, rel)
+#|                    continue
+#|                names = j.get("methods") or self.batch_methods
+#|                found = False
+#|                for a in self.ancestors(key):
+#|                    for name in names:
+#|                        for m in self.types[a]["methods"].get(name, ()):
+#|                            self.edge(jn, self.mid(a, name, m[0], m[1]), "batch_job", rel)
+#|                            found = True
+#|                if not found:
+#|                    self.gaps.add("batch_method_not_found", f"{cls}#{'/'.join(names)}", rel)
+#|        self._flush()
+#|
+#|    def _db(self):
+#|        units = {}
+#|        for rel, _, u in _rows(self.con, "plsql_units"):
+#|            name = u["id"][6:]
+#|            units[name] = u | {"rel": rel}
+#|            self.node(f"db:{name}", u.get("kind", "").lower() or "plsql", "db", rel, u.get("line"),
+#|                      "trigger" if u.get("kind") == "TRIGGER" else None)
+#|
+#|        def target(name, pkg=None):
+#|            name = name.upper()
+#|            if name in units:
+#|                return f"db:{name}"
+#|            if pkg and f"{pkg}.{name}" in units:
+#|                return f"db:{pkg}.{name}"
+#|            tail = name.split(".")[-1]
+#|            cand = [k for k in units if k == tail or k.endswith("." + tail)]
+#|            return f"db:{cand[0]}" if len(cand) == 1 else None
+#|        triggers = defaultdict(list)
+#|        for name, u in units.items():
+#|            if u.get("kind") == "TRIGGER" and u.get("on_table"):
+#|                triggers[u["on_table"]].append((name, set(u.get("events") or ())))
+#|        verb = {"insert": "INSERT", "update": "UPDATE", "delete": "DELETE"}
+#|        for node, st in self.stmt_info.items():
+#|            s = node.split(":", 2)[1]
+#|            for inc in st["includes"]:
+#|                tgt = self._stmt(s, inc)
+#|                if tgt:
+#|                    self.edge(node, tgt, "include", st["rel"], st["line"])
+#|            for ref in st["unresolved"]:
+#|                self.gaps.add("include_not_found", ref, node)
+#|            tables = {x.upper() for x in st["tables"]} | {x.upper() for x in st["writes"]}
+#|            for c in st["calls"]:
+#|                c = c.upper()
+#|                if self._db_skip(c) or c in tables:
+#|                    continue
+#|                t = target(c)
+#|                if t:
+#|                    self.edge(node, t, "db_call", st["rel"], st["line"])
+#|                else:
+#|                    self.gaps.add("db_object_without_source", c, node)
+#|            ev = verb.get(st["kind"] or "")
+#|            for tbl in st["writes"]:
+#|                for name, evs in triggers.get(tbl.upper(), ()):
+#|                    if not ev or not evs or ev in evs:
+#|                        self.edge(node, f"db:{name}", "trigger", st["rel"], st["line"])
+#|        for name, u in units.items():
+#|            pkg = name.split(".")[0] if "." in name else None
+#|            utables = {x.upper() for x in (u.get("tables") or []) + (u.get("writes") or [])}
+#|            for c in u.get("calls") or ():
+#|                if self._db_skip(c.upper()) or c.upper() in utables:
+#|                    continue
+#|                t = target(c, pkg)
+#|                if t and t != f"db:{name}":
+#|                    self.edge(f"db:{name}", t, "db_call", u["rel"], u.get("line"))
+#|                elif not t:
+#|                    self.gaps.add("db_object_without_source", c.upper(), f"db:{name}")
+#|            for tbl in u.get("writes") or ():
+#|                for tn, _ in triggers.get(tbl.upper(), ()):
+#|                    if tn != name:
+#|                        self.edge(f"db:{name}", f"db:{tn}", "trigger", u["rel"], u.get("line"))
+#|        for rel, _, j in _rows(self.con, "jobs"):
+#|            if not j["id"].startswith("dbjob:"):
+#|                continue
+#|            jn = f"dbjob:{j['id'][6:]}"
+#|            self.node(jn, "db_job", "db", rel, j.get("line"), "db_job")
+#|            t = target(j["target"])
+#|            if t:
+#|                self.edge(jn, t, "db_job", rel, j.get("line"))
+#|            else:
+#|                self.gaps.add("db_object_without_source", j["target"], jn)
+#|        self._flush()
+#|
+#|    def _db_skip(self, c):
+#|        return (c.split(".")[-1] in ca._SQL_BUILTIN or c in ca._SQL_KEYWORDS or c in ca._PLSQL_BUILTIN
+#|                or c.startswith(self.db_lib))
+#|
+#|    def _entries(self):
+#|        """들어오는 간선이 없는 주소는 직접 부르는 진입점(다른 화면·외부 연계)일 수 있다: 표시."""
+#|        self.g.execute("""UPDATE nodes SET entry = 'url_unreferenced' WHERE kind = 'url' AND entry IS NULL
+#|                          AND id NOT IN (SELECT dst FROM edges)""")
+#|        self.g.commit()
+#|
+#|
+#|_OBJECT_METHODS = {"equals", "hashCode", "toString", "getClass", "notify", "notifyAll", "wait", "clone", "finalize",
+#|                   "compareTo", "name", "ordinal", "values", "valueOf"}
+#|
+#|
+#|def link(facts_db, graph_db, profile: dict, frameworks: dict | None = None) -> dict:
+#|    lk = Linker(facts_db, profile, frameworks)
+#|    st = lk.link(graph_db)
+#|    st["dao_learned"] = lk.dao_learned
+#|    return st
+#|
+#|
+#|# ------------------------------------------------------------------ 코퍼스 사례(code-link-1)
+#|
+#|def run_case(data):
+#|    """코퍼스 code층(형식 code-link-1): 합성 소스 최상위들을 임시 폴더에 쓰고 색인·연결한 뒤 탐침에 답한다.
+#|    값: edges {"src -> dst": [via...] | None}, reach {"src -> dst": bool}, gaps ["종류 대상"](정렬)."""
+#|    import tempfile
+#|    from . import facts as F, platform as P
+#|    if isinstance(data, list):
+#|        return [[run_case(x)] for x in data]
+#|    if data.get("format") != "code-link-1":
+#|        raise LinkError(f"형식이 다릅니다: {data.get('format')}")
+#|    prof = P.load()
+#|    for k, v in (data.get("profile") or {}).items():
+#|        prof[k] = (prof.get(k) or {}) | v
+#|    with tempfile.TemporaryDirectory() as td:
+#|        td = Path(td)
+#|        roots = []
+#|        for label, files in sorted(data["roots"].items()):
+#|            base = td / "src" / (label or "main")
+#|            for rel, text in files.items():
+#|                p = base / rel
+#|                p.parent.mkdir(parents=True, exist_ok=True)
+#|                p.write_bytes(text.encode("utf-8"))
+#|            roots.append(f"{label}={base}" if label else str(base))
+#|        F.build(roots if len(roots) > 1 else roots[0], td / "facts.sqlite", profile=prof, workers=1)
+#|        link(td / "facts.sqlite", td / "graph.sqlite", prof, data.get("frameworks"))
+#|        g = Graph(td / "graph.sqlite")
+#|        try:
+#|            probes = data.get("probes") or {}
+#|            edges = {f"{a} -> {b}": (g.edge(a, b) or None) for a, b in probes.get("edges") or ()}
+#|            reach = {f"{a} -> {b}": g.path(a, b) is not None for a, b in probes.get("reach") or ()}
+#|            gaps = sorted(f"{x['kind']} {x['ref']}" for x in g.gaps())
+#|        finally:
+#|            g.close()
+#|    return {"verdict": "linked", "warnings": [], "value": {"edges": edges, "reach": reach, "gaps": gaps}}
+#|
+#|
+#|# ------------------------------------------------------------------ 그래프 읽기
+#|
+#|class Graph:
+#|    def __init__(self, db):
+#|        self.db = Path(db)
+#|        if not self.db.exists():
+#|            raise LinkError(f"연결 그래프가 없습니다: {self.db}")
+#|        self.con = sqlite3.connect(str(self.db))
+#|
+#|    def close(self):
+#|        self.con.close()
+#|
+#|    def meta(self):
+#|        return dict(self.con.execute("SELECT k, v FROM meta").fetchall())
+#|
+#|    def node(self, nid):
+#|        r = self.con.execute("SELECT id, kind, system, file, line, entry, data FROM nodes WHERE id = ?", (nid,)).fetchone()
+#|        if r is None:
+#|            return None
+#|        return {"id": r[0], "kind": r[1], "system": r[2], "file": r[3], "line": r[4], "entry": r[5],
+#|                "data": json.loads(r[6]) if r[6] else None}
+#|
+#|    def out(self, src):
+#|        return [{"to": d, "via": v, "file": f, "line": ln, "data": json.loads(x) if x else None}
+#|                for d, v, f, ln, x in self.con.execute(
+#|                    "SELECT dst, via, file, line, data FROM edges WHERE src = ? ORDER BY dst, via", (src,))]
+#|
+#|    def into(self, dst):
+#|        return [{"from": s, "via": v, "file": f, "line": ln}
+#|                for s, v, f, ln in self.con.execute(
+#|                    "SELECT src, via, file, line FROM edges WHERE dst = ? ORDER BY src, via", (dst,))]
+#|
+#|    def edge(self, src, dst):
+#|        r = self.con.execute("SELECT via FROM edges WHERE src = ? AND dst = ? ORDER BY via", (src, dst)).fetchall()
+#|        return [x[0] for x in r]
+#|
+#|    def path(self, src, dst, limit=200000):
+#|        """src에서 dst까지 가장 짧은 경로(노드 목록) 또는 None."""
+#|        prev, q, n = {src: None}, deque([src]), 0
+#|        while q and n < limit:
+#|            x = q.popleft()
+#|            n += 1
+#|            if x == dst:
+#|                out = []
+#|                while x is not None:
+#|                    out.append(x)
+#|                    x = prev[x]
+#|                return out[::-1]
+#|            for (d,) in self.con.execute("SELECT dst FROM edges WHERE src = ?", (x,)):
+#|                if d not in prev:
+#|                    prev[d] = x
+#|                    q.append(d)
+#|        return None
+#|
+#|    def gaps(self, kind=None):
+#|        q = "SELECT kind, ref, count, examples FROM gaps" + (" WHERE kind = ?" if kind else "") + " ORDER BY kind, ref"
+#|        return [{"kind": k, "ref": r, "count": c, "examples": json.loads(e)}
+#|                for k, r, c, e in self.con.execute(q, (kind,) if kind else ())]
+#|
+#|
+#|__all__ = ["LINK_VERSION", "link", "run_case", "Linker", "Graph", "LinkError"]
+#@FILE rulekit/mcp_server.py fdffdfa429f1aaa58d8f43d0fcc2021daed0ca3c81c7bf8d64d0dd55270de16a
 #|"""MCP server over stdio (newline-delimited JSON-RPC 2.0), standard library only.
 #|
 #|Register in Qwen Code settings.json:
@@ -26731,6 +28176,11 @@ if __name__ == "__main__":
 #|          {"root": S, "roots": SL, "workers": I, "include": SL, "exclude": SL, "rehash": B}, [],
 #|          lambda w, a: api.code_index(w, a.get("roots") or a.get("root"), a.get("workers"), a.get("include"),
 #|                                      a.get("exclude"), a.get("rehash"))),
+#|    _tool("code_link", "연결 그래프(link-1): 사실 색인에서 화면·이벤트·서브미션·주소·자바 메서드·문장·DB 객체·배치를 모두 잇고, "
+#|          "못 이은 것은 종류별 장부(gaps)로 낸다. frameworks: framework jar 소스 최상위 {이름: 'artifactId@판'} 또는 이름 목록"
+#|          "(판은 code_deps 계획에서). 생략하면 이름이 계획의 사내 artifactId와 같은 최상위. 큰 트리는 background:true.",
+#|          {"frameworks": {"type": ["object", "array"]}}, [],
+#|          lambda w, a: api.code_link(w, a.get("frameworks"))),
 #|    _tool("code_deps", "pom.xml을 읽어 사내 의존(artifactId가 GitLab 그룹 프로젝트 이름과 같은 것)과 확보 계획을 낸다. "
 #|          "group_projects: GitLab MCP 읽기 도구로 받은 그룹 프로젝트 목록(이름 또는 name·path). refs: {프로젝트: [태그·브랜치]}"
 #|          "(있으면 버전→참조 존재를 확인). 그룹 경로·버전→참조 규칙은 source.json의 dependencies.",
@@ -26805,6 +28255,8 @@ if __name__ == "__main__":
 #|    "code_index": lambda a: sum((["--root", x] for x in (a.get("roots") or [a.get("root") or ""])), ["code", "index"])
 #|    + (["--workers", str(a["workers"])] if a.get("workers") else []) + sum((["--include", x] for x in a.get("include") or []), [])
 #|    + sum((["--exclude", x] for x in a.get("exclude") or []), []) + (["--rehash"] if a.get("rehash") else []),
+#|    "code_link": lambda a: ["code", "link"] + sum((["--framework", k if not v else f"{k}={v}"] for k, v in (
+#|        a.get("frameworks").items() if isinstance(a.get("frameworks"), dict) else ((x, None) for x in a.get("frameworks") or []))), []),
 #|    "compare_run": lambda a: ["compare", "run"] + (["--allow-incomplete"] if a.get("allow_incomplete") else []),
 #|    "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]
 #|    + (["--previous-work", a["previous_work"]] if a.get("previous_work") else [])
@@ -26888,6 +28340,107 @@ if __name__ == "__main__":
 #|            if out is not None:
 #|                stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
 #|                stdout.flush()
+#@FILE rulekit/platform.py 0f6eb0f2addcefb6a201ab1b47efda26e33407e59f1ec24bb407356cb49786fd
+#|"""플랫폼 프로필(설계도 §9.2): 플랫폼 이름·관례는 코드가 아니라 `rulekit/platforms/*.json` 데이터에 있다.
+#|
+#|- 작업 폴더 `profiles/<이름>.json`이 같은 이름의 플랫폼 프로필을 열쇠 단위로 덮어쓴다(사람이 확인한 사내 관례).
+#|- 사실 색인과 연결은 합친 프로필의 지문을 열쇠에 넣는다. 프로필이 바뀌면 다시 색인·연결한다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import hashlib
+#|import json
+#|from pathlib import Path
+#|
+#|HERE = Path(__file__).resolve().parent / "platforms"
+#|
+#|
+#|class ProfileError(ValueError):
+#|    pass
+#|
+#|
+#|def _read(p: Path) -> dict:
+#|    try:
+#|        d = json.loads(p.read_text(encoding="utf-8"))
+#|    except (OSError, ValueError) as e:
+#|        raise ProfileError(f"프로필을 읽을 수 없습니다: {p.name}: {e}") from e
+#|    if not isinstance(d, dict):
+#|        raise ProfileError(f"프로필은 JSON 객체여야 합니다: {p.name}")
+#|    return d
+#|
+#|
+#|def load(work=None) -> dict:
+#|    """{플랫폼 이름: 값}. 작업 폴더 profiles/*.json이 있으면 열쇠 단위로 덮어쓴다(새 플랫폼 이름도 더할 수 있다)."""
+#|    out = {p.stem: _read(p) for p in sorted(HERE.glob("*.json"))}
+#|    if work is not None:
+#|        for p in sorted((Path(work) / "profiles").glob("*.json")):
+#|            over = _read(p)
+#|            out[p.stem] = dict(out.get(p.stem, {})) | {k: v for k, v in over.items() if k != "about"}
+#|    return out
+#|
+#|
+#|def fingerprint(profile: dict) -> str:
+#|    return hashlib.sha256(json.dumps(profile, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+#|
+#|
+#|__all__ = ["load", "fingerprint", "ProfileError"]
+#@FILE rulekit/platforms/exbuilder6.json 5f9b9caea948c83d73e4db49a21738d579bae9174f53db2e8e1416bace6adb1d
+#|{
+#|  "about": "플랫폼 프로필 exbuilder6(설계도 §9.2·§9.4). 화면 파일 안의 이름(태그·속성)은 여기 값만 쓴다. 실제 산출물 형식은 P0에서 실제 화면 3개로 확인한다.",
+#|  "screen_extensions": [".clx"],
+#|  "listener_tags": ["listener"],
+#|  "listener_event_attr": "name",
+#|  "listener_handler_attr": "handler",
+#|  "control_id_attr": "id",
+#|  "app_control_name": "app",
+#|  "app_ref_attrs": {"embeddedapp": ["app"], "dialog": ["app"], "mdifolder": ["app"]},
+#|  "screen_ref_needs_slash": true
+#|}
+#@FILE rulekit/platforms/java-spring.json 7cca385f366c1c5b069d1c1b9d34f9d9b8e133d1f59dd10e8ef3742bd288c885
+#|{
+#|  "about": "플랫폼 프로필 java-spring(설계도 §9.2). 사내 이름은 없다. 작업 폴더 profiles/java-spring.json이 같은 열쇠를 덮어쓴다.",
+#|  "library_packages": ["java.", "javax.", "jakarta.", "jdk.", "sun.", "org.springframework.", "org.aspectj.", "org.slf4j.",
+#|    "org.apache.commons.", "org.apache.log4j.", "org.apache.logging.", "org.apache.http.", "org.apache.poi.",
+#|    "com.fasterxml.", "com.google.", "lombok.", "org.mybatis.", "org.apache.ibatis.", "org.quartz.", "org.junit.",
+#|    "org.mockito.", "org.hibernate.", "net.sf.", "egovframework.rte."],
+#|  "java_lang": ["Object", "String", "StringBuilder", "StringBuffer", "Integer", "Long", "Short", "Byte", "Double",
+#|    "Float", "Boolean", "Character", "Number", "Math", "StrictMath", "System", "Thread", "Runnable", "Class",
+#|    "Enum", "Iterable", "Comparable", "CharSequence", "Exception", "RuntimeException", "Error", "Throwable",
+#|    "IllegalArgumentException", "IllegalStateException", "NullPointerException", "NumberFormatException",
+#|    "ArithmeticException", "ClassCastException", "IndexOutOfBoundsException", "UnsupportedOperationException",
+#|    "InterruptedException", "CloneNotSupportedException", "Void", "Override", "Deprecated", "SuppressWarnings",
+#|    "FunctionalInterface", "SafeVarargs", "Record", "AutoCloseable", "Cloneable", "Process", "Runtime"],
+#|  "primitives": ["int", "long", "short", "byte", "double", "float", "boolean", "char", "void", "var"],
+#|  "bean_annotations": ["Service", "Component", "Repository", "Controller", "RestController", "Configuration"],
+#|  "qualifier_annotations": {"Qualifier": "value", "Resource": "name"},
+#|  "entry_annotations": ["Scheduled"]
+#|}
+#@FILE rulekit/platforms/mybatis.json 97fd79de7cbd623b8c8e6e27a3e62e5b6c09adb978161fe528ee4f517988490f
+#|{
+#|  "about": "플랫폼 프로필 mybatis(설계도 §9.2·§9.4). DAO 호출은 이름으로 정하지 않고 배운다: 같은 (받는 형식, 메서드, 인자 위치)의 문자열 인자가 실제 매퍼 문장 ID인 비율로 정한다. 사람이 확인한 래퍼는 dao_methods에 적는다(작업 폴더 profiles/mybatis.json).",
+#|  "dao_learning": {"min_hits": 2, "min_ratio": 0.6},
+#|  "dao_methods": [],
+#|  "mapper_interface": "namespace가 자바 인터페이스의 전체 이름과 같으면 그 메서드가 같은 id 문장을 부른다"
+#|}
+#@FILE rulekit/platforms/oracle.json 394a0fccf1c5df32d43dd64708f5877558035c203c92657127ce5d2cc4339167
+#|{
+#|  "about": "플랫폼 프로필 oracle(설계도 §9.4). 트리거는 'ON 테이블'과 사건(INSERT·UPDATE·DELETE)으로 테이블 쓰기 문장에 잇는다. library_prefixes: 오라클이 주는 패키지(소스가 없어도 장부에 남기지 않는 호출 대상)의 이름 앞부분.",
+#|  "library_prefixes": [
+#|    "SYS.",
+#|    "DBMS_",
+#|    "UTL_",
+#|    "OWA_",
+#|    "HTP.",
+#|    "HTF.",
+#|    "APEX_",
+#|    "CTX_"
+#|  ]
+#|}
+#@FILE rulekit/platforms/spring-batch.json aa83bd3bbb61cde7efe4023513d4ff47377ed6c47f1aac13a48a3e20b3d97172
+#|{
+#|  "about": "플랫폼 프로필 spring-batch·quartz(설계도 §9.2·§9.4). job XML이 가리키는 클래스에서 진입이 되는 메서드 이름(플랫폼 API).",
+#|  "entry_methods": ["execute", "executeInternal", "read", "process", "write", "run", "doExecute", "beforeStep", "afterStep"]
+#|}
 #@FILE rulekit/readonly.py 82afb7aebd9126101a0d1bb1d70085725f599573ab8fd644cfb46a34c99cc1f9
 #|"""Read-only guards for the company MCP servers (user, 12-11).
 #|
@@ -28426,7 +29979,7 @@ if __name__ == "__main__":
 #|    }
 #|    store.write_json(store.path(work, "code_scope"), result)
 #|    return result
-#@FILE rulekit/store.py 0caa963875963631d8e8e905a78eef0a5e26cf7e022430ed1459998a88040dc7
+#@FILE rulekit/store.py 2dd7f6bfc08516cc6b517f244b1959b61a31a0e901d733342eb42ebba5c6389a
 #|"""Work folder, JSON/JSONL files and fingerprints shared by every rulekit step.
 #|
 #|Every step reads and writes plain UTF-8 JSON in one work folder so that Qwen Code, the person and later
@@ -28458,6 +30011,7 @@ if __name__ == "__main__":
 #|    "code_db_source": "code/db_source",
 #|    "code_source_cache": "code/source_cache",
 #|    "code_facts": "code/facts.sqlite",
+#|    "code_link": "code/graph.sqlite",
 #|    "code_deps": "code/deps_plan.json",
 #|    "code_scope": "code/scope.json",
 #|    "code_rules": "code/rules.jsonl",
@@ -29078,7 +30632,7 @@ if __name__ == "__main__":
 #|            obj[name] = value
 #|        else:
 #|            obj = obj[name]
-#@FILE skills/rule-audit/SKILL.md 4986e71f15ab86f27ab5017d006e3bda8ca6dc1bf01091666b7099fdf8eea7fc
+#@FILE skills/rule-audit/SKILL.md 0fc28b8aeada860da2d2e4d1504dc951c5877a8e12b93090b0154b004f2b9acf
 #|---
 #|name: rule-audit
 #|description: 복지 사업안내(지침) PDF와 업무 시스템 소스를 같은 용어·같은 형식의 규칙으로 만들고 대조해 미구현·오구현 후보를 찾는다. 지침 규칙 도출(1단계), 소스 규칙 도출(2단계), 대조·보고(3단계), 용어 통일, 연계 시스템 몫 제외, 기준값 오라클 조회 때 사용한다.
@@ -29212,7 +30766,8 @@ if __name__ == "__main__":
 #|
 #|0. 소스가 어디 있는지: 작업 공간에 내려받은 소스가 있으면 그 폴더를 쓴다. 없거나 사람이 특정 커밋을 지정하면 `gitlab` MCP의 **읽기 도구만**으로 파일을 읽어(저장소 `git.ssis.or.kr/sys/ssis`, `source.json`) `{"path", "content_base64" | "content"}` 행으로 저장한다. 같은 커밋의 트리 목록(재귀, 쪽을 모두 합침, 각 항목 path·name·type·mode·id)과, 커밋의 tree SHA를 **따로 두 번** 조회한 값도 저장한 뒤 `RK code source-put --from <파일> --repo sys/ssis --commit <읽은 커밋 SHA> --fetched-at <시각> --tree <트리 파일> --root-tree-sha <첫 값> --root-tree-sha-check <두 번째 값>`. 파일 바이트의 git blob SHA가 검증된 트리의 SHA와 다르면 받지 않는다(`refused`). 결과의 `root`가 그 커밋의 소스 폴더다. 커밋을 섞지 않는다.
 #|   - 사내 framework jar: `RK code deps --root <소스 최상위> --group-projects <그룹 프로젝트 목록 파일>`(목록은 `gitlab` MCP 읽기 도구로 `source.json`의 `dependencies.gitlab_group` 그룹을 조회). `internal`의 `status: needed` 항목은 그 `project`·`ref`로 위와 같이 읽는다. `version_unverified`·`near_names`·`unresolved_properties`·`pom_errors`는 보고한다. 그룹 경로가 비어 있으면 사람에게 묻는다.
-#|   - 사실 색인: `RK job start -- code index --root online=… --root batch=…`(바뀐 파일만 다시 읽음). `errors`(읽지 못한 파일과 원인)는 보고한다.
+#|   - 사실 색인: `RK job start -- code index --root online=… --root batch=…`(바뀐 파일만 다시 읽음). `errors`(읽지 못한 파일과 원인)는 보고한다. framework jar 소스도 같은 색인에 넣는다: 최상위 이름을 그 artifactId로 준다(`--root <artifactId>=<source-put 결과 root>`).
+#|   - 연결 그래프: 색인 뒤 `RK job start -- code link`. framework 최상위는 이름이 `code deps` 계획의 사내 artifactId와 같으면 저절로 정해진다(판이 여럿이면 `notes`에 나오니 `--framework <이름>=<artifactId>@<판>`으로 정한다). 결과의 `gaps`(종류별 건수)를 보고한다: `type_without_source`·`call_into_missing_source`(소스 없는 framework·사내 형식 → 위 deps로 확보), `statement_not_found`·`dynamic_statement_id`·`action_unmatched`·`handler_not_found`(마지막 쿼리까지 이어지지 않는 경로), `receiver_unknown`·`unresolved_type`·`ambiguous_overload`(도구가 풀지 못한 호출). `dao_learned`(도구가 배운 DAO 메서드)가 비었거나 이상하면 사람에게 확인해 프로필 `mybatis.dao_methods`에 적는다.
 #|1. 전체 소스 원자 장부: `RK job start -- code scan --root online=C:\SSISFrameStudio\workspace\ssis-ubu-online --root batch=C:\SSISFrameStudio\workspace\ssis-ubu-batch` (바뀐 파일만 다시 읽는다). 소스 폴더가 하나면 `--root <소스 최상위>` 하나만 준다. 결과의 `errors`가 0이 아니면 그 파일을 보고한다.
 #|   - 온라인과 배치는 따로 이어진다. 두 시스템에 같은 이름이 있으면 노드 이름 뒤에 `@online`·`@batch`가 붙는다(`java:CommonDao.select@batch`). 진입점을 줄 때 파일은 `online/…`·`batch/…`로 시작한다.
 #|   - 화면은 컴파일된 `*.clx.js`가 화면 진입점(`screen:online/src/main/webapp/ui/…/X.clx.js`)이다. `util.submit.send(app, "서브미션", …)`의 서브미션 이름 → `submission.action`의 URL → 컨트롤러 `@RequestMapping`, 공통 JS 객체 메서드(`util.submit.send`), 이름으로 넘긴 콜백·리스너 함수까지 도구가 잇는다. 공통 객체가 정의된 파일(`cpr-lib/user-modules.js`나 공통 JS)이 소스 폴더에 없으면 그 호출은 `calls_to_library_types`로만 세어진다. 그 수가 크면 공통 JS 위치를 사람에게 묻는다.
@@ -32328,27 +33883,345 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/016.json 4603b2e7356994551ef114b9aa64c37649771565a565c4786ebb9910a464e69b
+#@FILE tests/corpus/cases/016.json 6d95590ae4a8a838dbcf7805ed004ed2e3c39dd24aa892770b11118bc9a1917e
 #|{
 #| "id": 16,
 #| "spec": "공통 메서드 재사용",
 #| "layers": {
 #|  "code": {
 #|   "stage": "M3",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-link-1",
+#|    "roots": {
+#|     "": {
+#|      "ui/a/ScrA.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\">\n  <cl:submission id=\"subSave\" action=\"/a/save.do\" mediaType=\"application/json\"/>\n  <cl:button id=\"btnSave\" value=\"저장\">\n    <cl:listener name=\"click\" handler=\"onSave\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/a/ScrA.js": "function onSave(e) {\n    app.lookup(\"subSave\").send();\n}\n",
+#|      "ui/b/ScrB.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\">\n  <cl:submission id=\"subSave\" action=\"/b/save.do\" mediaType=\"application/json\"/>\n  <cl:button id=\"btnSave\" value=\"저장\">\n    <cl:listener name=\"click\" handler=\"onSave\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/b/ScrB.js": "function onSave(e) {\n    app.lookup(\"subSave\").send();\n}\n",
+#|      "src/com/x/a/web/ACtrl.java": "package com.x.a.web;\n\nimport java.util.Map;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.common.svc.EligibilityService;\n\n@Controller\npublic class ACtrl {\n    @Autowired\n    private EligibilityService eligibilityService;\n\n    @RequestMapping(\"/a/save.do\")\n    public Object save(Map<String, Object> p) {\n        return eligibilityService.check(p);\n    }\n}\n",
+#|      "src/com/x/b/web/BCtrl.java": "package com.x.b.web;\n\nimport java.util.Map;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.common.svc.EligibilityService;\n\n@Controller\npublic class BCtrl {\n    @Autowired\n    private EligibilityService eligibilityService;\n\n    @RequestMapping(\"/b/save.do\")\n    public Object save(Map<String, Object> p) {\n        return eligibilityService.check(p, \"B\");\n    }\n}\n",
+#|      "src/com/x/common/svc/EligibilityService.java": "package com.x.common.svc;\n\nimport java.util.Map;\n\npublic interface EligibilityService {\n    Object check(Map<String, Object> p);\n\n    Object check(Map<String, Object> p, String kind);\n}\n",
+#|      "src/com/x/common/svc/impl/EligibilityServiceImpl.java": "package com.x.common.svc.impl;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Service;\nimport com.x.common.svc.EligibilityService;\nimport com.x.common.dao.CommonDao;\n\n@Service\npublic class EligibilityServiceImpl implements EligibilityService {\n    private CommonDao commonDao;\n\n    public Object check(Map<String, Object> p) {\n        Object row = commonDao.selectOne(\"Elig.find\", p);\n        return row;\n    }\n\n    public Object check(Map<String, Object> p, String kind) {\n        commonDao.selectOne(\"Elig.findKind\", p);\n        commonDao.selectList(\"Elig.list\", p);\n        return check(p);\n    }\n}\n",
+#|      "src/com/x/common/dao/CommonDao.java": "package com.x.common.dao;\n\npublic class CommonDao {\n    public Object selectOne(String id, Object p) {\n        return null;\n    }\n\n    public java.util.List<Object> selectList(String id, Object p) {\n        return null;\n    }\n}\n",
+#|      "src/com/x/other/EligibilityService.java": "package com.x.other;\n\nimport java.util.Map;\nimport com.x.common.dao.CommonDao;\n\npublic class EligibilityService {\n    private CommonDao commonDao;\n\n    public Object check(Map<String, Object> p) {\n        return commonDao.selectOne(\"Other.find\", p);\n    }\n}\n",
+#|      "res/mapper/Elig.xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mapper namespace=\"Elig\">\n  <select id=\"find\" resultType=\"map\">SELECT AGE FROM T_ELIG WHERE APPL_ID = #{applId}</select>\n  <select id=\"findKind\" resultType=\"map\">SELECT AGE FROM T_ELIG WHERE KIND = #{kind}</select>\n  <select id=\"list\" resultType=\"map\">SELECT AGE FROM T_ELIG</select>\n</mapper>\n",
+#|      "res/mapper/Other.xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mapper namespace=\"Other\">\n  <select id=\"find\" resultType=\"map\">SELECT 1 FROM T_OTHER</select>\n</mapper>\n"
+#|     }
+#|    },
+#|    "frameworks": {},
+#|    "probes": {
+#|     "edges": [
+#|      [
+#|       "event:main:ui/a/ScrA#btnSave.click",
+#|       "js:main:ui/a/ScrA.js#onSave"
+#|      ],
+#|      [
+#|       "js:main:ui/a/ScrA.js#onSave",
+#|       "sub:main:ui/a/ScrA#subSave"
+#|      ],
+#|      [
+#|       "js:main:ui/a/ScrA.js#onSave",
+#|       "sub:main:ui/b/ScrB#subSave"
+#|      ],
+#|      [
+#|       "js:main:ui/b/ScrB.js#onSave",
+#|       "sub:main:ui/b/ScrB#subSave"
+#|      ],
+#|      [
+#|       "sub:main:ui/a/ScrA#subSave",
+#|       "url:main:/a/save"
+#|      ],
+#|      [
+#|       "sub:main:ui/b/ScrB#subSave",
+#|       "url:main:/b/save"
+#|      ],
+#|      [
+#|       "url:main:/a/save",
+#|       "java:main:com.x.a.web.ACtrl.save(1)"
+#|      ],
+#|      [
+#|       "java:main:com.x.a.web.ACtrl.save(1)",
+#|       "java:main:com.x.common.svc.EligibilityService.check(1)"
+#|      ],
+#|      [
+#|       "java:main:com.x.a.web.ACtrl.save(1)",
+#|       "java:main:com.x.common.svc.EligibilityService.check(2)"
+#|      ],
+#|      [
+#|       "java:main:com.x.b.web.BCtrl.save(1)",
+#|       "java:main:com.x.common.svc.EligibilityService.check(2)"
+#|      ],
+#|      [
+#|       "java:main:com.x.a.web.ACtrl.save(1)",
+#|       "java:main:com.x.other.EligibilityService.check(1)"
+#|      ],
+#|      [
+#|       "java:main:com.x.common.svc.EligibilityService.check(1)",
+#|       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)"
+#|      ],
+#|      [
+#|       "java:main:com.x.common.svc.EligibilityService.check(2)",
+#|       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)"
+#|      ],
+#|      [
+#|       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)",
+#|       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)"
+#|      ],
+#|      [
+#|       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)",
+#|       "sql:main:Elig.find"
+#|      ],
+#|      [
+#|       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)",
+#|       "sql:main:Elig.list"
+#|      ],
+#|      [
+#|       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)",
+#|       "java:main:com.x.common.dao.CommonDao.selectOne(2)"
+#|      ]
+#|     ],
+#|     "reach": [
+#|      [
+#|       "event:main:ui/a/ScrA#btnSave.click",
+#|       "sql:main:Elig.find"
+#|      ],
+#|      [
+#|       "event:main:ui/a/ScrA#btnSave.click",
+#|       "sql:main:Elig.list"
+#|      ],
+#|      [
+#|       "event:main:ui/b/ScrB#btnSave.click",
+#|       "sql:main:Elig.list"
+#|      ],
+#|      [
+#|       "event:main:ui/b/ScrB#btnSave.click",
+#|       "sql:main:Elig.find"
+#|      ],
+#|      [
+#|       "event:main:ui/a/ScrA#btnSave.click",
+#|       "sql:main:Other.find"
+#|      ],
+#|      [
+#|       "event:main:ui/b/ScrB#btnSave.click",
+#|       "sql:main:Other.find"
+#|      ],
+#|      [
+#|       "event:main:ui/a/ScrA#btnSave.click",
+#|       "url:main:/b/save"
+#|      ]
+#|     ]
+#|    }
+#|   },
+#|   "expect": {
+#|    "verdict": "linked",
+#|    "warnings": [],
+#|    "value": {
+#|     "edges": {
+#|      "event:main:ui/a/ScrA#btnSave.click -> js:main:ui/a/ScrA.js#onSave": [
+#|       "handler"
+#|      ],
+#|      "js:main:ui/a/ScrA.js#onSave -> sub:main:ui/a/ScrA#subSave": [
+#|       "submission_ref"
+#|      ],
+#|      "js:main:ui/a/ScrA.js#onSave -> sub:main:ui/b/ScrB#subSave": null,
+#|      "js:main:ui/b/ScrB.js#onSave -> sub:main:ui/b/ScrB#subSave": [
+#|       "submission_ref"
+#|      ],
+#|      "sub:main:ui/a/ScrA#subSave -> url:main:/a/save": [
+#|       "action"
+#|      ],
+#|      "sub:main:ui/b/ScrB#subSave -> url:main:/b/save": [
+#|       "action"
+#|      ],
+#|      "url:main:/a/save -> java:main:com.x.a.web.ACtrl.save(1)": [
+#|       "mapping"
+#|      ],
+#|      "java:main:com.x.a.web.ACtrl.save(1) -> java:main:com.x.common.svc.EligibilityService.check(1)": [
+#|       "call"
+#|      ],
+#|      "java:main:com.x.a.web.ACtrl.save(1) -> java:main:com.x.common.svc.EligibilityService.check(2)": null,
+#|      "java:main:com.x.b.web.BCtrl.save(1) -> java:main:com.x.common.svc.EligibilityService.check(2)": [
+#|       "call"
+#|      ],
+#|      "java:main:com.x.a.web.ACtrl.save(1) -> java:main:com.x.other.EligibilityService.check(1)": null,
+#|      "java:main:com.x.common.svc.EligibilityService.check(1) -> java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)": [
+#|       "override"
+#|      ],
+#|      "java:main:com.x.common.svc.EligibilityService.check(2) -> java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)": [
+#|       "override"
+#|      ],
+#|      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2) -> java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)": [
+#|       "call"
+#|      ],
+#|      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1) -> sql:main:Elig.find": [
+#|       "dao_call"
+#|      ],
+#|      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2) -> sql:main:Elig.list": [
+#|       "statement_literal"
+#|      ],
+#|      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1) -> java:main:com.x.common.dao.CommonDao.selectOne(2)": [
+#|       "call"
+#|      ]
+#|     },
+#|     "reach": {
+#|      "event:main:ui/a/ScrA#btnSave.click -> sql:main:Elig.find": true,
+#|      "event:main:ui/a/ScrA#btnSave.click -> sql:main:Elig.list": false,
+#|      "event:main:ui/b/ScrB#btnSave.click -> sql:main:Elig.list": true,
+#|      "event:main:ui/b/ScrB#btnSave.click -> sql:main:Elig.find": true,
+#|      "event:main:ui/a/ScrA#btnSave.click -> sql:main:Other.find": false,
+#|      "event:main:ui/b/ScrB#btnSave.click -> sql:main:Other.find": false,
+#|      "event:main:ui/a/ScrA#btnSave.click -> url:main:/b/save": false
+#|     },
+#|     "gaps": []
+#|    }
+#|   }
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/017.json b7a738c7ce31d83b01a7e2a95d63af2d00288fae03189eca2b203556bbf79272
+#@FILE tests/corpus/cases/017.json ddd7e1c66d726ed8a95841e08e6a1787d81d43ae2edb53b10d555c33b9660e18
 #|{
 #| "id": 17,
 #| "spec": "framework에만 있는 로직",
 #| "layers": {
 #|  "code": {
 #|   "stage": "M3",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "code-link-1",
+#|     "roots": {
+#|      "app": {
+#|       "src/com/x/app/web/AgeCtrl.java": "package com.x.app.web;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.fw.base.BaseController;\n\n@Controller\npublic class AgeCtrl extends BaseController {\n    @RequestMapping(\"/age/check.do\")\n    public Object check(Map<String, Object> p) {\n        int age = calcAge(p);\n        return ageRule.judge(p, age);\n    }\n}\n"
+#|      },
+#|      "fw": {
+#|       "src/com/x/fw/base/BaseController.java": "package com.x.fw.base;\n\nimport java.util.Map;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport com.x.fw.rule.AgeRule;\n\npublic abstract class BaseController {\n    @Autowired\n    protected AgeRule ageRule;\n\n    protected int calcAge(Map<String, Object> p) {\n        return Integer.parseInt(String.valueOf(p.get(\"age\")));\n    }\n}\n",
+#|       "src/com/x/fw/rule/AgeRule.java": "package com.x.fw.rule;\n\nimport java.util.Map;\n\npublic interface AgeRule {\n    Object judge(Map<String, Object> p, int age);\n}\n",
+#|       "src/com/x/fw/rule/DefaultAgeRule.java": "package com.x.fw.rule;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Component;\n\n@Component\npublic class DefaultAgeRule implements AgeRule {\n    private AgeMapper ageMapper;\n\n    public Object judge(Map<String, Object> p, int age) {\n        return ageMapper.findLimit(p);\n    }\n}\n",
+#|       "src/com/x/fw/rule/AgeMapper.java": "package com.x.fw.rule;\n\nimport java.util.Map;\n\npublic interface AgeMapper {\n    Object findLimit(Map<String, Object> p);\n}\n",
+#|       "res/mapper/AgeMapper.xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mapper namespace=\"com.x.fw.rule.AgeMapper\">\n  <select id=\"findLimit\" resultType=\"map\">SELECT LIMIT_AGE FROM T_AGE_RULE WHERE YEAR = #{year}</select>\n</mapper>\n"
+#|      }
+#|     },
+#|     "frameworks": {
+#|      "fw": "ssis-framework@1.0.0"
+#|     },
+#|     "probes": {
+#|      "edges": [
+#|       [
+#|        "url:app:/age/check",
+#|        "java:app:com.x.app.web.AgeCtrl.check(1)"
+#|       ],
+#|       [
+#|        "java:app:com.x.app.web.AgeCtrl.check(1)",
+#|        "fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)"
+#|       ],
+#|       [
+#|        "java:app:com.x.app.web.AgeCtrl.check(1)",
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2)"
+#|       ],
+#|       [
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2)",
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2)"
+#|       ],
+#|       [
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2)",
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1)"
+#|       ],
+#|       [
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1)",
+#|        "sql:fw:com.x.fw.rule.AgeMapper.findLimit"
+#|       ]
+#|      ],
+#|      "reach": [
+#|       [
+#|        "url:app:/age/check",
+#|        "sql:fw:com.x.fw.rule.AgeMapper.findLimit"
+#|       ]
+#|      ]
+#|     }
+#|    },
+#|    {
+#|     "format": "code-link-1",
+#|     "roots": {
+#|      "app": {
+#|       "src/com/x/app/web/AgeCtrl.java": "package com.x.app.web;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.fw.base.BaseController;\n\n@Controller\npublic class AgeCtrl extends BaseController {\n    @RequestMapping(\"/age/check.do\")\n    public Object check(Map<String, Object> p) {\n        int age = calcAge(p);\n        return ageRule.judge(p, age);\n    }\n}\n"
+#|      }
+#|     },
+#|     "frameworks": {},
+#|     "probes": {
+#|      "edges": [
+#|       [
+#|        "url:app:/age/check",
+#|        "java:app:com.x.app.web.AgeCtrl.check(1)"
+#|       ],
+#|       [
+#|        "java:app:com.x.app.web.AgeCtrl.check(1)",
+#|        "fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)"
+#|       ]
+#|      ],
+#|      "reach": [
+#|       [
+#|        "url:app:/age/check",
+#|        "sql:fw:com.x.fw.rule.AgeMapper.findLimit"
+#|       ]
+#|      ]
+#|     }
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "verdict": "linked",
+#|      "warnings": [],
+#|      "value": {
+#|       "edges": {
+#|        "url:app:/age/check -> java:app:com.x.app.web.AgeCtrl.check(1)": [
+#|         "mapping"
+#|        ],
+#|        "java:app:com.x.app.web.AgeCtrl.check(1) -> fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)": [
+#|         "call"
+#|        ],
+#|        "java:app:com.x.app.web.AgeCtrl.check(1) -> fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2)": [
+#|         "call"
+#|        ],
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2) -> fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2)": [
+#|         "override"
+#|        ],
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2) -> fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1)": [
+#|         "call"
+#|        ],
+#|        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1) -> sql:fw:com.x.fw.rule.AgeMapper.findLimit": [
+#|         "mapper_interface"
+#|        ]
+#|       },
+#|       "reach": {
+#|        "url:app:/age/check -> sql:fw:com.x.fw.rule.AgeMapper.findLimit": true
+#|       },
+#|       "gaps": []
+#|      }
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "verdict": "linked",
+#|      "warnings": [],
+#|      "value": {
+#|       "edges": {
+#|        "url:app:/age/check -> java:app:com.x.app.web.AgeCtrl.check(1)": [
+#|         "mapping"
+#|        ],
+#|        "java:app:com.x.app.web.AgeCtrl.check(1) -> fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)": null
+#|       },
+#|       "reach": {
+#|        "url:app:/age/check -> sql:fw:com.x.fw.rule.AgeMapper.findLimit": false
+#|       },
+#|       "gaps": [
+#|        "call_into_missing_source com.x.fw.base.BaseController#ageRule.judge/2",
+#|        "call_into_missing_source com.x.fw.base.BaseController#calcAge/1",
+#|        "type_without_source com.x.fw.base.BaseController"
+#|       ]
+#|      }
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -120726,6 +122599,327 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
+#@FILE tests/corpus/code_cases.py d33040705265c0037d27fecd144514684420d0ef79590d2a6e2217b5014c282d
+#|"""코드 연결 층 사례(설계도 §18 M3, 층 `code`, 형식 `code-link-1`)의 입력과 정답을 만드는 원본.
+#|
+#|입력: 합성 소스 최상위들(`roots` {이름: {경로: 글}}; 이름 ""은 하나뿐인 최상위), framework로 다룰 최상위
+#|(`frameworks` {이름: "artifactId@버전"}), 탐침(`probes`: 간선 [출발, 도착], 도달 [출발, 도착]).
+#|정답: 탐침마다 있어야 할 간선의 종류(없어야 하면 None)와 도달 여부, 남아야 할 장부 전체. 정답은 소스를 읽고 손으로 정했다
+#|(연결기를 돌려 얻은 값을 베끼지 않는다). 고친 뒤에는 `python3 -m tests.corpus.code_cases`로 사례 JSON을 다시 쓴다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|from pathlib import Path
+#|
+#|HERE = Path(__file__).resolve().parent
+#|CASES = HERE / "cases"
+#|
+#|
+#|def _screen(sub, action, btn, handler):
+#|    return f"""<cl:screen xmlns:cl="urn:welfare-audit:fixture:clx">
+#|  <cl:submission id="{sub}" action="{action}" mediaType="application/json"/>
+#|  <cl:button id="{btn}" value="저장">
+#|    <cl:listener name="click" handler="{handler}"/>
+#|  </cl:button>
+#|</cl:screen>
+#|"""
+#|
+#|
+#|def _script(handler, sub):
+#|    return f"""function {handler}(e) {{
+#|    app.lookup("{sub}").send();
+#|}}
+#|"""
+#|
+#|
+#|def _ctrl(pkg, cls, url, call):
+#|    return f"""package {pkg};
+#|
+#|import java.util.Map;
+#|import org.springframework.beans.factory.annotation.Autowired;
+#|import org.springframework.stereotype.Controller;
+#|import org.springframework.web.bind.annotation.RequestMapping;
+#|import com.x.common.svc.EligibilityService;
+#|
+#|@Controller
+#|public class {cls} {{
+#|    @Autowired
+#|    private EligibilityService eligibilityService;
+#|
+#|    @RequestMapping("{url}")
+#|    public Object save(Map<String, Object> p) {{
+#|        return {call};
+#|    }}
+#|}}
+#|"""
+#|
+#|
+#|SVC = """package com.x.common.svc;
+#|
+#|import java.util.Map;
+#|
+#|public interface EligibilityService {
+#|    Object check(Map<String, Object> p);
+#|
+#|    Object check(Map<String, Object> p, String kind);
+#|}
+#|"""
+#|
+#|IMPL = """package com.x.common.svc.impl;
+#|
+#|import java.util.Map;
+#|import org.springframework.stereotype.Service;
+#|import com.x.common.svc.EligibilityService;
+#|import com.x.common.dao.CommonDao;
+#|
+#|@Service
+#|public class EligibilityServiceImpl implements EligibilityService {
+#|    private CommonDao commonDao;
+#|
+#|    public Object check(Map<String, Object> p) {
+#|        Object row = commonDao.selectOne("Elig.find", p);
+#|        return row;
+#|    }
+#|
+#|    public Object check(Map<String, Object> p, String kind) {
+#|        commonDao.selectOne("Elig.findKind", p);
+#|        commonDao.selectList("Elig.list", p);
+#|        return check(p);
+#|    }
+#|}
+#|"""
+#|
+#|DAO = """package com.x.common.dao;
+#|
+#|public class CommonDao {
+#|    public Object selectOne(String id, Object p) {
+#|        return null;
+#|    }
+#|
+#|    public java.util.List<Object> selectList(String id, Object p) {
+#|        return null;
+#|    }
+#|}
+#|"""
+#|
+#|NAMESAKE = """package com.x.other;
+#|
+#|import java.util.Map;
+#|import com.x.common.dao.CommonDao;
+#|
+#|public class EligibilityService {
+#|    private CommonDao commonDao;
+#|
+#|    public Object check(Map<String, Object> p) {
+#|        return commonDao.selectOne("Other.find", p);
+#|    }
+#|}
+#|"""
+#|
+#|ELIG_XML = """<?xml version="1.0" encoding="UTF-8"?>
+#|<mapper namespace="Elig">
+#|  <select id="find" resultType="map">SELECT AGE FROM T_ELIG WHERE APPL_ID = #{applId}</select>
+#|  <select id="findKind" resultType="map">SELECT AGE FROM T_ELIG WHERE KIND = #{kind}</select>
+#|  <select id="list" resultType="map">SELECT AGE FROM T_ELIG</select>
+#|</mapper>
+#|"""
+#|
+#|OTHER_XML = """<?xml version="1.0" encoding="UTF-8"?>
+#|<mapper namespace="Other">
+#|  <select id="find" resultType="map">SELECT 1 FROM T_OTHER</select>
+#|</mapper>
+#|"""
+#|
+#|J = "java:main:"
+#|
+#|
+#|def case16():
+#|    roots = {"": {
+#|        "ui/a/ScrA.clx": _screen("subSave", "/a/save.do", "btnSave", "onSave"),
+#|        "ui/a/ScrA.js": _script("onSave", "subSave"),
+#|        "ui/b/ScrB.clx": _screen("subSave", "/b/save.do", "btnSave", "onSave"),
+#|        "ui/b/ScrB.js": _script("onSave", "subSave"),
+#|        "src/com/x/a/web/ACtrl.java": _ctrl("com.x.a.web", "ACtrl", "/a/save.do", "eligibilityService.check(p)"),
+#|        "src/com/x/b/web/BCtrl.java": _ctrl("com.x.b.web", "BCtrl", "/b/save.do", 'eligibilityService.check(p, "B")'),
+#|        "src/com/x/common/svc/EligibilityService.java": SVC,
+#|        "src/com/x/common/svc/impl/EligibilityServiceImpl.java": IMPL,
+#|        "src/com/x/common/dao/CommonDao.java": DAO,
+#|        "src/com/x/other/EligibilityService.java": NAMESAKE,
+#|        "res/mapper/Elig.xml": ELIG_XML,
+#|        "res/mapper/Other.xml": OTHER_XML,
+#|    }}
+#|    svc = J + "com.x.common.svc.EligibilityService"
+#|    impl = J + "com.x.common.svc.impl.EligibilityServiceImpl"
+#|    a_save, b_save = J + "com.x.a.web.ACtrl.save(1)", J + "com.x.b.web.BCtrl.save(1)"
+#|    ev_a, ev_b = "event:main:ui/a/ScrA#btnSave.click", "event:main:ui/b/ScrB#btnSave.click"
+#|    sub_a, sub_b = "sub:main:ui/a/ScrA#subSave", "sub:main:ui/b/ScrB#subSave"
+#|    fn_a, fn_b = "js:main:ui/a/ScrA.js#onSave", "js:main:ui/b/ScrB.js#onSave"
+#|    edges = [
+#|        ([ev_a, fn_a], ["handler"]),
+#|        ([fn_a, sub_a], ["submission_ref"]),
+#|        ([fn_a, sub_b], None),                       # 같은 서브미션 ID라도 다른 화면 것은 잇지 않는다
+#|        ([fn_b, sub_b], ["submission_ref"]),
+#|        ([sub_a, "url:main:/a/save"], ["action"]),
+#|        ([sub_b, "url:main:/b/save"], ["action"]),
+#|        (["url:main:/a/save", a_save], ["mapping"]),
+#|        ([a_save, svc + ".check(1)"], ["call"]),     # 오버로드: 인자 수로
+#|        ([a_save, svc + ".check(2)"], None),
+#|        ([b_save, svc + ".check(2)"], ["call"]),
+#|        ([a_save, J + "com.x.other.EligibilityService.check(1)"], None),   # 같은 이름 다른 패키지
+#|        ([svc + ".check(1)", impl + ".check(1)"], ["override"]),
+#|        ([svc + ".check(2)", impl + ".check(2)"], ["override"]),
+#|        ([impl + ".check(2)", impl + ".check(1)"], ["call"]),
+#|        ([impl + ".check(1)", "sql:main:Elig.find"], ["dao_call"]),          # selectOne 위치 0: 3번 맞아 배움
+#|        ([impl + ".check(2)", "sql:main:Elig.list"], ["statement_literal"]),  # selectList는 한 번뿐: 배우지 않음
+#|        ([impl + ".check(1)", J + "com.x.common.dao.CommonDao.selectOne(2)"], ["call"]),
+#|    ]
+#|    reach = [
+#|        ([ev_a, "sql:main:Elig.find"], True),
+#|        ([ev_a, "sql:main:Elig.list"], False),
+#|        ([ev_b, "sql:main:Elig.list"], True),
+#|        ([ev_b, "sql:main:Elig.find"], True),
+#|        ([ev_a, "sql:main:Other.find"], False),
+#|        ([ev_b, "sql:main:Other.find"], False),
+#|        ([ev_a, "url:main:/b/save"], False),
+#|    ]
+#|    inp = {"format": "code-link-1", "roots": roots, "frameworks": {},
+#|           "probes": {"edges": [e for e, _ in edges], "reach": [r for r, _ in reach]}}
+#|    exp = {"verdict": "linked", "warnings": [], "value": {
+#|        "edges": {f"{a} -> {b}": v for (a, b), v in edges},
+#|        "reach": {f"{a} -> {b}": v for (a, b), v in reach},
+#|        "gaps": []}}
+#|    return inp, exp
+#|
+#|
+#|APP_CTRL = """package com.x.app.web;
+#|
+#|import java.util.Map;
+#|import org.springframework.stereotype.Controller;
+#|import org.springframework.web.bind.annotation.RequestMapping;
+#|import com.x.fw.base.BaseController;
+#|
+#|@Controller
+#|public class AgeCtrl extends BaseController {
+#|    @RequestMapping("/age/check.do")
+#|    public Object check(Map<String, Object> p) {
+#|        int age = calcAge(p);
+#|        return ageRule.judge(p, age);
+#|    }
+#|}
+#|"""
+#|
+#|FW_BASE = """package com.x.fw.base;
+#|
+#|import java.util.Map;
+#|import org.springframework.beans.factory.annotation.Autowired;
+#|import com.x.fw.rule.AgeRule;
+#|
+#|public abstract class BaseController {
+#|    @Autowired
+#|    protected AgeRule ageRule;
+#|
+#|    protected int calcAge(Map<String, Object> p) {
+#|        return Integer.parseInt(String.valueOf(p.get("age")));
+#|    }
+#|}
+#|"""
+#|
+#|FW_RULE = """package com.x.fw.rule;
+#|
+#|import java.util.Map;
+#|
+#|public interface AgeRule {
+#|    Object judge(Map<String, Object> p, int age);
+#|}
+#|"""
+#|
+#|FW_IMPL = """package com.x.fw.rule;
+#|
+#|import java.util.Map;
+#|import org.springframework.stereotype.Component;
+#|
+#|@Component
+#|public class DefaultAgeRule implements AgeRule {
+#|    private AgeMapper ageMapper;
+#|
+#|    public Object judge(Map<String, Object> p, int age) {
+#|        return ageMapper.findLimit(p);
+#|    }
+#|}
+#|"""
+#|
+#|FW_MAPPER = """package com.x.fw.rule;
+#|
+#|import java.util.Map;
+#|
+#|public interface AgeMapper {
+#|    Object findLimit(Map<String, Object> p);
+#|}
+#|"""
+#|
+#|FW_XML = """<?xml version="1.0" encoding="UTF-8"?>
+#|<mapper namespace="com.x.fw.rule.AgeMapper">
+#|  <select id="findLimit" resultType="map">SELECT LIMIT_AGE FROM T_AGE_RULE WHERE YEAR = #{year}</select>
+#|</mapper>
+#|"""
+#|
+#|
+#|def case17():
+#|    app = {"src/com/x/app/web/AgeCtrl.java": APP_CTRL}
+#|    fw = {"src/com/x/fw/base/BaseController.java": FW_BASE, "src/com/x/fw/rule/AgeRule.java": FW_RULE,
+#|          "src/com/x/fw/rule/DefaultAgeRule.java": FW_IMPL, "src/com/x/fw/rule/AgeMapper.java": FW_MAPPER,
+#|          "res/mapper/AgeMapper.xml": FW_XML}
+#|    F = "fw:ssis-framework@1.0.0:"
+#|    ctrl = "java:app:com.x.app.web.AgeCtrl.check(1)"
+#|    stmt = "sql:fw:com.x.fw.rule.AgeMapper.findLimit"
+#|    edges = [
+#|        (["url:app:/age/check", ctrl], ["mapping"]),
+#|        ([ctrl, F + "com.x.fw.base.BaseController.calcAge(1)"], ["call"]),     # 물려받은 메서드
+#|        ([ctrl, F + "com.x.fw.rule.AgeRule.judge(2)"], ["call"]),              # 물려받은 필드의 형식
+#|        ([F + "com.x.fw.rule.AgeRule.judge(2)", F + "com.x.fw.rule.DefaultAgeRule.judge(2)"], ["override"]),
+#|        ([F + "com.x.fw.rule.DefaultAgeRule.judge(2)", F + "com.x.fw.rule.AgeMapper.findLimit(1)"], ["call"]),
+#|        ([F + "com.x.fw.rule.AgeMapper.findLimit(1)", stmt], ["mapper_interface"]),
+#|    ]
+#|    reach = [(["url:app:/age/check", stmt], True)]
+#|    v1 = {"format": "code-link-1", "roots": {"app": app, "fw": fw}, "frameworks": {"fw": "ssis-framework@1.0.0"},
+#|          "probes": {"edges": [e for e, _ in edges], "reach": [r for r, _ in reach]}}
+#|    e1 = {"verdict": "linked", "warnings": [], "value": {
+#|        "edges": {f"{a} -> {b}": v for (a, b), v in edges},
+#|        "reach": {f"{a} -> {b}": v for (a, b), v in reach}, "gaps": []}}
+#|    # 변형 2: framework 소스가 없다 → 없는 소스로 들어가는 호출을 장부에 남기고, 잇지 않는다(이름으로 추측하지 않음)
+#|    edges2 = [(["url:app:/age/check", ctrl], ["mapping"]),
+#|              ([ctrl, F + "com.x.fw.base.BaseController.calcAge(1)"], None)]
+#|    reach2 = [(["url:app:/age/check", stmt], False)]
+#|    v2 = {"format": "code-link-1", "roots": {"app": app}, "frameworks": {},
+#|          "probes": {"edges": [e for e, _ in edges2], "reach": [r for r, _ in reach2]}}
+#|    e2 = {"verdict": "linked", "warnings": [], "value": {
+#|        "edges": {f"{a} -> {b}": v for (a, b), v in edges2},
+#|        "reach": {f"{a} -> {b}": v for (a, b), v in reach2},
+#|        "gaps": ["call_into_missing_source com.x.fw.base.BaseController#ageRule.judge/2",
+#|                 "call_into_missing_source com.x.fw.base.BaseController#calcAge/1",
+#|                 "type_without_source com.x.fw.base.BaseController"]}}
+#|    return [v1, v2], [[e1], [e2]]
+#|
+#|
+#|CASE_FNS = {16: case16, 17: case17}
+#|
+#|
+#|def build(n):
+#|    return CASE_FNS[n]()
+#|
+#|
+#|def write():
+#|    for n in sorted(CASE_FNS):
+#|        p = CASES / f"{n:03d}.json"
+#|        c = json.loads(p.read_text(encoding="utf-8"))
+#|        inp, exp = build(n)
+#|        c["layers"]["code"] = {"stage": "M3", "input": inp, "expect": exp}
+#|        p.write_text(json.dumps(c, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+#|
+#|
+#|if __name__ == "__main__":
+#|    write()
 #@FILE tests/corpus/db_cases.py f4e235eee25e510cbfefb28a501e0a8dabaa7ba70a320e9f0697a98f03f53ed4
 #|"""db층 사례(설계도 §18 M2, 층 `db`)의 입력과 정답을 만드는 원본.
 #|
@@ -122762,10 +124956,10 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    print("다시 쓴 사례:", write())
-#@FILE tests/corpus/progress.json c69709c17686d0f3c7f11555ad072b3c3e585e4f52efb436ab3c88328b7bc5fe
+#@FILE tests/corpus/progress.json aa78a1c686b98ff726f57290db8d57a6e16c3c80e7cb82e8e231b7f991dee80c
 #|{
 #| "about": "끝난 단계 목록. 사례의 층 표지 단계가 여기에 들면 그 층 시험은 통과해야 하고, 아니면 엄격한 예상 실패다(설계도 §18 M0).",
-#| "done": ["M0", "M1", "M3.5", "M2"]
+#| "done": ["M0", "M1", "M3.5", "M2", "M3"]
 #|}
 #@FILE tests/fixtures/income/mappers/IncomeMapper.xml 8503a34fe42fd05d1322e65fbb45edbb1c7cc69c274c9ef6e2344e4efc1fa1b3
 #|<mapper namespace="Income">
@@ -123071,10 +125265,76 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    main(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else None)
-#@FILE tests/scale/synth.py 998c3d5e0ba298d7222a862c39b5be5f0e24f74d9110c32ebfa22635629fc53e
+#@FILE tests/scale/measure_link.py 2293d3ff240bc988b9c1ca6dd8589722a10d6c8e3e42115b23cf5c20ac812f0d
+#|"""연결(link-1) 규모 실측(설계도 §18 M3). 사람·개발자용, 시험 묶음에 들지 않는다.
+#|
+#|    python -X utf8 -m tests.scale.measure_link <작업 폴더> <시스템당 업무 단위 수> [작업자 수]
+#|
+#|시스템 두 개(online·batch)를 함정 포함으로 합성하고 생성 규칙의 정답 간선을 모은 뒤, 사실 색인 → 연결 시간과
+#|최대 메모리, 정답 간선 누락·잘못 이은 간선 수를 잰다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|import sys
+#|import time
+#|from pathlib import Path
+#|
+#|from rulekit import facts as F, linker as L, platform as P
+#|from tests.scale import synth
+#|
+#|
+#|def _peak_mb():
+#|    try:
+#|        import resource
+#|        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+#|    except ImportError:
+#|        return None
+#|
+#|
+#|def main(work, units, workers=None):
+#|    work = Path(work)
+#|    truth, roots, n = [], [], 0
+#|    t0 = time.perf_counter()
+#|    for i, name in enumerate(("online", "batch")):
+#|        root = work / "src" / name
+#|        n += synth.generate(root, units, seed=i, traps=True, truth=truth, system=name)
+#|        roots.append(f"{name}={root}")
+#|    gen = time.perf_counter() - t0
+#|    prof = P.load()
+#|    for p in list(work.glob("facts.sqlite*")) + list(work.glob("graph.sqlite*")):
+#|        p.unlink()
+#|    t = time.perf_counter()
+#|    a = F.build(roots, work / "facts.sqlite", profile=prof, workers=workers)
+#|    idx = time.perf_counter() - t
+#|    mem_before = _peak_mb()
+#|    t = time.perf_counter()
+#|    st = L.link(work / "facts.sqlite", work / "graph.sqlite", prof)
+#|    lk = time.perf_counter() - t
+#|    g = L.Graph(work / "graph.sqlite")
+#|    missing = [x for x in truth if x[2] and x[2] not in g.edge(x[0], x[1])]
+#|    wrong = [x for x in truth if x[2] is None and g.edge(x[0], x[1])]
+#|    gaps = g.gaps()
+#|    g.close()
+#|    out = {"files": a["files"], "generated": n, "generate_s": round(gen, 1), "index_s": round(idx, 1),
+#|           "link_s": round(lk, 1), "peak_mb_before_link": mem_before, "peak_mb": _peak_mb(),
+#|           "graph_mb": round(sum(p.stat().st_size for p in work.glob("graph.sqlite*")) / 1e6, 1),
+#|           "truth_edges": sum(1 for x in truth if x[2]), "truth_absent": sum(1 for x in truth if x[2] is None),
+#|           "missing": len(missing), "wrong": len(wrong), "missing_examples": missing[:5], "wrong_examples": wrong[:5],
+#|           "gaps": [(x["kind"], x["ref"], x["count"]) for x in gaps[:20]], "gap_kinds": st["gaps"],
+#|           "nodes": st["nodes"], "edges": st["edges"], "edges_by_via": st["edges_by_via"],
+#|           "dao_learned": st["dao_learned"], "link_stats": {k: v for k, v in st.items() if k.endswith("_s")}}
+#|    print(json.dumps(out, ensure_ascii=False, indent=1))
+#|
+#|
+#|if __name__ == "__main__":
+#|    main(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else None)
+#@FILE tests/scale/synth.py fd546d2ca953c0d1af15019072c223f198567f8f6f9f4d8b9f793d0517d4b414
 #|"""합성 소스 생성기(설계도 §18 M2 규모 실측용). 이름·구조는 모두 합성이고 사내 소스를 본뜨지 않는다.
 #|
 #|업무 단위 하나 = 화면(.clx)·화면 스크립트(.js)·컨트롤러·서비스·VO(.java)·매퍼(.xml) 6개 파일.
+#|traps=True(M3 연결 측정)면 단위마다 같은 단순 이름의 서비스를 다른 패키지(legacy)에 하나 더 두고, 공통 DAO를 소스로 둔다.
+#|truth 목록을 주면 있어야 할 간선(출발, 도착, 종류)과 없어야 할 간선(출발, 도착, None)을 채운다(생성 규칙에서 정한 정답).
 #|크기는 실제 업무 소스에 흔한 수준(서비스 수백 줄, VO 수십 필드)으로 둔다. 일부는 CP949·CRLF로 저장하고,
 #|깨진 파일 하나를 둬 오류 장부를 거치게 한다.
 #|
@@ -123083,6 +125343,7 @@ if __name__ == "__main__":
 #|from __future__ import annotations
 #|
 #|import random
+#|import re
 #|import sys
 #|from pathlib import Path
 #|
@@ -123162,7 +125423,7 @@ if __name__ == "__main__":
 #|"""
 #|
 #|
-#|def service(u, pkg, n_btn, rnd):
+#|def service(u, pkg, n_btn, rnd, traps=False):
 #|    ms = []
 #|    for i in range(n_btn):
 #|        a, b = rnd.choice([(65, 70), (60, 65), (18, 30)])
@@ -123196,10 +125457,11 @@ if __name__ == "__main__":
 #|        return v != null && !"".equals(v) && String.valueOf(v).length() > {j};
 #|    }}
 #|""" for j in range(4))
+#|    dao_import = "import org.example.app.common.CommonDao;\n" if traps else ""
 #|    return f"""package {pkg}.service;
 #|
 #|import java.util.Map;
-#|
+#|{dao_import}
 #|/**
 #| * {u} 업무 서비스(합성).
 #| */
@@ -123269,8 +125531,57 @@ if __name__ == "__main__":
 #|"""
 #|
 #|
-#|def generate(root, units: int, seed: int = 0) -> int:
-#|    """업무 단위 units개(파일 6×units, 깨진 파일 1개 더). 만든 파일 수를 돌려준다."""
+#|def legacy(u, pkg, n_btn):
+#|    """같은 단순 이름·같은 메서드의 다른 패키지 서비스(이름만으로 이으면 틀리는 함정)."""
+#|    ms = "\n".join(f"""    public Object op{i}(Map<String, Object> param) {{
+#|        return commonDao.selectOne("{u}Mapper.find{i}", param);
+#|    }}
+#|""" for i in range(n_btn))
+#|    return f"""package {pkg}.legacy;
+#|
+#|import java.util.Map;
+#|import org.example.app.common.CommonDao;
+#|
+#|public class {u}Service {{
+#|    private CommonDao commonDao;
+#|
+#|{ms}}}
+#|"""
+#|
+#|
+#|COMMON_DAO = """package org.example.app.common;
+#|
+#|import java.util.List;
+#|
+#|public class CommonDao {
+#|    public Object selectOne(String id, Object p) { return null; }
+#|    public List<Object> selectList(String id, Object p) { return null; }
+#|    public int insert(String id, Object p) { return 0; }
+#|    public int update(String id, Object p) { return 0; }
+#|    public int delete(String id, Object p) { return 0; }
+#|}
+#|"""
+#|
+#|
+#|def _truth(truth, sys_, u, mod, pkg, nb, kinds):
+#|    J = f"java:{sys_}:"
+#|    ui = f"ui:{sys_}:ui/{mod}/{u}"
+#|    ctrl, svc = f"{J}{pkg}.web.{u}Controller", f"{J}{pkg}.service.{u}Service"
+#|    for i in range(nb):
+#|        ev, fn = f"event:{sys_}:ui/{mod}/{u}#btn{u}{i}.click", f"js:{sys_}:ui/{mod}/{u}.js#on{u}Btn{i}Click"
+#|        sub, url = f"sub:{sys_}:ui/{mod}/{u}#sub{u}{i}", f"url:{sys_}:/{u.lower()}/op{i}"
+#|        sq = f"sql:{sys_}:{u}Mapper."
+#|        truth += [(ui, ev, "declares"), (ev, fn, "handler"), (fn, sub, "submission_ref"), (sub, url, "action"),
+#|                  (url, f"{ctrl}.op{i}(1)", "mapping"), (f"{ctrl}.op{i}(1)", f"{svc}.op{i}(1)", "call"),
+#|                  (f"{svc}.op{i}(1)", f"{sq}find{i}", "dao_call"), (f"{svc}.op{i}(1)", f"{sq}{kinds[i]}{i}", "dao_call"),
+#|                  (f"{svc}.op{i}(1)", f"{sq}list{i}", "dao_call"), (f"{sq}find{i}", f"{sq}cols", "include"),
+#|                  (f"{sq}list{i}", f"{sq}cols", "include"),
+#|                  (f"{ctrl}.op{i}(1)", f"{J}{pkg}.legacy.{u}Service.op{i}(1)", None)]
+#|
+#|
+#|def generate(root, units: int, seed: int = 0, traps: bool = False, truth: list | None = None,
+#|             system: str = "main") -> int:
+#|    """업무 단위 units개(파일 6×units, 깨진 파일 1개 더; traps면 단위마다 1개와 공통 DAO 1개 더). 만든 파일 수."""
 #|    root = Path(root)
 #|    rnd = random.Random(seed)
 #|    n = 0
@@ -123284,10 +125595,16 @@ if __name__ == "__main__":
 #|            root / "ui" / mod / f"{u}.clx": clx(u, nb),
 #|            root / "ui" / mod / f"{u}.js": js(u, nb, rnd),
 #|            jroot / "web" / f"{u}Controller.java": controller(u, pkg, nb),
-#|            jroot / "service" / f"{u}Service.java": service(u, pkg, nb, rnd),
+#|            jroot / "service" / f"{u}Service.java": service(u, pkg, nb, rnd, traps),
 #|            jroot / "vo" / f"{u}VO.java": vo(u, pkg),
 #|            root / "src/main/resources/mapper" / mod / f"{u}Mapper.xml": mapper(u, nb, rnd),
 #|        }
+#|        if traps:
+#|            files[jroot / "legacy" / f"{u}Service.java"] = legacy(u, pkg, nb)
+#|        if truth is not None:
+#|            svc_text = files[jroot / "service" / f"{u}Service.java"]
+#|            kinds = [re.search(rf'commonDao\.(?P<k>\w+)\("{u}Mapper\.(?P=k){i}"', svc_text).group("k") for i in range(nb)]
+#|            _truth(truth, system, u, mod, pkg, nb, kinds)
 #|        cp949 = k % 20 == 3
 #|        crlf = k % 7 == 0
 #|        for p, text in files.items():
@@ -123297,6 +125614,11 @@ if __name__ == "__main__":
 #|            enc = "cp949" if cp949 and p.suffix in (".java", ".js") else "utf-8"
 #|            p.write_bytes(text.encode(enc))
 #|            n += 1
+#|    if traps:
+#|        p = root / "src/main/java/org/example/app/common/CommonDao.java"
+#|        p.parent.mkdir(parents=True, exist_ok=True)
+#|        p.write_bytes(COMMON_DAO.encode("utf-8"))
+#|        n += 1
 #|    if units >= 3:
 #|        p = root / "src/main/java/org/example/app/Broken.java"
 #|        p.parent.mkdir(parents=True, exist_ok=True)
@@ -124270,7 +126592,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_corpus.py 04e92ec299143021bb0b7c4cb276194a596bfda9dcd748053985b559b40f327d
+#@FILE tests/test_corpus.py 15a51ce3292f73e6b639664345bb84487d82ee5b88040f453fc87b49853ff448
 #|"""코퍼스 사례 시험(설계도 §13.2, §18 M0).
 #|
 #|사례마다 층·통과 단계 표지가 있다. 입력·정답을 채운 층과 끝난 단계의 층은 정답과 같아야 하고, 끝나지 않은 단계의
@@ -124450,6 +126772,18 @@ if __name__ == "__main__":
 #|        for n in sorted(e2e_cases.CASE_FNS):
 #|            inp, exp = e2e_cases.build(n)
 #|            lay = cases[n]["layers"]["e2e"]
+#|            self.assertEqual(lay["input"], inp, n)
+#|            self.assertEqual(lay["expect"], exp, n)
+#|
+#|    def test_code_cases_match_builder(self):
+#|        try:
+#|            from tests.corpus import code_cases
+#|        except ImportError:
+#|            self.skipTest("만드는 스크립트가 없는 설치(반입본)")
+#|        cases = dict((c["id"], c) for _, c in load_cases())
+#|        for n in sorted(code_cases.CASE_FNS):
+#|            inp, exp = code_cases.build(n)
+#|            lay = cases[n]["layers"]["code"]
 #|            self.assertEqual(lay["input"], inp, n)
 #|            self.assertEqual(lay["expect"], exp, n)
 #|
@@ -128362,6 +130696,329 @@ if __name__ == "__main__":
 #|        # cnt > 100 (anonymous callback, owned by its caller), rowLimit > 500 (module), income <= limit (controller)
 #|        self.assertEqual(res["atoms"]["business_in_scope"], 3, res)
 #|        self.assertEqual(res["atoms"]["business_out_of_scope"], 1, res)  # x.size > 7 in Other.js
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_linker.py 2f99dcdb8f3568232aca0a3239383c90c3f490ac9558bd5c67f12196512d824c
+#|"""연결 link-1(설계도 §9.4, M3) 단위 시험: 이름이 아니라 형식·범위로 잇는지, 못 이은 것을 장부에 남기는지."""
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import facts as F, linker as L, platform as P
+#|
+#|
+#|def build(roots, frameworks=None, profile=None):
+#|    """roots {이름: {경로: 글}} → (그래프, 통계). 이름 ""은 하나뿐인 최상위."""
+#|    td = Path(tempfile.mkdtemp(prefix="lk-"))
+#|    paths = []
+#|    for label, files in sorted(roots.items()):
+#|        base = td / "src" / (label or "main")
+#|        for rel, text in files.items():
+#|            p = base / rel
+#|            p.parent.mkdir(parents=True, exist_ok=True)
+#|            p.write_text(text, encoding="utf-8")
+#|        paths.append(f"{label}={base}" if label else str(base))
+#|    prof = P.load()
+#|    for k, v in (profile or {}).items():
+#|        prof[k] = (prof.get(k) or {}) | v
+#|    F.build(paths if len(paths) > 1 else paths[0], td / "f.sqlite", profile=prof, workers=1)
+#|    st = L.link(td / "f.sqlite", td / "g.sqlite", prof, frameworks)
+#|    g = L.Graph(td / "g.sqlite")
+#|    return g, st
+#|
+#|
+#|def gapset(g):
+#|    return {(x["kind"], x["ref"]) for x in g.gaps()}
+#|
+#|
+#|J = "java:main:"
+#|
+#|
+#|class _Base(unittest.TestCase):
+#|    def build(self, *a, **k):
+#|        g, st = build(*a, **k)
+#|        self.addCleanup(g.close)
+#|        return g, st
+#|
+#|
+#|class JavaTypes(_Base):
+#|    def test_wildcard_nested_static_import_and_constructor(self):
+#|        g, _ = self.build({"": {
+#|            "a/Util.java": """package p.util;
+#|public class Util {
+#|    public static final String NS = "Base.";
+#|    public static int twice(int x) { return x * 2; }
+#|    public static class Box { public Box(int v) {} public int get() { return 1; } }
+#|}
+#|""",
+#|            "b/Use.java": """package p.use;
+#|import p.util.*;
+#|import static p.util.Util.twice;
+#|public class Use {
+#|    public int run(int v) {
+#|        Util.Box b = new Util.Box(v);
+#|        return twice(b.get());
+#|    }
+#|}
+#|"""}})
+#|        self.assertEqual(g.edge(J + "p.use.Use.run(1)", J + "p.util.Util.twice(1)"), ["call"])
+#|        self.assertEqual(g.edge(J + "p.use.Use.run(1)", J + "p.util.Util.Box.Box(1)"), ["call"])
+#|        self.assertEqual(g.edge(J + "p.use.Use.run(1)", J + "p.util.Util.Box.get(0)"), ["call"])
+#|        self.assertEqual(gapset(g), set())
+#|
+#|    def test_lambda_anonymous_class_and_method_reference(self):
+#|        g, _ = self.build({"": {"A.java": """package q;
+#|import java.util.List;
+#|public class A {
+#|    private B b;
+#|    public void run(List<String> xs) {
+#|        xs.forEach(x -> b.one(x));
+#|        xs.stream().map(this::conv).map(B::two).forEach(b::three);
+#|        new Thread(new Runnable() { public void run() { b.four(); } }).start();
+#|    }
+#|    String conv(String s) { return s; }
+#|}
+#|""", "B.java": """package q;
+#|public class B {
+#|    public void one(String s) {}
+#|    public static String two(String s) { return s; }
+#|    public void three(String s) {}
+#|    public void four() {}
+#|}
+#|"""}})
+#|        run = J + "q.A.run(1)"
+#|        for tgt in ("q.B.one(1)", "q.A.conv(1)", "q.B.two(1)", "q.B.three(1)", "q.B.four(0)"):
+#|            self.assertEqual(g.edge(run, J + tgt), ["call"], tgt)
+#|
+#|    def test_overload_by_argument_type_and_ambiguity(self):
+#|        g, _ = self.build({"": {"A.java": """package q;
+#|public class A {
+#|    public int f(String s) { return 1; }
+#|    public int f(int n) { return 2; }
+#|    public int g(Object o) { return f("x") + f(3); }
+#|    public int h(Object o) { return f(o); }
+#|}
+#|"""}})
+#|        s, i = J + "q.A.f(String)", J + "q.A.f(int)"
+#|        self.assertEqual(g.edge(J + "q.A.g(1)", s), ["call"])
+#|        self.assertEqual(g.edge(J + "q.A.g(1)", i), ["call"])
+#|        # 형식을 모르는 인자: 둘 다 잇고(놓치지 않음) 모호함을 장부에 남긴다
+#|        self.assertEqual(g.edge(J + "q.A.h(1)", s), ["call"])
+#|        self.assertEqual(g.edge(J + "q.A.h(1)", i), ["call"])
+#|        self.assertIn(("ambiguous_overload", J + "q.A.f"), gapset(g))
+#|
+#|    def test_unknown_type_and_missing_method_are_gaps(self):
+#|        g, _ = self.build({"": {"A.java": """package q;
+#|import ext.lib.Thing;
+#|public class A {
+#|    private Thing t;
+#|    private A self;
+#|    public void run() { t.go(); self.nope(); Missing.call(); }
+#|}
+#|"""}})
+#|        gs = gapset(g)
+#|        self.assertIn(("type_without_source", "ext.lib.Thing"), gs)
+#|        self.assertIn(("method_not_found", J + "q.A#nope/0"), gs)
+#|        self.assertIn(("unresolved_type", "Missing"), gs)
+#|
+#|    def test_library_calls_are_not_gaps(self):
+#|        g, st = self.build({"": {"A.java": """package q;
+#|import java.util.Map;
+#|import java.util.HashMap;
+#|public class A extends HashMap<String, Object> {
+#|    public Object run(Map<String, Object> m) {
+#|        put("k", m.get("a"));
+#|        String s = String.valueOf(m.size());
+#|        return s.trim() + toString();
+#|    }
+#|}
+#|"""}})
+#|        self.assertEqual(gapset(g), set())
+#|        self.assertGreater(st["library_calls"], 0)
+#|
+#|    def test_systems_are_separate_but_frameworks_are_shared(self):
+#|        code = {"x/S.java": "package x;\npublic class S { public int f() { return 1; } }\n",
+#|                "x/U.java": "package x;\npublic class U { public int g() { return new S().f(); } }\n"}
+#|        g, _ = self.build({"on": dict(code), "bt": {"y/V.java": "package y;\nimport x.S;\n"
+#|                                                                    "public class V { public int h() { return new S().f(); } }\n"}})
+#|        self.assertEqual(g.edge("java:on:x.U.g(0)", "java:on:x.S.f(0)"), ["call"])
+#|        self.assertIsNone(g.edge("java:bt:y.V.h(0)", "java:on:x.S.f(0)") or None)   # 다른 배포본: 잇지 않음
+#|        self.assertIn(("type_without_source", "x.S"), gapset(g))
+#|        g2, _ = self.build({"on": dict(code), "bt": {"y/V.java": "package y;\nimport x.S;\n"
+#|                                                                     "public class V { public int h() { return new S().f(); } }\n"}},
+#|                      frameworks={"on": "core@2"})
+#|        self.assertEqual(g2.edge("java:bt:y.V.h(0)", "fw:core@2:x.S.f(0)"), ["call"])
+#|
+#|
+#|class DaoLearning(_Base):
+#|    MAPPER = """<mapper namespace="Inc">
+#|  <select id="find">SELECT 1 FROM T_A</select>
+#|  <select id="list">SELECT 1 FROM T_A</select>
+#|  <select id="sum">SELECT 1 FROM T_A</select>
+#|</mapper>
+#|"""
+#|
+#|    def test_learns_wrapper_without_names_and_resolves_constants(self):
+#|        g, st = self.build({"": {"m/Inc.xml": self.MAPPER, "Q.java": """package d;
+#|public class Q {
+#|    private static final String NS = "Inc.";
+#|    private Runner runner;
+#|    public Object a(Object p) { return runner.fetch(NS + "find", p); }
+#|    public Object b(Object p) { return runner.fetch("Inc.list", p); }
+#|    public Object c(Object p, String id) { return runner.fetch(id, p); }
+#|    public Object d(Object p) { return runner.fetch("Inc.gone", p); }
+#|    public void e() { log("Inc.sum"); }
+#|    void log(String s) {}
+#|}
+#|""", "Runner.java": "package d;\npublic class Runner { public Object fetch(String id, Object p) { return null; } }\n"}})
+#|        self.assertIn("d.Runner#fetch@0", st["dao_learned"])
+#|        self.assertEqual(g.edge(J + "d.Q.a(1)", "sql:main:Inc.find"), ["dao_call"])
+#|        self.assertEqual(g.edge(J + "d.Q.b(1)", "sql:main:Inc.list"), ["dao_call"])
+#|        # 배우지 않은 곳의 문장 ID 문자열도 잇는다(종류만 다름)
+#|        self.assertEqual(g.edge(J + "d.Q.e(0)", "sql:main:Inc.sum"), ["statement_literal"])
+#|        gs = gapset(g)
+#|        self.assertIn(("statement_not_found", "Inc.gone"), gs)
+#|        self.assertIn(("dynamic_statement_id", "d.Runner#fetch"), gs)
+#|
+#|    def test_profile_seed_learns_single_use(self):
+#|        src = {"m/Inc.xml": self.MAPPER, "Q.java": """package d;
+#|public class Q {
+#|    private Runner runner;
+#|    public Object a(Object p) { return runner.fetch("Inc.find", p); }
+#|}
+#|""", "Runner.java": "package d;\npublic class Runner { public Object fetch(String id, Object p) { return null; } }\n"}
+#|        g, _ = self.build({"": src})
+#|        self.assertEqual(g.edge(J + "d.Q.a(1)", "sql:main:Inc.find"), ["statement_literal"])
+#|        g, _ = self.build({"": src}, profile={"mybatis": {"dao_methods": [{"type": "d.Runner", "method": "fetch", "arg": 0}]}})
+#|        self.assertEqual(g.edge(J + "d.Q.a(1)", "sql:main:Inc.find"), ["dao_call"])
+#|
+#|
+#|class Screens(_Base):
+#|    def test_events_embeds_opens_and_context_path(self):
+#|        g, _ = self.build({"": {
+#|            "ui/a/Main.clx": """<cl:screen xmlns:cl="urn:x">
+#|  <cl:submission id="subGo" action="/ctx/go/run.do"/>
+#|  <cl:embeddedapp id="emb" app="ui/b/Part"/>
+#|  <cl:button id="btnGo"><cl:listener name="click" handler="onGo"/></cl:button>
+#|  <cl:button id="btnX"><cl:listener name="click" handler="onMissing"/></cl:button>
+#|</cl:screen>
+#|""",
+#|            "ui/a/Main.js": "function onGo(e) { app.lookup('subGo').send(); app.openDialog('b/Pop', {}, done); }\n"
+#|                            "function done(r) {}\n",
+#|            "ui/b/Part.clx": '<cl:screen xmlns:cl="urn:x"/>\n',
+#|            "ui/b/Pop.clx": '<cl:screen xmlns:cl="urn:x"/>\n',
+#|            "W.java": """package w;
+#|import org.springframework.web.bind.annotation.RequestMapping;
+#|public class W { @RequestMapping("/go/run.do") public Object run() { return null; } }
+#|"""}})
+#|        ui = "ui:main:ui/a/Main"
+#|        self.assertEqual(g.edge(ui, "ui:main:ui/b/Part"), ["embeds"])
+#|        self.assertEqual(g.edge("js:main:ui/a/Main.js#onGo", "ui:main:ui/b/Pop"), ["opens_screen"])
+#|        self.assertEqual(g.edge("js:main:ui/a/Main.js#onGo", "js:main:ui/a/Main.js#done"), ["callback"])
+#|        self.assertEqual(g.edge("sub:main:ui/a/Main#subGo", "url:main:/go/run"), ["action"])
+#|        self.assertIsNotNone(g.path("event:main:ui/a/Main#btnGo.click", J + "w.W.run(0)"))
+#|        self.assertIn(("handler_not_found", "event:main:ui/a/Main#btnX.click->onMissing"), gapset(g))
+#|        self.assertEqual(g.node(ui)["entry"], "screen")
+#|
+#|
+#|class DbAndBatch(_Base):
+#|    def test_trigger_job_and_batch(self):
+#|        g, _ = self.build({"": {
+#|            "m/W.xml": """<mapper namespace="W">
+#|  <insert id="add">INSERT INTO T_ELIG (A) VALUES (#{a})</insert>
+#|  <delete id="del">DELETE FROM T_ELIG WHERE A = #{a}</delete>
+#|  <select id="f">SELECT FN_AGE(A) FROM T_ELIG</select>
+#|</mapper>
+#|""",
+#|            "db/trg.sql": """CREATE OR REPLACE TRIGGER TRG_ELIG AFTER INSERT ON T_ELIG
+#|FOR EACH ROW
+#|BEGIN
+#|  INSERT INTO T_LOG (A) VALUES (:NEW.A);
+#|END;
+#|/
+#|CREATE OR REPLACE FUNCTION FN_AGE(P NUMBER) RETURN NUMBER IS
+#|BEGIN
+#|  RETURN P;
+#|END;
+#|/
+#|BEGIN
+#|  DBMS_SCHEDULER.CREATE_JOB(job_name => 'J1', job_type => 'PLSQL_BLOCK', job_action => 'BEGIN FN_AGE(1); END;');
+#|END;
+#|/
+#|""",
+#|            "batch/job.xml": """<beans xmlns="http://www.springframework.org/schema/beans" xmlns:batch="http://www.springframework.org/schema/batch">
+#|  <bean id="t1" class="b.T1"/>
+#|  <batch:job id="jobA"><batch:step id="s1"><batch:tasklet ref="t1"/></batch:step></batch:job>
+#|</beans>
+#|""",
+#|            "T1.java": """package b;
+#|public class T1 { public Object execute(Object c, Object x) { return null; } }
+#|"""}})
+#|        self.assertEqual(g.edge("sql:main:W.add", "db:TRG_ELIG"), ["trigger"])
+#|        self.assertIsNone(g.edge("sql:main:W.del", "db:TRG_ELIG") or None)      # 삭제는 INSERT 트리거를 부르지 않음
+#|        self.assertEqual(g.edge("sql:main:W.f", "db:FN_AGE"), ["db_call"])
+#|        self.assertEqual(g.edge("dbjob:db/trg.sql#FN_AGE", "db:FN_AGE"), ["db_job"])
+#|        self.assertEqual(g.edge("batch:main:batch/job.xml#jobA", J + "b.T1.execute(2)"), ["batch_job"])
+#|        self.assertEqual(g.node("db:TRG_ELIG")["entry"], "trigger")
+#|        self.assertNotIn("db_object_without_source", {k for k, _ in gapset(g)})
+#|
+#|
+#|class SynthTruth(_Base):
+#|    """합성 소스(함정 포함)의 생성 규칙에서 정한 정답 간선이 하나도 빠지지 않고, 없어야 할 간선이 없어야 한다."""
+#|
+#|    def test_no_missing_or_wrong_edges(self):
+#|        from tests.scale import synth
+#|        td = Path(tempfile.mkdtemp(prefix="lk-synth-"))
+#|        truth = []
+#|        synth.generate(td / "s", 25, seed=3, traps=True, truth=truth)
+#|        prof = P.load()
+#|        F.build(str(td / "s"), td / "f.sqlite", profile=prof, workers=1)
+#|        L.link(td / "f.sqlite", td / "g.sqlite", prof)
+#|        g = L.Graph(td / "g.sqlite")
+#|        self.addCleanup(g.close)
+#|        missing = [t for t in truth if t[2] and t[2] not in g.edge(t[0], t[1])]
+#|        wrong = [t for t in truth if t[2] is None and g.edge(t[0], t[1])]
+#|        self.assertGreater(len(truth), 300)
+#|        self.assertEqual(missing, [])
+#|        self.assertEqual(wrong, [])
+#|        self.assertEqual(g.gaps(), [])
+#|
+#|
+#|class Api(unittest.TestCase):
+#|    def test_index_then_link_with_framework_from_plan(self):
+#|        import json
+#|        from rulekit import api, store
+#|        from tests.corpus import code_cases
+#|        inp, _ = code_cases.build(17)
+#|        td = Path(tempfile.mkdtemp(prefix="lk-api-"))
+#|        roots = []
+#|        for label, files in inp[0]["roots"].items():
+#|            for rel, text in files.items():
+#|                p = td / "src" / label / rel
+#|                p.parent.mkdir(parents=True, exist_ok=True)
+#|                p.write_text(text, encoding="utf-8")
+#|        roots = [f"app={td / 'src' / 'app'}", f"ssis-framework={td / 'src' / 'fw'}"]
+#|        work = td / "work"
+#|        self.assertTrue(api.code_index(work, roots, workers=1)["ok"])
+#|        self.assertFalse(api.code_link(work, ["ssis-framework"])["ok"])        # 계획이 없으면 판을 모른다
+#|        store.path(work, "code_deps").write_text(json.dumps({"internal": [
+#|            {"artifactId": "ssis-framework", "version": "1.0.0"}]}), encoding="utf-8")
+#|        r = api.code_link(work)
+#|        self.assertTrue(r["ok"], r)
+#|        self.assertEqual(r["frameworks"], {"ssis-framework": "ssis-framework@1.0.0"})
+#|        g = L.Graph(r["db"])
+#|        self.addCleanup(g.close)
+#|        self.assertIsNotNone(g.path("url:app:/age/check", "sql:ssis-framework:com.x.fw.rule.AgeMapper.findLimit"))
+#|
+#|
+#|class Corpus(unittest.TestCase):
+#|    def test_runner_dispatch(self):
+#|        from rulekit.engine import corpus_runner
+#|        from tests.corpus import code_cases
+#|        inp, exp = code_cases.build(16)
+#|        self.assertEqual(corpus_runner.run("code", inp), exp)
 #|
 #|
 #|if __name__ == "__main__":

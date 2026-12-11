@@ -290,10 +290,66 @@ def code_index(work, root, workers=None, include=None, exclude=None, rehash=Fals
         return {"ok": False, "error": str(e)}
     db = store.path(work, "code_facts")
     db.parent.mkdir(parents=True, exist_ok=True)
-    st = F.build(roots, db, workers=int(workers) if workers else None, rehash=bool(rehash),
+    from . import platform
+    try:
+        prof = platform.load(work)
+    except platform.ProfileError as e:
+        return {"ok": False, "error": str(e)}
+    st = F.build(roots, db, profile=prof, workers=int(workers) if workers else None, rehash=bool(rehash),
                  include=_list(include) or None, exclude=_list(exclude) or None)
     errs = F.error_ledger(db)
     return {"ok": True, "db": str(db)} | st | {"errors": errs[:50], "errors_total": len(errs)}
+
+
+def code_link(work, frameworks=None):
+    """Design §9.4 link-1 (M3): the whole connection graph from the fact index (code_index first). frameworks:
+    which source roots are framework jars, {label: "artifactId@version"} or a list of labels; a label alone takes
+    its version from the acquisition plan (code_deps), where its artifactId is an internal dependency. Left out,
+    every root whose label is an internal artifactId of the plan (one version) is a framework root."""
+    from . import linker, platform
+    import json as _json
+    import sqlite3 as _sq
+    db = store.path(work, "code_facts")
+    if not db.exists():
+        return {"ok": False, "error": "사실 색인이 없습니다: code_index를 먼저 실행합니다"}
+    try:
+        prof = platform.load(work)
+    except platform.ProfileError as e:
+        return {"ok": False, "error": str(e)}
+    con = _sq.connect(str(db))
+    try:
+        row = con.execute("SELECT v FROM meta WHERE k = 'roots'").fetchone()
+    finally:
+        con.close()
+    labels = _json.loads(row[0]) if row else [""]
+    plan = store.read_json(store.path(work, "code_deps")) or {}
+    versions = {}
+    for it in plan.get("internal") or ():
+        versions.setdefault(it.get("artifactId"), set()).add(it.get("version"))
+    fw, notes = {}, []
+    if frameworks is None:
+        for lb in labels:
+            vs = versions.get(lb) or set()
+            if len(vs) == 1:
+                fw[lb] = f"{lb}@{next(iter(vs))}"
+            elif len(vs) > 1:
+                notes.append(f"{lb}: 확보 계획에 판이 여럿({sorted(map(str, vs))}) — frameworks로 정해 주십시오")
+    else:
+        items = frameworks.items() if isinstance(frameworks, dict) else ((x, None) for x in _list(frameworks))
+        for lb, coord in items:
+            if coord:
+                fw[lb] = coord
+                continue
+            vs = versions.get(lb) or set()
+            if len(vs) != 1:
+                return {"ok": False, "error": f"framework 최상위 {lb!r}의 판을 확보 계획에서 하나로 정할 수 없습니다"
+                                              f"({sorted(map(str, vs)) or '없음'}): 이름=artifactId@판으로 주십시오"}
+            fw[lb] = f"{lb}@{next(iter(vs))}"
+    try:
+        st = linker.link(db, store.path(work, "code_link"), prof, fw)
+    except linker.LinkError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "db": str(store.path(work, "code_link")), "frameworks": fw, "notes": notes} | st
 
 
 def code_deps(work, root, group_projects, refs=None, kit_root=None):

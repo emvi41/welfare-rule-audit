@@ -29,6 +29,7 @@ LAYOUT = {
     "code_db_source": "code/db_source",
     "code_source_cache": "code/source_cache",
     "code_facts": "code/facts.sqlite",
+    "code_link": "code/graph.sqlite",
     "code_deps": "code/deps_plan.json",
     "code_scope": "code/scope.json",
     "code_rules": "code/rules.jsonl",

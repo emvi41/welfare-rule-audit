@@ -1,0 +1,18 @@
+{
+  "about": "플랫폼 프로필 java-spring(설계도 §9.2). 사내 이름은 없다. 작업 폴더 profiles/java-spring.json이 같은 열쇠를 덮어쓴다.",
+  "library_packages": ["java.", "javax.", "jakarta.", "jdk.", "sun.", "org.springframework.", "org.aspectj.", "org.slf4j.",
+    "org.apache.commons.", "org.apache.log4j.", "org.apache.logging.", "org.apache.http.", "org.apache.poi.",
+    "com.fasterxml.", "com.google.", "lombok.", "org.mybatis.", "org.apache.ibatis.", "org.quartz.", "org.junit.",
+    "org.mockito.", "org.hibernate.", "net.sf.", "egovframework.rte."],
+  "java_lang": ["Object", "String", "StringBuilder", "StringBuffer", "Integer", "Long", "Short", "Byte", "Double",
+    "Float", "Boolean", "Character", "Number", "Math", "StrictMath", "System", "Thread", "Runnable", "Class",
+    "Enum", "Iterable", "Comparable", "CharSequence", "Exception", "RuntimeException", "Error", "Throwable",
+    "IllegalArgumentException", "IllegalStateException", "NullPointerException", "NumberFormatException",
+    "ArithmeticException", "ClassCastException", "IndexOutOfBoundsException", "UnsupportedOperationException",
+    "InterruptedException", "CloneNotSupportedException", "Void", "Override", "Deprecated", "SuppressWarnings",
+    "FunctionalInterface", "SafeVarargs", "Record", "AutoCloseable", "Cloneable", "Process", "Runtime"],
+  "primitives": ["int", "long", "short", "byte", "double", "float", "boolean", "char", "void", "var"],
+  "bean_annotations": ["Service", "Component", "Repository", "Controller", "RestController", "Configuration"],
+  "qualifier_annotations": {"Qualifier": "value", "Resource": "name"},
+  "entry_annotations": ["Scheduled"]
+}

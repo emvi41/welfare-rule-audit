@@ -31,9 +31,12 @@ TABLES = {
     "dao_calls": "dao_candidates", "statements": "statements", "sql_fragments": "fragments",
     "submissions": "submissions", "screen": "ui_objects", "js_objects": "modules", "plsql_units": "plsql_units",
     "jobs": "jobs", "batch_jobs": "jobs", "atoms": "atoms",
+    # M3(link-1): 형식 해석·화면 이벤트·상수
+    "java_file": "java_files", "ui_events": "ui_events", "app_refs": "app_refs", "ui_controls": "ui_controls",
+    "constants": "constants", "const_concat": "const_concat",
 }
-# 설계도 §9.3의 표 가운데 이 판의 파서가 아직 채우지 않는 것(M3·M4에서 채움): 만들어만 둔다
-LATER = ("predicates", "ui_events", "effects", "state_writes")
+# 설계도 §9.3의 표 가운데 이 판의 파서가 아직 채우지 않는 것(M4에서 채움): 만들어만 둔다
+LATER = ("predicates", "effects", "state_writes")
 
 
 class FactsError(RuntimeError):
@@ -78,20 +81,28 @@ def index_key(profile_fp: str) -> str:
     return f"{FACTS_VERSION}/{ca.PARSER_VERSION}/{profile_fp}"
 
 
-def index_file(rel: str, raw: bytes, profile_fp: str = "") -> dict:
-    """순수 함수. status: ok | skipped | error."""
+def index_file(rel: str, raw: bytes, profile_fp: str = "", profile: dict | None = None) -> dict:
+    """순수 함수. status: ok | skipped | error. profile: 플랫폼 프로필(없으면 키트 기본값), 지문은 profile_fp."""
     out = {"rel": rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw), "key": index_key(profile_fp)}
     src, enc, err = decode(raw)
     out["encoding"] = enc
     if err:
         return out | {"status": "error", "error": f"인코딩: {err}"}
-    r = ca.scan_bytes(normalize_newlines(src), rel, enc)
+    r = ca.scan_bytes(normalize_newlines(src), rel, enc, profile)
     if "error" in r:
         return out | {"status": "error", "error": r["error"]}
     if "skipped" in r:
         return out | {"status": "skipped", "why": r["skipped"]}
     r.pop("encoding", None)
     return out | {"status": "ok", "facts": r}
+
+
+_PROFILE = None
+
+
+def _init(profile):
+    global _PROFILE
+    _PROFILE = profile
 
 
 def _work(task):
@@ -103,7 +114,7 @@ def _work(task):
                 "bytes": 0, "encoding": None, "key": key}
     if old_sha is not None and hashlib.sha256(raw).hexdigest() == old_sha:
         return {"rel": rel, "same": True, "size": size, "mtime": mtime}
-    r = index_file(rel, raw, profile_fp)
+    r = index_file(rel, raw, profile_fp, _PROFILE)
     r["size"], r["mtime"] = size, mtime
     if "facts" in r:
         r["facts"] = zlib.compress(json.dumps(r["facts"], ensure_ascii=False, separators=(",", ":")).encode(), 6)
@@ -223,6 +234,9 @@ def build(roots, db, profile=None, workers=None, batch=500, rehash=False, includ
     key = index_key(fp)
     con = connect(db)
     con.execute("INSERT OR REPLACE INTO meta VALUES('version', ?)", (FACTS_VERSION,))
+    # 연결(link-1)이 시스템 이름을 안다: 이름 없는 최상위 하나면 [""], 여럿이면 붙인 이름들
+    con.execute("INSERT OR REPLACE INTO meta VALUES('roots', ?)",
+                (json.dumps([lb for lb, _ in ca.parse_roots(roots)]),))
     files = walk(roots, include, exclude)
     t_walk = time.perf_counter() - t0
     old = {r: (s, m, h, k) for r, s, m, h, k in con.execute("SELECT rel, size, mtime, sha256, key FROM files")}
@@ -243,10 +257,11 @@ def build(roots, db, profile=None, workers=None, batch=500, rehash=False, includ
     t1 = time.perf_counter()
     if n > 1 and len(tasks) >= min_parallel:
         ctx = mp.get_context("spawn")
-        pool = ctx.Pool(n)
+        pool = ctx.Pool(n, initializer=_init, initargs=(profile,))
         it = pool.imap_unordered(_work, tasks, chunksize=max(1, min(64, len(tasks) // (n * 8) or 1)))
     else:
         pool = None
+        _init(profile)
         it = map(_work, tasks)
     try:
         buf = []

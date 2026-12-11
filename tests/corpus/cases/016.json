@@ -4,8 +4,191 @@
  "layers": {
   "code": {
    "stage": "M3",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "code-link-1",
+    "roots": {
+     "": {
+      "ui/a/ScrA.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\">\n  <cl:submission id=\"subSave\" action=\"/a/save.do\" mediaType=\"application/json\"/>\n  <cl:button id=\"btnSave\" value=\"저장\">\n    <cl:listener name=\"click\" handler=\"onSave\"/>\n  </cl:button>\n</cl:screen>\n",
+      "ui/a/ScrA.js": "function onSave(e) {\n    app.lookup(\"subSave\").send();\n}\n",
+      "ui/b/ScrB.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\">\n  <cl:submission id=\"subSave\" action=\"/b/save.do\" mediaType=\"application/json\"/>\n  <cl:button id=\"btnSave\" value=\"저장\">\n    <cl:listener name=\"click\" handler=\"onSave\"/>\n  </cl:button>\n</cl:screen>\n",
+      "ui/b/ScrB.js": "function onSave(e) {\n    app.lookup(\"subSave\").send();\n}\n",
+      "src/com/x/a/web/ACtrl.java": "package com.x.a.web;\n\nimport java.util.Map;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.common.svc.EligibilityService;\n\n@Controller\npublic class ACtrl {\n    @Autowired\n    private EligibilityService eligibilityService;\n\n    @RequestMapping(\"/a/save.do\")\n    public Object save(Map<String, Object> p) {\n        return eligibilityService.check(p);\n    }\n}\n",
+      "src/com/x/b/web/BCtrl.java": "package com.x.b.web;\n\nimport java.util.Map;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.common.svc.EligibilityService;\n\n@Controller\npublic class BCtrl {\n    @Autowired\n    private EligibilityService eligibilityService;\n\n    @RequestMapping(\"/b/save.do\")\n    public Object save(Map<String, Object> p) {\n        return eligibilityService.check(p, \"B\");\n    }\n}\n",
+      "src/com/x/common/svc/EligibilityService.java": "package com.x.common.svc;\n\nimport java.util.Map;\n\npublic interface EligibilityService {\n    Object check(Map<String, Object> p);\n\n    Object check(Map<String, Object> p, String kind);\n}\n",
+      "src/com/x/common/svc/impl/EligibilityServiceImpl.java": "package com.x.common.svc.impl;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Service;\nimport com.x.common.svc.EligibilityService;\nimport com.x.common.dao.CommonDao;\n\n@Service\npublic class EligibilityServiceImpl implements EligibilityService {\n    private CommonDao commonDao;\n\n    public Object check(Map<String, Object> p) {\n        Object row = commonDao.selectOne(\"Elig.find\", p);\n        return row;\n    }\n\n    public Object check(Map<String, Object> p, String kind) {\n        commonDao.selectOne(\"Elig.findKind\", p);\n        commonDao.selectList(\"Elig.list\", p);\n        return check(p);\n    }\n}\n",
+      "src/com/x/common/dao/CommonDao.java": "package com.x.common.dao;\n\npublic class CommonDao {\n    public Object selectOne(String id, Object p) {\n        return null;\n    }\n\n    public java.util.List<Object> selectList(String id, Object p) {\n        return null;\n    }\n}\n",
+      "src/com/x/other/EligibilityService.java": "package com.x.other;\n\nimport java.util.Map;\nimport com.x.common.dao.CommonDao;\n\npublic class EligibilityService {\n    private CommonDao commonDao;\n\n    public Object check(Map<String, Object> p) {\n        return commonDao.selectOne(\"Other.find\", p);\n    }\n}\n",
+      "res/mapper/Elig.xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mapper namespace=\"Elig\">\n  <select id=\"find\" resultType=\"map\">SELECT AGE FROM T_ELIG WHERE APPL_ID = #{applId}</select>\n  <select id=\"findKind\" resultType=\"map\">SELECT AGE FROM T_ELIG WHERE KIND = #{kind}</select>\n  <select id=\"list\" resultType=\"map\">SELECT AGE FROM T_ELIG</select>\n</mapper>\n",
+      "res/mapper/Other.xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mapper namespace=\"Other\">\n  <select id=\"find\" resultType=\"map\">SELECT 1 FROM T_OTHER</select>\n</mapper>\n"
+     }
+    },
+    "frameworks": {},
+    "probes": {
+     "edges": [
+      [
+       "event:main:ui/a/ScrA#btnSave.click",
+       "js:main:ui/a/ScrA.js#onSave"
+      ],
+      [
+       "js:main:ui/a/ScrA.js#onSave",
+       "sub:main:ui/a/ScrA#subSave"
+      ],
+      [
+       "js:main:ui/a/ScrA.js#onSave",
+       "sub:main:ui/b/ScrB#subSave"
+      ],
+      [
+       "js:main:ui/b/ScrB.js#onSave",
+       "sub:main:ui/b/ScrB#subSave"
+      ],
+      [
+       "sub:main:ui/a/ScrA#subSave",
+       "url:main:/a/save"
+      ],
+      [
+       "sub:main:ui/b/ScrB#subSave",
+       "url:main:/b/save"
+      ],
+      [
+       "url:main:/a/save",
+       "java:main:com.x.a.web.ACtrl.save(1)"
+      ],
+      [
+       "java:main:com.x.a.web.ACtrl.save(1)",
+       "java:main:com.x.common.svc.EligibilityService.check(1)"
+      ],
+      [
+       "java:main:com.x.a.web.ACtrl.save(1)",
+       "java:main:com.x.common.svc.EligibilityService.check(2)"
+      ],
+      [
+       "java:main:com.x.b.web.BCtrl.save(1)",
+       "java:main:com.x.common.svc.EligibilityService.check(2)"
+      ],
+      [
+       "java:main:com.x.a.web.ACtrl.save(1)",
+       "java:main:com.x.other.EligibilityService.check(1)"
+      ],
+      [
+       "java:main:com.x.common.svc.EligibilityService.check(1)",
+       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)"
+      ],
+      [
+       "java:main:com.x.common.svc.EligibilityService.check(2)",
+       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)"
+      ],
+      [
+       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)",
+       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)"
+      ],
+      [
+       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)",
+       "sql:main:Elig.find"
+      ],
+      [
+       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)",
+       "sql:main:Elig.list"
+      ],
+      [
+       "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)",
+       "java:main:com.x.common.dao.CommonDao.selectOne(2)"
+      ]
+     ],
+     "reach": [
+      [
+       "event:main:ui/a/ScrA#btnSave.click",
+       "sql:main:Elig.find"
+      ],
+      [
+       "event:main:ui/a/ScrA#btnSave.click",
+       "sql:main:Elig.list"
+      ],
+      [
+       "event:main:ui/b/ScrB#btnSave.click",
+       "sql:main:Elig.list"
+      ],
+      [
+       "event:main:ui/b/ScrB#btnSave.click",
+       "sql:main:Elig.find"
+      ],
+      [
+       "event:main:ui/a/ScrA#btnSave.click",
+       "sql:main:Other.find"
+      ],
+      [
+       "event:main:ui/b/ScrB#btnSave.click",
+       "sql:main:Other.find"
+      ],
+      [
+       "event:main:ui/a/ScrA#btnSave.click",
+       "url:main:/b/save"
+      ]
+     ]
+    }
+   },
+   "expect": {
+    "verdict": "linked",
+    "warnings": [],
+    "value": {
+     "edges": {
+      "event:main:ui/a/ScrA#btnSave.click -> js:main:ui/a/ScrA.js#onSave": [
+       "handler"
+      ],
+      "js:main:ui/a/ScrA.js#onSave -> sub:main:ui/a/ScrA#subSave": [
+       "submission_ref"
+      ],
+      "js:main:ui/a/ScrA.js#onSave -> sub:main:ui/b/ScrB#subSave": null,
+      "js:main:ui/b/ScrB.js#onSave -> sub:main:ui/b/ScrB#subSave": [
+       "submission_ref"
+      ],
+      "sub:main:ui/a/ScrA#subSave -> url:main:/a/save": [
+       "action"
+      ],
+      "sub:main:ui/b/ScrB#subSave -> url:main:/b/save": [
+       "action"
+      ],
+      "url:main:/a/save -> java:main:com.x.a.web.ACtrl.save(1)": [
+       "mapping"
+      ],
+      "java:main:com.x.a.web.ACtrl.save(1) -> java:main:com.x.common.svc.EligibilityService.check(1)": [
+       "call"
+      ],
+      "java:main:com.x.a.web.ACtrl.save(1) -> java:main:com.x.common.svc.EligibilityService.check(2)": null,
+      "java:main:com.x.b.web.BCtrl.save(1) -> java:main:com.x.common.svc.EligibilityService.check(2)": [
+       "call"
+      ],
+      "java:main:com.x.a.web.ACtrl.save(1) -> java:main:com.x.other.EligibilityService.check(1)": null,
+      "java:main:com.x.common.svc.EligibilityService.check(1) -> java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)": [
+       "override"
+      ],
+      "java:main:com.x.common.svc.EligibilityService.check(2) -> java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2)": [
+       "override"
+      ],
+      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2) -> java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1)": [
+       "call"
+      ],
+      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1) -> sql:main:Elig.find": [
+       "dao_call"
+      ],
+      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(2) -> sql:main:Elig.list": [
+       "statement_literal"
+      ],
+      "java:main:com.x.common.svc.impl.EligibilityServiceImpl.check(1) -> java:main:com.x.common.dao.CommonDao.selectOne(2)": [
+       "call"
+      ]
+     },
+     "reach": {
+      "event:main:ui/a/ScrA#btnSave.click -> sql:main:Elig.find": true,
+      "event:main:ui/a/ScrA#btnSave.click -> sql:main:Elig.list": false,
+      "event:main:ui/b/ScrB#btnSave.click -> sql:main:Elig.list": true,
+      "event:main:ui/b/ScrB#btnSave.click -> sql:main:Elig.find": true,
+      "event:main:ui/a/ScrA#btnSave.click -> sql:main:Other.find": false,
+      "event:main:ui/b/ScrB#btnSave.click -> sql:main:Other.find": false,
+      "event:main:ui/a/ScrA#btnSave.click -> url:main:/b/save": false
+     },
+     "gaps": []
+    }
+   }
   }
  }
 }

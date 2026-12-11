@@ -1,0 +1,11 @@
+{
+  "about": "플랫폼 프로필 exbuilder6(설계도 §9.2·§9.4). 화면 파일 안의 이름(태그·속성)은 여기 값만 쓴다. 실제 산출물 형식은 P0에서 실제 화면 3개로 확인한다.",
+  "screen_extensions": [".clx"],
+  "listener_tags": ["listener"],
+  "listener_event_attr": "name",
+  "listener_handler_attr": "handler",
+  "control_id_attr": "id",
+  "app_control_name": "app",
+  "app_ref_attrs": {"embeddedapp": ["app"], "dialog": ["app"], "mdifolder": ["app"]},
+  "screen_ref_needs_slash": true
+}

@@ -1,0 +1,13 @@
+{
+  "about": "플랫폼 프로필 oracle(설계도 §9.4). 트리거는 'ON 테이블'과 사건(INSERT·UPDATE·DELETE)으로 테이블 쓰기 문장에 잇는다. library_prefixes: 오라클이 주는 패키지(소스가 없어도 장부에 남기지 않는 호출 대상)의 이름 앞부분.",
+  "library_prefixes": [
+    "SYS.",
+    "DBMS_",
+    "UTL_",
+    "OWA_",
+    "HTP.",
+    "HTF.",
+    "APEX_",
+    "CTX_"
+  ]
+}

@@ -103,6 +103,11 @@ TOOLS = [
           {"root": S, "roots": SL, "workers": I, "include": SL, "exclude": SL, "rehash": B}, [],
           lambda w, a: api.code_index(w, a.get("roots") or a.get("root"), a.get("workers"), a.get("include"),
                                       a.get("exclude"), a.get("rehash"))),
+    _tool("code_link", "연결 그래프(link-1): 사실 색인에서 화면·이벤트·서브미션·주소·자바 메서드·문장·DB 객체·배치를 모두 잇고, "
+          "못 이은 것은 종류별 장부(gaps)로 낸다. frameworks: framework jar 소스 최상위 {이름: 'artifactId@판'} 또는 이름 목록"
+          "(판은 code_deps 계획에서). 생략하면 이름이 계획의 사내 artifactId와 같은 최상위. 큰 트리는 background:true.",
+          {"frameworks": {"type": ["object", "array"]}}, [],
+          lambda w, a: api.code_link(w, a.get("frameworks"))),
     _tool("code_deps", "pom.xml을 읽어 사내 의존(artifactId가 GitLab 그룹 프로젝트 이름과 같은 것)과 확보 계획을 낸다. "
           "group_projects: GitLab MCP 읽기 도구로 받은 그룹 프로젝트 목록(이름 또는 name·path). refs: {프로젝트: [태그·브랜치]}"
           "(있으면 버전→참조 존재를 확인). 그룹 경로·버전→참조 규칙은 source.json의 dependencies.",
@@ -177,6 +182,8 @@ _CLI = {
     "code_index": lambda a: sum((["--root", x] for x in (a.get("roots") or [a.get("root") or ""])), ["code", "index"])
     + (["--workers", str(a["workers"])] if a.get("workers") else []) + sum((["--include", x] for x in a.get("include") or []), [])
     + sum((["--exclude", x] for x in a.get("exclude") or []), []) + (["--rehash"] if a.get("rehash") else []),
+    "code_link": lambda a: ["code", "link"] + sum((["--framework", k if not v else f"{k}={v}"] for k, v in (
+        a.get("frameworks").items() if isinstance(a.get("frameworks"), dict) else ((x, None) for x in a.get("frameworks") or []))), []),
     "compare_run": lambda a: ["compare", "run"] + (["--allow-incomplete"] if a.get("allow_incomplete") else []),
     "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]
     + (["--previous-work", a["previous_work"]] if a.get("previous_work") else [])

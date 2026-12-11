@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-11"
+PARSER_VERSION = "atoms-12"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -156,11 +156,108 @@ def _strip_quotes(s: str) -> str:
 
 
 # ------------------------------------------------------------------ Java
+def _no_generics(t: str) -> str:
+    """Foo<Bar<Baz>>[] -> Foo[]; 'final Foo' -> Foo (link-1 needs the raw type name, qualified or not)."""
+    prev = None
+    while prev != t:
+        prev, t = t, re.sub(r"<[^<>]*>", "", t)
+    return " ".join(w for w in t.split() if w not in ("final",) and not w.startswith("@")).strip()
+
+
+def _super_types(src, cls) -> list[str]:
+    """Direct supertypes as written (qualified names kept, type arguments dropped): extends X implements Y, Z."""
+    out = []
+    for c in cls.children:
+        if c.type == "superclass":
+            out += [_no_generics(_text(src, t)) for t in c.named_children]
+        elif c.type in ("super_interfaces", "extends_interfaces"):
+            for tl in c.named_children:
+                out += [_no_generics(_text(src, t)) for t in (tl.named_children if tl.type == "type_list" else [tl])]
+    return [t for t in out if t]
+
+
+def _ann_map(src, mods) -> dict:
+    """{annotation simple name: its first string value or ''} (Qualifier("x"), Resource(name = "x"), Service("y"))."""
+    out = {}
+    if mods is None:
+        return out
+    for a in mods.named_children:
+        if a.type not in ("annotation", "marker_annotation"):
+            continue
+        nm = a.child_by_field_name("name")
+        nm = _text(src, nm).split(".")[-1] if nm else ""
+        val = ""
+        args = a.child_by_field_name("arguments")
+        if args is not None:
+            for s in _walk(args):
+                if s.type == "string_literal":
+                    p = s.parent
+                    key = p.child_by_field_name("key") if p is not None and p.type == "element_value_pair" else None
+                    val = _strip_quotes(_text(src, s)) if not val else val
+                    if key is not None:
+                        out[f"{nm}.{_text(src, key)}"] = _strip_quotes(_text(src, s))
+        out[nm] = val
+    return out
+
+
+def _arg_type(src, a, locals_):
+    """Best-effort static type of an argument for overload choice: literal kinds, a local or field, new X(), (X) e."""
+    t = a.type
+    if t == "string_literal":
+        return "String"
+    if t in ("decimal_integer_literal", "hex_integer_literal", "octal_integer_literal", "binary_integer_literal"):
+        return "long" if _text(src, a).rstrip().endswith(("l", "L")) else "int"
+    if t == "decimal_floating_point_literal":
+        return "float" if _text(src, a).rstrip().endswith(("f", "F")) else "double"
+    if t in ("true", "false"):
+        return "boolean"
+    if t == "character_literal":
+        return "char"
+    if t == "identifier":
+        return locals_.get(_text(src, a)) or None
+    if t == "object_creation_expression":
+        ty = a.child_by_field_name("type")
+        return _no_generics(_text(src, ty)) if ty is not None else None
+    if t == "cast_expression":
+        ty = a.child_by_field_name("type")
+        return _no_generics(_text(src, ty)) if ty is not None else None
+    return None
+
+
 def scan_java(src: bytes, rel: str) -> dict:
     tree = _javaparse.parse(src)
     line = _lines(src)
     out = {"methods": [], "atoms": [], "calls": [], "strings": [], "classes": []}
     root = tree.root_node
+    # link-1 (M3): the package and imports name every type the file uses; a simple name alone is not enough at
+    # 100k files, where the same class name sits in many packages
+    pkg, imports, static_imports = "", [], []
+    for n in root.named_children:
+        if n.type == "package_declaration":
+            pkg = next((_text(src, c) for c in n.named_children if c.type in ("scoped_identifier", "identifier")), "")
+        elif n.type == "import_declaration":
+            t = _text(src, n)
+            body = re.sub(r"^import\s+|;\s*$", "", t.strip()).strip()
+            if body.startswith("static "):
+                static_imports.append(body[7:].strip().replace(" ", ""))
+            else:
+                imports.append(body.replace(" ", ""))
+    out["java_file"] = [{"package": pkg, "imports": imports, "static_imports": static_imports}]
+
+    def outer_names(cls):
+        names, p = [], cls.parent
+        while p is not None:
+            if p.type in ("class_declaration", "interface_declaration", "enum_declaration", "record_declaration",
+                          "annotation_type_declaration"):
+                nm = p.child_by_field_name("name")
+                names.append(_text(src, nm) if nm is not None else "?")
+            elif p.type in ("object_creation_expression", "method_declaration", "constructor_declaration",
+                            "lambda_expression", "block"):
+                if p.type != "block" or p.parent is None or p.parent.type not in (
+                        "class_body", "interface_body", "enum_body_declarations"):
+                    return None  # a local or anonymous class: no stable name outside its method
+            p = p.parent
+        return list(reversed(names))
 
     def ann_info(mods):
         names, urls = [], []
@@ -193,7 +290,7 @@ def scan_java(src: bytes, rel: str) -> dict:
         for c in cls.children:
             if c.type in ("superclass", "super_interfaces", "extends_interfaces"):
                 supers += [_text(src, t).split("<")[0] for t in _walk(c) if t.type == "type_identifier"]
-        fields = {}
+        fields, fquals = {}, {}
         body = cls.child_by_field_name("body")
         if body is None:
             continue
@@ -203,9 +300,13 @@ def scan_java(src: bytes, rel: str) -> dict:
                 fmods = next((c for c in fd.children if c.type == "modifiers"), None)
                 words = _text(src, fmods).split() if fmods is not None else []
                 const = fd.type == "constant_declaration" or ("static" in words and "final" in words)
+                fann = _ann_map(src, fmods)
                 for d in fd.children_by_field_name("declarator"):
                     fname = _text(src, d.child_by_field_name("name"))
                     fields[fname] = _text(src, t).split("<")[0] if t else ""
+                    q = fann.get("Qualifier") or fann.get("Resource.name") or ""
+                    if q:
+                        fquals[fname] = q
                     val = d.child_by_field_name("value")
                     if const and val is not None:
                         lit = _literal_value(src, val)
@@ -215,8 +316,14 @@ def scan_java(src: bytes, rel: str) -> dict:
                             out.setdefault("constants", {})[f"{cname}.{fname}"] = lit
                         elif val.type == "binary_expression" and _op(src, val) == "+":  # NS = BASE + "Income."
                             out.setdefault("const_concat", {})[f"{cname}.{fname}"] = _concat_parts(src, val)
+        outer = outer_names(cls)
+        fqn = ".".join(([pkg] if pkg else []) + (outer or []) + [cname]) if outer is not None else None
+        cann = _ann_map(src, mods)
         out["classes"].append({"name": cname, "kind": cls.type.split("_")[0], "supers": supers,
-                               "fields": fields, "file": rel})
+                               "fields": fields, "file": rel, "fqn": fqn,
+                               "outer": ".".join(([pkg] if pkg else []) + outer) if outer else None,
+                               "super_types": _super_types(src, cls), "annotations": cann,
+                               "field_qualifiers": fquals})
         for m in body.named_children:
             if m.type not in ("method_declaration", "constructor_declaration"):
                 continue
@@ -230,15 +337,24 @@ def scan_java(src: bytes, rel: str) -> dict:
                     urls.append(("/" + cu.strip("/") + "/" + mu.strip("/")).replace("//", "/") if cu else mu)
             locals_ = dict(fields)
             params = m.child_by_field_name("parameters")
+            ptypes, varargs = [], False
             if params is not None:
                 for p in params.named_children:
                     if p.type == "formal_parameter":
                         locals_[_text(src, p.child_by_field_name("name"))] = _text(src, p.child_by_field_name("type")).split("<")[0]
+                        ptypes.append(_no_generics(_text(src, p.child_by_field_name("type"))))
+                    elif p.type == "spread_parameter":
+                        varargs = True
+                        ty = next((c for c in p.named_children if c.type not in ("modifiers", "variable_declarator")), None)
+                        ptypes.append(_no_generics(_text(src, ty)) + "..." if ty is not None else "?...")
             static = mmods is not None and "static" in _text(src, mmods).split()
             batch = (mname == "main" and static) or "Scheduled" in anns or (
                 mname == "execute" and any(s.endswith(("Tasklet", "Job")) for s in supers))
             out["methods"].append({"id": mid, "class": cname, "name": mname, "file": rel,
-                                   "line": line(m.start_byte), "urls": urls, "batch": bool(batch)})
+                                   "line": line(m.start_byte), "urls": urls, "batch": bool(batch),
+                                   "cls_fqn": fqn, "params": ptypes, "varargs": varargs,
+                                   "ctor": m.type == "constructor_declaration", "annotations": sorted(anns)})
+            mi = len(out["methods"]) - 1
             mbody = m.child_by_field_name("body")
             if mbody is None:
                 continue
@@ -278,9 +394,15 @@ def scan_java(src: bytes, rel: str) -> dict:
                         rtype = supers[0] if supers else ""
                     else:
                         rtype = locals_.get(recv.replace("this.", ""), "")
-                    out["calls"].append({"from": mid, "name": name, "receiver": recv, "receiver_type": rtype,
-                                         "line": line(n.start_byte)})
                     args = n.child_by_field_name("arguments")
+                    alist = list(args.named_children) if args is not None else []
+                    call = {"from": mid, "name": name, "receiver": recv, "receiver_type": rtype,
+                            "line": line(n.start_byte), "mi": mi, "argc": len(alist),
+                            "arg_types": [_arg_type(src, a, locals_) for a in alist]}
+                    sargs = _string_args(src, alist, locals_, local_str, assigned)
+                    if sargs:
+                        call["str_args"] = sargs
+                    out["calls"].append(call)
                     if name in DAO_METHODS and args is not None and args.named_children and (
                             DAO_RECEIVER.search(recv.split(".")[-1].split("(")[0]) or DAO_RECEIVER.search(rtype or "")):
                         parts = []
@@ -302,8 +424,29 @@ def scan_java(src: bytes, rel: str) -> dict:
                         _java_contains(src, n, mid, rel, line, out, loop_vars)
                     elif name in BIG_ARITH and _is_big_arith(src, n, name, rtype):
                         _atom(out, src, n, mid, rel, line, "compute", name, loop_vars, context="bigdecimal")
+                elif n.type == "method_reference":
+                    # this::conv, Svc::check, svc::check, Foo::new: 인자 수를 모르는 참조(link-1이 이름으로 모든 오버로드에)
+                    left, _, right = _text(src, n).rpartition("::")
+                    left = left.strip()
+                    if right.strip() == "new":
+                        out["calls"].append({"from": mid, "name": "<init>", "receiver": "", "line": line(n.start_byte),
+                                             "receiver_type": _no_generics(left), "mi": mi, "new": True, "ref": True})
+                    else:
+                        rt = cname if left in ("this", "") else ("" if left == "super" else locals_.get(left, ""))
+                        out["calls"].append({"from": mid, "name": right.strip(), "receiver": left,
+                                             "receiver_type": rt, "line": line(n.start_byte), "mi": mi, "ref": True})
+                elif n.type == "object_creation_expression":
+                    ty = n.child_by_field_name("type")
+                    args = n.child_by_field_name("arguments")
+                    alist = list(args.named_children) if args is not None else []
+                    if ty is not None:
+                        out["calls"].append({"from": mid, "name": "<init>", "receiver": "", "line": line(n.start_byte),
+                                             "receiver_type": _no_generics(_text(src, ty)), "mi": mi,
+                                             "argc": len(alist), "arg_types": [_arg_type(src, a, locals_) for a in alist],
+                                             "new": True})
                 elif n.type == "string_literal":
-                    out["strings"].append({"from": mid, "value": _strip_quotes(_text(src, n)), "line": line(n.start_byte)})
+                    out["strings"].append({"from": mid, "value": _strip_quotes(_text(src, n)), "line": line(n.start_byte),
+                                           "mi": mi})
                 elif n.type == "binary_expression":
                     op = _op(src, n)
                     if op in REL_OPS:
@@ -520,6 +663,30 @@ def _compare_to(src, n, atom):
 
 
 # commonDao.selectList("ns.id", param): the query is named by a string, not an annotation (user, 12-11)
+def _string_args(src, alist, locals_, local_str, assigned):
+    """[[인자 위치, 문자열 조각]]: 문자열 상수·이어 붙임·상수 이름 인자(link-1이 DAO 호출을 배우고 문장 ID를 푼다).
+    한 번만 정해진 지역 문자열은 그 값으로 바꾼다. 다른 식(메서드 호출 등)만 있는 인자는 적지 않는다."""
+    out = []
+    for i, a in enumerate(alist):
+        if a.type == "identifier":
+            nm = _text(src, a)
+            if nm not in local_str and locals_.get(nm) not in (None, "", "String"):
+                continue  # a local or field of another type (param, map, int)
+        elif a.type not in ("string_literal", "binary_expression", "field_access", "parenthesized_expression"):
+            continue
+        parts = []
+        for kind, v in _concat_parts(src, a):
+            if kind == "name" and v in local_str and not assigned.get(v):
+                parts += local_str[v]
+            elif kind == "name" and v in local_str:
+                parts.append(("expr", v))
+            else:
+                parts.append((kind, v))
+        if any(k in ("lit", "name") for k, _ in parts):
+            out.append([i, [list(x) for x in parts]])
+    return out
+
+
 DAO_METHODS = {"select", "selectOne", "selectList", "selectMap", "selectCursor", "selectPage", "insert", "update",
                "delete", "queryForObject", "queryForList", "queryForMap"}
 DAO_RECEIVER = re.compile(r"(?i)(dao|sqlsession\w*|sqlmapclient\w*|sqltemplate|mybatis\w*)$")
@@ -629,8 +796,14 @@ def scan_js(src: bytes, rel: str) -> dict:
             fn = n.child_by_field_name("function")
             name = _text(src, fn).split(".")[-1] if fn is not None else ""
             recv = _text(src, fn.child_by_field_name("object")) if fn is not None and fn.type == "member_expression" else ""
-            out["calls"].append({"from": owner_of(n), "name": name, "receiver": recv, "receiver_type": "",
-                                 "line": line(n.start_byte)})
+            args = n.child_by_field_name("arguments")
+            alist = list(args.named_children) if args is not None else []
+            jcall = {"from": owner_of(n), "name": name, "receiver": recv, "receiver_type": "",
+                     "line": line(n.start_byte), "argc": len(alist)}
+            sargs = [[i, [["lit", _strip_quotes(_text(src, a))]]] for i, a in enumerate(alist) if a.type == "string"]
+            if sargs:
+                jcall["str_args"] = sargs
+            out["calls"].append(jcall)
             # a function handed to a wrapper by name (ComUtil.send(app, "subSearch", onSearchDone)): the wrapper
             # calls it back, so the caller reaches it. Linked only to a function defined in the same file.
             args = n.child_by_field_name("arguments")
@@ -935,7 +1108,8 @@ def mapper_statement(out, el, ns, rel, ln, frags, kind=None) -> dict:
     found: list = []
     sql, tests = _mybatis_sql(el, frags, ns, found=found)
     facts = sql_facts(sql)
-    writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INTO|MERGE\s+INTO)\s+([A-Za-z_][\w$#]*)", sql, re.I)})
+    writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INTO|MERGE\s+INTO|DELETE\s+FROM|DELETE)\s+([A-Za-z_][\w$#]*)", sql, re.I)}
+                    - {"FROM"})
     row = {"id": node, "kind": st, "file": rel, "line": ln, "tables": facts["tables"], "writes": writes,
            "columns": facts["columns"], "binds": facts["binds"],
            "includes": [f["refid"] for f in found if f["resolved"]],
@@ -993,7 +1167,50 @@ def _blank_doctype(text: str) -> str:
     return re.sub(r"<!DOCTYPE[^>]*>", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, count=1)
 
 
-def scan_xml(src: bytes, rel: str) -> dict | None:
+def _profile(profile):
+    if profile is None:
+        from . import platform
+        global _DEFAULT_PROFILE
+        if _DEFAULT_PROFILE is None:
+            _DEFAULT_PROFILE = platform.load()
+        return _DEFAULT_PROFILE
+    return profile
+
+
+_DEFAULT_PROFILE = None
+
+
+def _screen_facts(root, text, line_of, ex):
+    """eXBuilder6 화면의 이벤트 바인딩(컨트롤·이벤트·핸들러)과 다른 화면을 여는 속성. 태그·속성 이름은 프로필 값."""
+    local = lambda e: e.tag.split("}")[-1].lower() if isinstance(e.tag, str) else ""  # noqa: E731
+    ltags = {t.lower() for t in ex.get("listener_tags") or ()}
+    ev_attr, h_attr = ex.get("listener_event_attr", "name"), ex.get("listener_handler_attr", "handler")
+    id_attr, app_name = ex.get("control_id_attr", "id"), ex.get("app_control_name", "app")
+    refs = {k.lower(): v for k, v in (ex.get("app_ref_attrs") or {}).items()}
+    parent = {c: p for p in root.iter() for c in p}
+    events, app_refs, controls = [], [], []
+    pos = 0
+    for el in root.iter():
+        lt = local(el)
+        if el.get(id_attr) and lt not in ltags:
+            controls.append({"id": el.get(id_attr), "type": lt})
+        if lt in ltags and el.get(h_attr):
+            p = parent.get(el)
+            ctl = p.get(id_attr) if p is not None and p.get(id_attr) else app_name
+            h = el.get(h_attr)
+            at = text.find(f'{h_attr}="{h}"', pos)
+            at = at if at >= 0 else text.find(f'{h_attr}="{h}"')
+            if at >= 0:
+                pos = at + 1
+            events.append({"control": ctl, "event": el.get(ev_attr) or "", "handler": h,
+                           "line": line_of(len(text[:at].encode("utf-8"))) if at >= 0 else 1})
+        for attr in refs.get(lt, ()):
+            if el.get(attr):
+                app_refs.append({"tag": lt, "app": el.get(attr)})
+    return events, app_refs, controls
+
+
+def scan_xml(src: bytes, rel: str, profile=None) -> dict | None:
     out = {"methods": [], "atoms": [], "calls": [], "strings": [], "submissions": [], "statements": [], "screen": None}
     text = _blank_doctype(src.decode("utf-8", "replace"))
     try:
@@ -1025,8 +1242,11 @@ def scan_xml(src: bytes, rel: str) -> dict | None:
                 out["mapper_xml"][row["id"]] = {"xml": ET.tostring(el, encoding="unicode"), "line": ln, "ns": ns,
                                                 "kind": st}
         return out
-    if tag == "screen" or rel.lower().endswith(".clx"):
+    ex = _profile(profile).get("exbuilder6") or {}
+    if tag == "screen" or rel.lower().endswith(tuple(e.lower() for e in ex.get("screen_extensions") or (".clx",))):
         out["screen"] = f"screen:{rel}"
+        ev, refs, ctls = _screen_facts(root, text, line_of, ex)
+        out["ui_events"], out["app_refs"], out["ui_controls"] = ev, refs, ctls
         for el in root.iter():
             et = el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
             if et.lower() == "submission" and el.get("id"):
@@ -1078,7 +1298,8 @@ def _batch_xml(root, tag, rel, line_of, text, out):
         pos = text.find(jid)
         ln = line_of(len(text[:pos].encode("utf-8"))) if pos >= 0 else 1
         out["batch_jobs"].append({"id": f"batchjob:{rel}#{jid}", "file": rel, "line": ln,
-                                  "classes": sorted(c.split(".")[-1] for c in classes), "methods": sorted(methods)})
+                                  "classes": sorted(c.split(".")[-1] for c in classes), "methods": sorted(methods),
+                                  "classes_fqn": sorted(classes)})
     return out if out["batch_jobs"] else None
 
 
@@ -1117,6 +1338,9 @@ def _plsql_conditions(code: str) -> list[tuple[int, int]]:
     return out
 
 
+_SQLPLUS_END = re.compile(r"^[ \t]*/[ \t]*$", re.M)
+
+
 def _plsql_statements(code: str) -> list[tuple[int, int]]:
     """(start, end) of each SQL statement in a PL/SQL body, ending at its own semicolon (strings are blanked in
     code, so a ';' inside a literal does not end it); a sub-query stays inside its statement."""
@@ -1142,6 +1366,9 @@ def scan_plsql(src: bytes, rel: str) -> dict:
     for i, m in enumerate(units):
         kind, name = m.group(1).upper().split()[0], m.group(2).upper()
         end = units[i + 1].start() if i + 1 < len(units) else len(code)
+        slash = _SQLPLUS_END.search(code, m.end(), end)   # SQL*Plus의 '/' 줄: 단위가 거기서 끝난다
+        if slash:
+            end = slash.start()
         if kind == "PACKAGE" and "BODY" in m.group(1).upper():
             subs = list(_PLSQL_SUB.finditer(code, m.end(), end))
             for j, sm in enumerate(subs):
@@ -1159,9 +1386,16 @@ def scan_plsql(src: bytes, rel: str) -> dict:
         writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INSERT\s+INTO|MERGE\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][\w$#]*)", body, re.I)})
         calls = sorted({c.upper() for c in re.findall(r"\b([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?)\s*\(", body)}
                        - _SQL_KEYWORDS)
-        out["plsql_units"].append({"id": nid, "kind": kind, "file": rel, "line": ln, "tables": facts["tables"],
-                                   "writes": writes, "columns": facts["columns"], "calls": calls,
-                                   "entry": "trigger" if kind == "TRIGGER" else None})
+        unit = {"id": nid, "kind": kind, "file": rel, "line": ln, "tables": facts["tables"],
+                "writes": writes, "columns": facts["columns"], "calls": calls,
+                "entry": "trigger" if kind == "TRIGGER" else None}
+        if kind == "TRIGGER":  # BEFORE INSERT OR UPDATE OF STAT ON T_X: the table writes that fire it (link-1)
+            tm = re.search(r"\b(?:BEFORE|AFTER|INSTEAD\s+OF)\b(.*?)\bON\s+(?:\"?[\w$#]+\"?\.)?\"?([\w$#]+)\"?",
+                           body, re.I | re.S)
+            if tm:
+                unit["on_table"] = tm.group(2).upper()
+                unit["events"] = sorted({e.upper() for e in re.findall(r"\b(INSERT|UPDATE|DELETE)\b", tm.group(1), re.I)})
+        out["plsql_units"].append(unit)
         for i, (cs, ce) in enumerate(_plsql_conditions(body)):
             cond = nocomment[a + cs:a + ce]  # same offsets, string literals kept
             joins: list = []
@@ -1382,7 +1616,7 @@ def scan_file(path: Path, rel: str) -> dict:
     return scan_bytes(src, rel, enc)
 
 
-def scan_bytes(src: bytes, rel: str, enc: str = "utf-8") -> dict:
+def scan_bytes(src: bytes, rel: str, enc: str = "utf-8", profile=None) -> dict:
     """Facts of one file from its UTF-8 bytes (the decoding policy is the caller's: scan_file, facts.index_file)."""
     low = rel.lower()
     try:
@@ -1391,7 +1625,7 @@ def scan_bytes(src: bytes, rel: str, enc: str = "utf-8") -> dict:
         elif low.endswith(".js"):
             r = scan_js(src, rel)
         elif low.endswith((".xml", ".clx")):
-            r = scan_xml(src, rel)
+            r = scan_xml(src, rel, profile)
             if r is None:
                 return {"skipped": "매퍼·화면·배치 작업이 아닌 XML"}
         elif low.endswith(PLSQL_EXT):

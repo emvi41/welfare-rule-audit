@@ -4,8 +4,143 @@
  "layers": {
   "code": {
    "stage": "M3",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "code-link-1",
+     "roots": {
+      "app": {
+       "src/com/x/app/web/AgeCtrl.java": "package com.x.app.web;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.fw.base.BaseController;\n\n@Controller\npublic class AgeCtrl extends BaseController {\n    @RequestMapping(\"/age/check.do\")\n    public Object check(Map<String, Object> p) {\n        int age = calcAge(p);\n        return ageRule.judge(p, age);\n    }\n}\n"
+      },
+      "fw": {
+       "src/com/x/fw/base/BaseController.java": "package com.x.fw.base;\n\nimport java.util.Map;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport com.x.fw.rule.AgeRule;\n\npublic abstract class BaseController {\n    @Autowired\n    protected AgeRule ageRule;\n\n    protected int calcAge(Map<String, Object> p) {\n        return Integer.parseInt(String.valueOf(p.get(\"age\")));\n    }\n}\n",
+       "src/com/x/fw/rule/AgeRule.java": "package com.x.fw.rule;\n\nimport java.util.Map;\n\npublic interface AgeRule {\n    Object judge(Map<String, Object> p, int age);\n}\n",
+       "src/com/x/fw/rule/DefaultAgeRule.java": "package com.x.fw.rule;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Component;\n\n@Component\npublic class DefaultAgeRule implements AgeRule {\n    private AgeMapper ageMapper;\n\n    public Object judge(Map<String, Object> p, int age) {\n        return ageMapper.findLimit(p);\n    }\n}\n",
+       "src/com/x/fw/rule/AgeMapper.java": "package com.x.fw.rule;\n\nimport java.util.Map;\n\npublic interface AgeMapper {\n    Object findLimit(Map<String, Object> p);\n}\n",
+       "res/mapper/AgeMapper.xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mapper namespace=\"com.x.fw.rule.AgeMapper\">\n  <select id=\"findLimit\" resultType=\"map\">SELECT LIMIT_AGE FROM T_AGE_RULE WHERE YEAR = #{year}</select>\n</mapper>\n"
+      }
+     },
+     "frameworks": {
+      "fw": "ssis-framework@1.0.0"
+     },
+     "probes": {
+      "edges": [
+       [
+        "url:app:/age/check",
+        "java:app:com.x.app.web.AgeCtrl.check(1)"
+       ],
+       [
+        "java:app:com.x.app.web.AgeCtrl.check(1)",
+        "fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)"
+       ],
+       [
+        "java:app:com.x.app.web.AgeCtrl.check(1)",
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2)"
+       ],
+       [
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2)",
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2)"
+       ],
+       [
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2)",
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1)"
+       ],
+       [
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1)",
+        "sql:fw:com.x.fw.rule.AgeMapper.findLimit"
+       ]
+      ],
+      "reach": [
+       [
+        "url:app:/age/check",
+        "sql:fw:com.x.fw.rule.AgeMapper.findLimit"
+       ]
+      ]
+     }
+    },
+    {
+     "format": "code-link-1",
+     "roots": {
+      "app": {
+       "src/com/x/app/web/AgeCtrl.java": "package com.x.app.web;\n\nimport java.util.Map;\nimport org.springframework.stereotype.Controller;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport com.x.fw.base.BaseController;\n\n@Controller\npublic class AgeCtrl extends BaseController {\n    @RequestMapping(\"/age/check.do\")\n    public Object check(Map<String, Object> p) {\n        int age = calcAge(p);\n        return ageRule.judge(p, age);\n    }\n}\n"
+      }
+     },
+     "frameworks": {},
+     "probes": {
+      "edges": [
+       [
+        "url:app:/age/check",
+        "java:app:com.x.app.web.AgeCtrl.check(1)"
+       ],
+       [
+        "java:app:com.x.app.web.AgeCtrl.check(1)",
+        "fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)"
+       ]
+      ],
+      "reach": [
+       [
+        "url:app:/age/check",
+        "sql:fw:com.x.fw.rule.AgeMapper.findLimit"
+       ]
+      ]
+     }
+    }
+   ],
+   "expect": [
+    [
+     {
+      "verdict": "linked",
+      "warnings": [],
+      "value": {
+       "edges": {
+        "url:app:/age/check -> java:app:com.x.app.web.AgeCtrl.check(1)": [
+         "mapping"
+        ],
+        "java:app:com.x.app.web.AgeCtrl.check(1) -> fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)": [
+         "call"
+        ],
+        "java:app:com.x.app.web.AgeCtrl.check(1) -> fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2)": [
+         "call"
+        ],
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeRule.judge(2) -> fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2)": [
+         "override"
+        ],
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.DefaultAgeRule.judge(2) -> fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1)": [
+         "call"
+        ],
+        "fw:ssis-framework@1.0.0:com.x.fw.rule.AgeMapper.findLimit(1) -> sql:fw:com.x.fw.rule.AgeMapper.findLimit": [
+         "mapper_interface"
+        ]
+       },
+       "reach": {
+        "url:app:/age/check -> sql:fw:com.x.fw.rule.AgeMapper.findLimit": true
+       },
+       "gaps": []
+      }
+     }
+    ],
+    [
+     {
+      "verdict": "linked",
+      "warnings": [],
+      "value": {
+       "edges": {
+        "url:app:/age/check -> java:app:com.x.app.web.AgeCtrl.check(1)": [
+         "mapping"
+        ],
+        "java:app:com.x.app.web.AgeCtrl.check(1) -> fw:ssis-framework@1.0.0:com.x.fw.base.BaseController.calcAge(1)": null
+       },
+       "reach": {
+        "url:app:/age/check -> sql:fw:com.x.fw.rule.AgeMapper.findLimit": false
+       },
+       "gaps": [
+        "call_into_missing_source com.x.fw.base.BaseController#ageRule.judge/2",
+        "call_into_missing_source com.x.fw.base.BaseController#calcAge/1",
+        "type_without_source com.x.fw.base.BaseController"
+       ]
+      }
+     }
+    ]
+   ]
   }
  }
 }

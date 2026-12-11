@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 INCLUDE = ["rk.py", "README.md", "make_bundle.py", "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
            "skills/**/*.md", "contracts/**/*", "tests/*.py", "tests/fixtures/**/*", "tests/corpus/**/*",
-           "tests/scale/*.py"]
+           "tests/scale/*.py", "rulekit/platforms/*.json"]
 
 HEADER = r'''# rulekit bundle: run with  py -3.14 <this file> install <target folder>
 import hashlib, sys

@@ -1,6 +1,8 @@
 """합성 소스 생성기(설계도 §18 M2 규모 실측용). 이름·구조는 모두 합성이고 사내 소스를 본뜨지 않는다.
 
 업무 단위 하나 = 화면(.clx)·화면 스크립트(.js)·컨트롤러·서비스·VO(.java)·매퍼(.xml) 6개 파일.
+traps=True(M3 연결 측정)면 단위마다 같은 단순 이름의 서비스를 다른 패키지(legacy)에 하나 더 두고, 공통 DAO를 소스로 둔다.
+truth 목록을 주면 있어야 할 간선(출발, 도착, 종류)과 없어야 할 간선(출발, 도착, None)을 채운다(생성 규칙에서 정한 정답).
 크기는 실제 업무 소스에 흔한 수준(서비스 수백 줄, VO 수십 필드)으로 둔다. 일부는 CP949·CRLF로 저장하고,
 깨진 파일 하나를 둬 오류 장부를 거치게 한다.
 
@@ -9,6 +11,7 @@
 from __future__ import annotations
 
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -88,7 +91,7 @@ public class {u}Controller {{
 """
 
 
-def service(u, pkg, n_btn, rnd):
+def service(u, pkg, n_btn, rnd, traps=False):
     ms = []
     for i in range(n_btn):
         a, b = rnd.choice([(65, 70), (60, 65), (18, 30)])
@@ -122,10 +125,11 @@ def service(u, pkg, n_btn, rnd):
         return v != null && !"".equals(v) && String.valueOf(v).length() > {j};
     }}
 """ for j in range(4))
+    dao_import = "import org.example.app.common.CommonDao;\n" if traps else ""
     return f"""package {pkg}.service;
 
 import java.util.Map;
-
+{dao_import}
 /**
  * {u} 업무 서비스(합성).
  */
@@ -195,8 +199,57 @@ def mapper(u, n_btn, rnd):
 """
 
 
-def generate(root, units: int, seed: int = 0) -> int:
-    """업무 단위 units개(파일 6×units, 깨진 파일 1개 더). 만든 파일 수를 돌려준다."""
+def legacy(u, pkg, n_btn):
+    """같은 단순 이름·같은 메서드의 다른 패키지 서비스(이름만으로 이으면 틀리는 함정)."""
+    ms = "\n".join(f"""    public Object op{i}(Map<String, Object> param) {{
+        return commonDao.selectOne("{u}Mapper.find{i}", param);
+    }}
+""" for i in range(n_btn))
+    return f"""package {pkg}.legacy;
+
+import java.util.Map;
+import org.example.app.common.CommonDao;
+
+public class {u}Service {{
+    private CommonDao commonDao;
+
+{ms}}}
+"""
+
+
+COMMON_DAO = """package org.example.app.common;
+
+import java.util.List;
+
+public class CommonDao {
+    public Object selectOne(String id, Object p) { return null; }
+    public List<Object> selectList(String id, Object p) { return null; }
+    public int insert(String id, Object p) { return 0; }
+    public int update(String id, Object p) { return 0; }
+    public int delete(String id, Object p) { return 0; }
+}
+"""
+
+
+def _truth(truth, sys_, u, mod, pkg, nb, kinds):
+    J = f"java:{sys_}:"
+    ui = f"ui:{sys_}:ui/{mod}/{u}"
+    ctrl, svc = f"{J}{pkg}.web.{u}Controller", f"{J}{pkg}.service.{u}Service"
+    for i in range(nb):
+        ev, fn = f"event:{sys_}:ui/{mod}/{u}#btn{u}{i}.click", f"js:{sys_}:ui/{mod}/{u}.js#on{u}Btn{i}Click"
+        sub, url = f"sub:{sys_}:ui/{mod}/{u}#sub{u}{i}", f"url:{sys_}:/{u.lower()}/op{i}"
+        sq = f"sql:{sys_}:{u}Mapper."
+        truth += [(ui, ev, "declares"), (ev, fn, "handler"), (fn, sub, "submission_ref"), (sub, url, "action"),
+                  (url, f"{ctrl}.op{i}(1)", "mapping"), (f"{ctrl}.op{i}(1)", f"{svc}.op{i}(1)", "call"),
+                  (f"{svc}.op{i}(1)", f"{sq}find{i}", "dao_call"), (f"{svc}.op{i}(1)", f"{sq}{kinds[i]}{i}", "dao_call"),
+                  (f"{svc}.op{i}(1)", f"{sq}list{i}", "dao_call"), (f"{sq}find{i}", f"{sq}cols", "include"),
+                  (f"{sq}list{i}", f"{sq}cols", "include"),
+                  (f"{ctrl}.op{i}(1)", f"{J}{pkg}.legacy.{u}Service.op{i}(1)", None)]
+
+
+def generate(root, units: int, seed: int = 0, traps: bool = False, truth: list | None = None,
+             system: str = "main") -> int:
+    """업무 단위 units개(파일 6×units, 깨진 파일 1개 더; traps면 단위마다 1개와 공통 DAO 1개 더). 만든 파일 수."""
     root = Path(root)
     rnd = random.Random(seed)
     n = 0
@@ -210,10 +263,16 @@ def generate(root, units: int, seed: int = 0) -> int:
             root / "ui" / mod / f"{u}.clx": clx(u, nb),
             root / "ui" / mod / f"{u}.js": js(u, nb, rnd),
             jroot / "web" / f"{u}Controller.java": controller(u, pkg, nb),
-            jroot / "service" / f"{u}Service.java": service(u, pkg, nb, rnd),
+            jroot / "service" / f"{u}Service.java": service(u, pkg, nb, rnd, traps),
             jroot / "vo" / f"{u}VO.java": vo(u, pkg),
             root / "src/main/resources/mapper" / mod / f"{u}Mapper.xml": mapper(u, nb, rnd),
         }
+        if traps:
+            files[jroot / "legacy" / f"{u}Service.java"] = legacy(u, pkg, nb)
+        if truth is not None:
+            svc_text = files[jroot / "service" / f"{u}Service.java"]
+            kinds = [re.search(rf'commonDao\.(?P<k>\w+)\("{u}Mapper\.(?P=k){i}"', svc_text).group("k") for i in range(nb)]
+            _truth(truth, system, u, mod, pkg, nb, kinds)
         cp949 = k % 20 == 3
         crlf = k % 7 == 0
         for p, text in files.items():
@@ -223,6 +282,11 @@ def generate(root, units: int, seed: int = 0) -> int:
             enc = "cp949" if cp949 and p.suffix in (".java", ".js") else "utf-8"
             p.write_bytes(text.encode(enc))
             n += 1
+    if traps:
+        p = root / "src/main/java/org/example/app/common/CommonDao.java"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(COMMON_DAO.encode("utf-8"))
+        n += 1
     if units >= 3:
         p = root / "src/main/java/org/example/app/Broken.java"
         p.parent.mkdir(parents=True, exist_ok=True)

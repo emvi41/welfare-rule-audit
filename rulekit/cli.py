@@ -16,6 +16,17 @@ from pathlib import Path
 from . import api, jobs, store
 
 
+def _frameworks(items):
+    """--framework fw 또는 --framework fw=artifactId@판 → None(자동) | {이름: 좌표 또는 None}."""
+    if not items:
+        return None
+    out = {}
+    for it in items:
+        lb, _, coord = it.partition("=")
+        out[lb] = coord or None
+    return out
+
+
 def _load_rows(p: str):
     text = Path(p).read_text(encoding="utf-8-sig").strip()
     if not text:
@@ -108,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--include", action="append")
     x.add_argument("--exclude", action="append")
     x.add_argument("--rehash", action="store_true", help="시각이 같아도 바이트 해시를 다시 확인")
+    x = c.add_parser("link", help="연결 그래프(link-1): 사실 색인에서 전체 간선")
+    x.add_argument("--framework", action="append", help="framework 최상위 이름 또는 이름=artifactId@판(여러 번)")
     x = c.add_parser("deps", help="pom.xml 사내 의존과 확보 계획")
     x.add_argument("--root", action="append", required=True)
     x.add_argument("--group-projects", required=True, help="GitLab 그룹 프로젝트 목록 JSON/JSONL(이름 문자열 또는 name·path)")
@@ -223,6 +236,7 @@ def dispatch(ns) -> dict:
                                                           ns.fetched_at, _load_rows(ns.tree), ns.root_tree_sha,
                                                           ns.root_tree_sha_check),
                 "index": lambda: api.code_index(w, ns.root, ns.workers, ns.include, ns.exclude, ns.rehash),
+                "link": lambda: api.code_link(w, _frameworks(ns.framework)),
                 "deps": lambda: api.code_deps(w, ns.root, _load_rows(ns.group_projects),
                                               json.loads(Path(ns.refs).read_text(encoding="utf-8-sig")) if ns.refs else None),
                 "mark": lambda: api.code_mark(w, _load_rows(ns.src)),

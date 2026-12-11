@@ -1,0 +1,4 @@
+{
+  "about": "플랫폼 프로필 spring-batch·quartz(설계도 §9.2·§9.4). job XML이 가리키는 클래스에서 진입이 되는 메서드 이름(플랫폼 API).",
+  "entry_methods": ["execute", "executeInternal", "read", "process", "write", "run", "doExecute", "beforeStep", "afterStep"]
+}
