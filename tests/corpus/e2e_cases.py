@@ -31,6 +31,9 @@ PROFILE = {
     "row_binding": {"applicant_keys": ["APPL_ID"]},
     "guide_markers": {"role": {"REQUIRE": ["에 한하여", "에 한한다"], "EXCLUDE": ["제외한다"]}},
     "menu": {},
+    # 사람이 확인한 DAO 래퍼(작은 표본이라 학습 기준 건수에 못 미침, 설계도 §9.4)
+    "mybatis": {"dao_methods": [{"type": "CommonDao", "method": m, "arg": 0}
+                                for m in ("selectOne", "selectList", "insert", "update", "delete")]},
 }
 
 

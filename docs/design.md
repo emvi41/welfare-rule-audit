@@ -478,7 +478,7 @@
 - 파일 단위 순수 함수: (내용, 프로필 지문, 파서 판) → 사실. 캐시 열쇠는 내용 해시다.
 - 인코딩: BOM이 있으면 따른다. 없으면 UTF-8 엄격 해석, 실패하면 MS949(cp949)로 읽는다. 둘 다 실패하면 오류 장부에 둔다. 파일마다 인코딩을 기록한다. 줄 번호는 CRLF·LF 어느 쪽이든 같은 값이 되게 센다.
 - 병렬: `multiprocessing`(Windows spawn). 적재: sqlite(WAL), 일괄 삽입.
-- 표: `files`, `types`, `members`, `call_sites`, `strings`, `dao_candidates`, `statements`, `fragments`, `predicates`, `submissions`, `ui_objects`, `ui_events`, `modules`, `plsql_units`, `jobs`, `atoms`, `effects`, `state_writes`.
+- 표: `files`, `types`, `members`, `call_sites`, `strings`, `statements`, `fragments`, `predicates`, `submissions`, `ui_objects`, `ui_events`, `modules`, `plsql_units`, `jobs`, `atoms`, `effects`, `state_writes`.
 - ID: `java:<시스템>:<FQN>.<메서드>(<인자 수>)`, `fw:<artifactId>@<버전>:<FQN>…`, `db:<OWNER>.<객체>`, `ui:<시스템>:<앱 ID>`, `event:<앱 ID>#<컨트롤>.<이벤트>`. 오버로드는 인자 형식으로 구분하고, 모르면 `ambiguous`.
 - 색인·규칙화는 언제나 전체다. 대조만 사업 맥락으로 좁힌다.
 - 구현 반영(M2, `rulekit/facts.py`, `RK code index`):
@@ -1242,7 +1242,7 @@
 
 | 하드코딩(현행 위치) | 옮길 곳 |
 |---|---|
-| DAO 메서드 이름·받는 쪽 정규식(`codeatoms.DAO_METHODS`, `DAO_RECEIVER`) | `mybatis.dao`(힌트) + 증거 학습 |
+| ~~DAO 메서드 이름·받는 쪽 정규식(`codeatoms.DAO_METHODS`, `DAO_RECEIVER`)~~ | 옮김(M4 전): 파서는 이름으로 DAO를 정하지 않고 호출의 문자열 인자만 낸다. 연결(link-1과 옛 `code scan` 둘 다)이 (받는 형식, 메서드, 인자 위치)의 문장 ID 적중으로 배우고, 사람이 확인한 래퍼는 `mybatis.dao_methods`. `dao_candidates` 표는 없앴다(atoms-13) |
 | URL 매핑 애노테이션(`MAPPING_ANNOTATIONS`) | `java-spring` 프로필 |
 | `cpr.protocols.Submission`·`new cpr.core.App(`·`.clx`/`.clx.js` 판별 | `exbuilder6` 프로필 |
 | 배치 태그·속성·기본 메서드, `Scheduled`·`Tasklet`/`Job` | `spring-batch`·`quartz` 프로필 |

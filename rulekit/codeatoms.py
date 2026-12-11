@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-12"
+PARSER_VERSION = "atoms-13"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -403,21 +403,6 @@ def scan_java(src: bytes, rel: str) -> dict:
                     if sargs:
                         call["str_args"] = sargs
                     out["calls"].append(call)
-                    if name in DAO_METHODS and args is not None and args.named_children and (
-                            DAO_RECEIVER.search(recv.split(".")[-1].split("(")[0]) or DAO_RECEIVER.search(rtype or "")):
-                        parts = []
-                        for kind, v in _concat_parts(src, args.named_children[0]):
-                            # a local String set once where declared is its value; reassigned, it is not known
-                            if kind == "name" and v in local_str and not assigned.get(v):
-                                parts += local_str[v]
-                            elif kind == "name" and v in local_str:
-                                parts.append(("expr", v))
-                            else:
-                                parts.append((kind, v))
-                        out.setdefault("dao_calls", []).append({
-                            "from": mid, "method": name, "receiver": recv, "line": line(n.start_byte),
-                            "expr": _text(src, args.named_children[0]), "parts": [list(x) for x in parts],
-                            "class": cname})
                     if name in ("equals", "equalsIgnoreCase"):
                         _java_equals(src, n, mid, rel, line, out, loop_vars, ignore_case=name == "equalsIgnoreCase")
                     elif name == "contains":
@@ -685,11 +670,6 @@ def _string_args(src, alist, locals_, local_str, assigned):
         if any(k in ("lit", "name") for k, _ in parts):
             out.append([i, [list(x) for x in parts]])
     return out
-
-
-DAO_METHODS = {"select", "selectOne", "selectList", "selectMap", "selectCursor", "selectPage", "insert", "update",
-               "delete", "queryForObject", "queryForList", "queryForMap"}
-DAO_RECEIVER = re.compile(r"(?i)(dao|sqlsession\w*|sqlmapclient\w*|sqltemplate|mybatis\w*)$")
 
 
 def _concat_parts(src, n, depth=0):
@@ -1672,7 +1652,7 @@ def _merge_stats(a, b):
 _SYSTEM_LOCAL = ("java:", "sql:", "url:", "sub:")  # names that two deployments can both use for different code
 
 
-def link_systems(results: dict) -> tuple[dict, list]:
+def link_systems(results: dict, profile=None) -> tuple[dict, list]:
     """Link each system (file label before the first '/') on its own, so online's CommonDao.select is not batch's.
     The database (@db/ PL/SQL, triggers, jobs) is one, shared by both. A node name used by two systems gets
     '@<label>' in each."""
@@ -1681,7 +1661,7 @@ def link_systems(results: dict) -> tuple[dict, list]:
     parts = []
     for lb in labels:
         sub = {rel: r for rel, r in results.items() if rel.startswith(lb + "/")} | shared
-        parts.append((lb, *link(sub)))
+        parts.append((lb, *link(sub, profile)))
     owners = {}
     for lb, g, _ in parts:
         for nid in g["nodes"]:
@@ -1758,7 +1738,9 @@ def scan(root, work: str | Path, include=None, exclude=None, progress=None) -> d
             store.write_json(cp, {"rel": rel, "result": results[rel]})
         if progress and i % 500 == 0:
             progress(i, len(files))
-    graph, atoms = link_systems(results) if len(roots) > 1 else link(results)
+    from . import platform
+    prof = platform.load(work)  # 작업 폴더 profiles/*.json(사람이 확인한 DAO 래퍼 등)
+    graph, atoms = link_systems(results, prof) if len(roots) > 1 else link(results, prof)
     errors = {rel: r["error"] for rel, r in results.items() if "error" in r}
     # technical atoms are not given to Qwen: a fixed sample per reason goes to a person (review M3)
     tech_counts, by_reason = {}, {}
@@ -1805,6 +1787,7 @@ def scan(root, work: str | Path, include=None, exclude=None, progress=None) -> d
         "dao_calls_unresolved_count": len(graph["link_stats"]["dao_calls"]["unresolved"]),
         "dao_calls_statement_not_found": graph["link_stats"]["dao_calls"]["statement_not_found"][:100],
         "dao_calls_statement_not_found_count": len(graph["link_stats"]["dao_calls"]["statement_not_found"]),
+        "dao_learned": graph["link_stats"].get("dao_learned", {}),
         "entries": {k: sum(1 for n in graph["nodes"].values() if n.get("entry") == k)
                     for k in ("screen", "batch", "url_unreferenced", "trigger", "db_job", "batch_job")},
     }
@@ -1903,7 +1886,9 @@ def _url_key(u: str) -> str:
     return u.rstrip("/") or "/"
 
 
-def link(results: dict) -> tuple[dict, list]:
+def link(results: dict, profile=None) -> tuple[dict, list]:
+    """profile: 플랫폼 프로필(없으면 기본 rulekit/platforms). DAO 학습 기준·확인된 래퍼를 쓴다."""
+    profile = _profile(profile)
     results = dict(results)
     unresolved_includes = expand_includes(results)
     nodes, edges, atoms = {}, [], []
@@ -2095,18 +2080,47 @@ def link(results: dict) -> tuple[dict, list]:
             else:
                 return None
         return text
-    dao_unresolved, dao_missing, dao_linked = [], [], 0
+    # DAO 호출은 이름으로 정하지 않는다(link-1과 같은 학습, 설계도 §9.4): (받는 형식, 메서드, 인자 위치)마다
+    # 문자열 인자가 실제 문장 ID인 건수·비율이 프로필 기준 이상이거나, 사람이 확인한 래퍼(mybatis.dao_methods)면 DAO다.
+    mb = (profile or {}).get("mybatis") or {}
+    learn_cfg = mb.get("dao_learning") or {"min_hits": 2, "min_ratio": 0.6}
+    seeds = {(str(d.get("type", "")).split(".")[-1], d.get("method", ""), int(d.get("arg", 0)))
+             for d in mb.get("dao_methods") or ()}
+    learn, cands = {}, []
     for rel, r in results.items():
-        for d in r.get("dao_calls", []):
-            sid = resolve_parts(d["parts"], d["class"])
-            if sid is None:
-                dao_unresolved.append({"from": d["from"], "line": d["line"], "expr": d["expr"], "file": rel})
-            elif sid in stmts_full:
-                edges.append({"from": d["from"], "to": stmts_full[sid], "via": "dao_call", "line": d["line"],
-                              "method": d["method"]})
-                dao_linked += 1
-            else:
-                dao_missing.append({"from": d["from"], "line": d["line"], "id": sid, "file": rel})
+        meths = r.get("methods", [])
+        for c in r.get("calls", []):
+            if not c.get("str_args") or c.get("mi") is None or c["mi"] >= len(meths):
+                continue
+            cls = meths[c["mi"]]["class"]
+            rt = (c.get("receiver_type") or "").split("<")[0].split(".")[-1]
+            tname = rt or "?" + c.get("receiver", "").split(".")[-1]
+            for pos, parts in c["str_args"]:
+                key = (tname, c["name"], pos)
+                sid = resolve_parts([tuple(x) for x in parts], cls)
+                cnt = learn.setdefault(key, [0, 0])
+                if sid is not None and sid in stmts_full:
+                    cnt[0] += 1
+                elif sid is not None and _MAPPER_ID.match(sid):
+                    cnt[1] += 1
+                expr = "".join(v for _, v in parts)
+                cands.append((key, c, sid, expr, rel))
+    mh, mr = int(learn_cfg.get("min_hits", 2)), float(learn_cfg.get("min_ratio", 0.6))
+    dao_keys = {k for k, (h, m) in learn.items() if (h >= mh and h / (h + m) >= mr) or k in seeds}
+    stats["dao_learned"] = {f"{k[0]}#{k[1]}@{k[2]}": {"hits": learn[k][0], "misses": learn[k][1]}
+                            for k in sorted(dao_keys)}
+    dao_unresolved, dao_missing, dao_linked = [], [], 0
+    for key, c, sid, expr, rel in cands:
+        if key not in dao_keys:
+            continue
+        if sid is None:
+            dao_unresolved.append({"from": c["from"], "line": c["line"], "expr": expr, "file": rel})
+        elif sid in stmts_full:
+            edges.append({"from": c["from"], "to": stmts_full[sid], "via": "dao_call", "line": c["line"],
+                          "method": c["name"]})
+            dao_linked += 1
+        else:
+            dao_missing.append({"from": c["from"], "line": c["line"], "id": sid, "file": rel})
     stats["dao_calls"] = {"linked": dao_linked, "unresolved": dao_unresolved, "statement_not_found": dao_missing}
     # <include refid>: the statement reads the fragment's SQL (K4)
     for rel, r in results.items():

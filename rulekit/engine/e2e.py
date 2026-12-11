@@ -549,7 +549,11 @@ class CodeSide:
                 p.write_bytes(data)
                 res[rel] = ca.scan_file(p, rel)
             ca.expand_includes(res)
-            g, _ = ca.link(res)
+            # DAO 호출은 이름이 아니라 학습·사람이 확인한 래퍼(사례 프로필 mybatis)로 정한다(§9.4)
+            from .. import platform
+            prof = platform.load()
+            prof["mybatis"] = dict(prof.get("mybatis") or {}) | dict(self.profile.get("mybatis") or {})
+            g, _ = ca.link(res, prof)
         return g
 
     def guard(self, node_id: str, line: int, g) -> Cond:

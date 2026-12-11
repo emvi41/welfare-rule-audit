@@ -13710,7 +13710,7 @@ if __name__ == "__main__":
 #|    if hasattr(sys.stdout, "reconfigure"):
 #|        sys.stdout.reconfigure(encoding="utf-8")
 #|    sys.exit(run())
-#@FILE rulekit/codeatoms.py a0221c2921a92b8f4221133d6de4139a3193f164dcb1de200ec0510056055ecc
+#@FILE rulekit/codeatoms.py a3df5bbd8038783d95b6b6ab65652fa06b792f7884ca29213526d64ad0d8058d
 #|"""Stage 2 ledger: every decision point in the source, and the call graph between programs.
 #|
 #|Deterministic. Qwen does not read files to find conditions; it reads the atoms this module collects.
@@ -13744,7 +13744,7 @@ if __name__ == "__main__":
 #|from . import store
 #|from ._vendor import _javaparse, _jsparse
 #|
-#|PARSER_VERSION = "atoms-12"
+#|PARSER_VERSION = "atoms-13"
 #|PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 #|DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 #|DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -14116,21 +14116,6 @@ if __name__ == "__main__":
 #|                    if sargs:
 #|                        call["str_args"] = sargs
 #|                    out["calls"].append(call)
-#|                    if name in DAO_METHODS and args is not None and args.named_children and (
-#|                            DAO_RECEIVER.search(recv.split(".")[-1].split("(")[0]) or DAO_RECEIVER.search(rtype or "")):
-#|                        parts = []
-#|                        for kind, v in _concat_parts(src, args.named_children[0]):
-#|                            # a local String set once where declared is its value; reassigned, it is not known
-#|                            if kind == "name" and v in local_str and not assigned.get(v):
-#|                                parts += local_str[v]
-#|                            elif kind == "name" and v in local_str:
-#|                                parts.append(("expr", v))
-#|                            else:
-#|                                parts.append((kind, v))
-#|                        out.setdefault("dao_calls", []).append({
-#|                            "from": mid, "method": name, "receiver": recv, "line": line(n.start_byte),
-#|                            "expr": _text(src, args.named_children[0]), "parts": [list(x) for x in parts],
-#|                            "class": cname})
 #|                    if name in ("equals", "equalsIgnoreCase"):
 #|                        _java_equals(src, n, mid, rel, line, out, loop_vars, ignore_case=name == "equalsIgnoreCase")
 #|                    elif name == "contains":
@@ -14398,11 +14383,6 @@ if __name__ == "__main__":
 #|        if any(k in ("lit", "name") for k, _ in parts):
 #|            out.append([i, [list(x) for x in parts]])
 #|    return out
-#|
-#|
-#|DAO_METHODS = {"select", "selectOne", "selectList", "selectMap", "selectCursor", "selectPage", "insert", "update",
-#|               "delete", "queryForObject", "queryForList", "queryForMap"}
-#|DAO_RECEIVER = re.compile(r"(?i)(dao|sqlsession\w*|sqlmapclient\w*|sqltemplate|mybatis\w*)$")
 #|
 #|
 #|def _concat_parts(src, n, depth=0):
@@ -15385,7 +15365,7 @@ if __name__ == "__main__":
 #|_SYSTEM_LOCAL = ("java:", "sql:", "url:", "sub:")  # names that two deployments can both use for different code
 #|
 #|
-#|def link_systems(results: dict) -> tuple[dict, list]:
+#|def link_systems(results: dict, profile=None) -> tuple[dict, list]:
 #|    """Link each system (file label before the first '/') on its own, so online's CommonDao.select is not batch's.
 #|    The database (@db/ PL/SQL, triggers, jobs) is one, shared by both. A node name used by two systems gets
 #|    '@<label>' in each."""
@@ -15394,7 +15374,7 @@ if __name__ == "__main__":
 #|    parts = []
 #|    for lb in labels:
 #|        sub = {rel: r for rel, r in results.items() if rel.startswith(lb + "/")} | shared
-#|        parts.append((lb, *link(sub)))
+#|        parts.append((lb, *link(sub, profile)))
 #|    owners = {}
 #|    for lb, g, _ in parts:
 #|        for nid in g["nodes"]:
@@ -15471,7 +15451,9 @@ if __name__ == "__main__":
 #|            store.write_json(cp, {"rel": rel, "result": results[rel]})
 #|        if progress and i % 500 == 0:
 #|            progress(i, len(files))
-#|    graph, atoms = link_systems(results) if len(roots) > 1 else link(results)
+#|    from . import platform
+#|    prof = platform.load(work)  # 작업 폴더 profiles/*.json(사람이 확인한 DAO 래퍼 등)
+#|    graph, atoms = link_systems(results, prof) if len(roots) > 1 else link(results, prof)
 #|    errors = {rel: r["error"] for rel, r in results.items() if "error" in r}
 #|    # technical atoms are not given to Qwen: a fixed sample per reason goes to a person (review M3)
 #|    tech_counts, by_reason = {}, {}
@@ -15518,6 +15500,7 @@ if __name__ == "__main__":
 #|        "dao_calls_unresolved_count": len(graph["link_stats"]["dao_calls"]["unresolved"]),
 #|        "dao_calls_statement_not_found": graph["link_stats"]["dao_calls"]["statement_not_found"][:100],
 #|        "dao_calls_statement_not_found_count": len(graph["link_stats"]["dao_calls"]["statement_not_found"]),
+#|        "dao_learned": graph["link_stats"].get("dao_learned", {}),
 #|        "entries": {k: sum(1 for n in graph["nodes"].values() if n.get("entry") == k)
 #|                    for k in ("screen", "batch", "url_unreferenced", "trigger", "db_job", "batch_job")},
 #|    }
@@ -15616,7 +15599,9 @@ if __name__ == "__main__":
 #|    return u.rstrip("/") or "/"
 #|
 #|
-#|def link(results: dict) -> tuple[dict, list]:
+#|def link(results: dict, profile=None) -> tuple[dict, list]:
+#|    """profile: 플랫폼 프로필(없으면 기본 rulekit/platforms). DAO 학습 기준·확인된 래퍼를 쓴다."""
+#|    profile = _profile(profile)
 #|    results = dict(results)
 #|    unresolved_includes = expand_includes(results)
 #|    nodes, edges, atoms = {}, [], []
@@ -15808,18 +15793,47 @@ if __name__ == "__main__":
 #|            else:
 #|                return None
 #|        return text
-#|    dao_unresolved, dao_missing, dao_linked = [], [], 0
+#|    # DAO 호출은 이름으로 정하지 않는다(link-1과 같은 학습, 설계도 §9.4): (받는 형식, 메서드, 인자 위치)마다
+#|    # 문자열 인자가 실제 문장 ID인 건수·비율이 프로필 기준 이상이거나, 사람이 확인한 래퍼(mybatis.dao_methods)면 DAO다.
+#|    mb = (profile or {}).get("mybatis") or {}
+#|    learn_cfg = mb.get("dao_learning") or {"min_hits": 2, "min_ratio": 0.6}
+#|    seeds = {(str(d.get("type", "")).split(".")[-1], d.get("method", ""), int(d.get("arg", 0)))
+#|             for d in mb.get("dao_methods") or ()}
+#|    learn, cands = {}, []
 #|    for rel, r in results.items():
-#|        for d in r.get("dao_calls", []):
-#|            sid = resolve_parts(d["parts"], d["class"])
-#|            if sid is None:
-#|                dao_unresolved.append({"from": d["from"], "line": d["line"], "expr": d["expr"], "file": rel})
-#|            elif sid in stmts_full:
-#|                edges.append({"from": d["from"], "to": stmts_full[sid], "via": "dao_call", "line": d["line"],
-#|                              "method": d["method"]})
-#|                dao_linked += 1
-#|            else:
-#|                dao_missing.append({"from": d["from"], "line": d["line"], "id": sid, "file": rel})
+#|        meths = r.get("methods", [])
+#|        for c in r.get("calls", []):
+#|            if not c.get("str_args") or c.get("mi") is None or c["mi"] >= len(meths):
+#|                continue
+#|            cls = meths[c["mi"]]["class"]
+#|            rt = (c.get("receiver_type") or "").split("<")[0].split(".")[-1]
+#|            tname = rt or "?" + c.get("receiver", "").split(".")[-1]
+#|            for pos, parts in c["str_args"]:
+#|                key = (tname, c["name"], pos)
+#|                sid = resolve_parts([tuple(x) for x in parts], cls)
+#|                cnt = learn.setdefault(key, [0, 0])
+#|                if sid is not None and sid in stmts_full:
+#|                    cnt[0] += 1
+#|                elif sid is not None and _MAPPER_ID.match(sid):
+#|                    cnt[1] += 1
+#|                expr = "".join(v for _, v in parts)
+#|                cands.append((key, c, sid, expr, rel))
+#|    mh, mr = int(learn_cfg.get("min_hits", 2)), float(learn_cfg.get("min_ratio", 0.6))
+#|    dao_keys = {k for k, (h, m) in learn.items() if (h >= mh and h / (h + m) >= mr) or k in seeds}
+#|    stats["dao_learned"] = {f"{k[0]}#{k[1]}@{k[2]}": {"hits": learn[k][0], "misses": learn[k][1]}
+#|                            for k in sorted(dao_keys)}
+#|    dao_unresolved, dao_missing, dao_linked = [], [], 0
+#|    for key, c, sid, expr, rel in cands:
+#|        if key not in dao_keys:
+#|            continue
+#|        if sid is None:
+#|            dao_unresolved.append({"from": c["from"], "line": c["line"], "expr": expr, "file": rel})
+#|        elif sid in stmts_full:
+#|            edges.append({"from": c["from"], "to": stmts_full[sid], "via": "dao_call", "line": c["line"],
+#|                          "method": c["name"]})
+#|            dao_linked += 1
+#|        else:
+#|            dao_missing.append({"from": c["from"], "line": c["line"], "id": sid, "file": rel})
 #|    stats["dao_calls"] = {"linked": dao_linked, "unresolved": dao_unresolved, "statement_not_found": dao_missing}
 #|    # <include refid>: the statement reads the fragment's SQL (K4)
 #|    for rel, r in results.items():
@@ -18660,7 +18674,7 @@ if __name__ == "__main__":
 #|           "build_code_value", "GuideConfig", "families", "Family", "split_premises", "expand", "guide_target",
 #|           "choose_level", "Level", "code_mapping", "hold", "held", "match_key", "population_terms", "entry_of",
 #|           "Substitution"]
-#@FILE rulekit/engine/e2e.py 6a52c9a7fb87262d8c4b47072dfa8335cf594a3c914b40a608543da80794441f
+#@FILE rulekit/engine/e2e.py 0c163aa735b4e1af779100b143feca87a9766e841a0f45c5dbe27ff6bdb28892
 #|"""M3.5 수직 조각(설계도 §18): 지침 문장과 소스 조각에서 판정까지 끝까지 잇는 최소 기능.
 #|
 #|지침 쪽(§8.2의 최소판)
@@ -19212,7 +19226,11 @@ if __name__ == "__main__":
 #|                p.write_bytes(data)
 #|                res[rel] = ca.scan_file(p, rel)
 #|            ca.expand_includes(res)
-#|            g, _ = ca.link(res)
+#|            # DAO 호출은 이름이 아니라 학습·사람이 확인한 래퍼(사례 프로필 mybatis)로 정한다(§9.4)
+#|            from .. import platform
+#|            prof = platform.load()
+#|            prof["mybatis"] = dict(prof.get("mybatis") or {}) | dict(self.profile.get("mybatis") or {})
+#|            g, _ = ca.link(res, prof)
 #|        return g
 #|
 #|    def guard(self, node_id: str, line: int, g) -> Cond:
@@ -25863,7 +25881,7 @@ if __name__ == "__main__":
 #|__all__ = ["Bound", "Judge", "EAnd", "EOr", "ENot", "domain_expr", "JudgeConfig", "JudgeLimit", "Check", "Domain", "Verdict", "GuideBool", "Entry",
 #|           "CodeBool", "GuideValue", "ValueEntry", "CodeValue", "judge_bool", "judge_value", "all_of", "any_of",
 #|           "same_value", "t_and", "t_or", "t_not"]
-#@FILE rulekit/facts.py 6847bbbd896283d294f966703a9b7cd4d277ade4ac64fcdb60cd7e86a952549f
+#@FILE rulekit/facts.py 2b15a44da6b8556e525d3708e26ecece6f2128b8c2929d85c6e3b5d0db5e4351
 #|"""사실 색인 facts-1(설계도 §9.3, M2).
 #|
 #|- 파일 단위 순수 함수 `index_file`: (경로 이름, 내용, 프로필 지문, 파서 판) → 사실. 사실의 ID에 파일 경로가 들어가므로
@@ -25894,7 +25912,7 @@ if __name__ == "__main__":
 #|# 사실 종류(파서 결과의 칸) → 색인 표. 목록 칸은 원소마다, 사전 칸은 열쇠마다 한 줄.
 #|TABLES = {
 #|    "classes": "types", "methods": "members", "calls": "call_sites", "strings": "strings",
-#|    "dao_calls": "dao_candidates", "statements": "statements", "sql_fragments": "fragments",
+#|    "statements": "statements", "sql_fragments": "fragments",
 #|    "submissions": "submissions", "screen": "ui_objects", "js_objects": "modules", "plsql_units": "plsql_units",
 #|    "jobs": "jobs", "batch_jobs": "jobs", "atoms": "atoms",
 #|    # M3(link-1): 형식 해석·화면 이벤트·상수
@@ -30632,7 +30650,7 @@ if __name__ == "__main__":
 #|            obj[name] = value
 #|        else:
 #|            obj = obj[name]
-#@FILE skills/rule-audit/SKILL.md 0fc28b8aeada860da2d2e4d1504dc951c5877a8e12b93090b0154b004f2b9acf
+#@FILE skills/rule-audit/SKILL.md b8af1f0a5379dcc000bbdcefbb7f72865270d0eff56f4128264419d201499829
 #|---
 #|name: rule-audit
 #|description: 복지 사업안내(지침) PDF와 업무 시스템 소스를 같은 용어·같은 형식의 규칙으로 만들고 대조해 미구현·오구현 후보를 찾는다. 지침 규칙 도출(1단계), 소스 규칙 도출(2단계), 대조·보고(3단계), 용어 통일, 연계 시스템 몫 제외, 기준값 오라클 조회 때 사용한다.
@@ -30772,7 +30790,7 @@ if __name__ == "__main__":
 #|   - 온라인과 배치는 따로 이어진다. 두 시스템에 같은 이름이 있으면 노드 이름 뒤에 `@online`·`@batch`가 붙는다(`java:CommonDao.select@batch`). 진입점을 줄 때 파일은 `online/…`·`batch/…`로 시작한다.
 #|   - 화면은 컴파일된 `*.clx.js`가 화면 진입점(`screen:online/src/main/webapp/ui/…/X.clx.js`)이다. `util.submit.send(app, "서브미션", …)`의 서브미션 이름 → `submission.action`의 URL → 컨트롤러 `@RequestMapping`, 공통 JS 객체 메서드(`util.submit.send`), 이름으로 넘긴 콜백·리스너 함수까지 도구가 잇는다. 공통 객체가 정의된 파일(`cpr-lib/user-modules.js`나 공통 JS)이 소스 폴더에 없으면 그 호출은 `calls_to_library_types`로만 세어진다. 그 수가 크면 공통 JS 위치를 사람에게 묻는다.
 #|   - `db_objects_without_source`: SQL이 부르는데 소스 파일이 없는 FUNCTION·PROCEDURE·PACKAGE. `oracle19c-mcp`로 `ALL_SOURCE`를 조회해(`check-sql` 통과한 SELECT, `ORDER BY LINE`) `RK code db-source --from <행 파일> --queried-at <시각> --query "<조회문>"`으로 저장하고 scan을 다시 돌린다. 그 함수 안의 조건도 원자가 된다.
-#|   - `unresolved_includes`(`<include refid>`를 못 찾음), `dao_calls_unresolved`(commonDao 문자열 ID를 못 읽음), `dao_calls_statement_not_found`(그 ID의 SQL 문이 없음), `actions_to_mappings.unmatched`(화면 action에 맞는 컨트롤러가 없음): 마지막 매퍼 쿼리까지 이어지지 않는 경로다. 보고한다.
+#|   - `unresolved_includes`(`<include refid>`를 못 찾음), `dao_calls_unresolved`(commonDao 문자열 ID를 못 읽음), `dao_calls_statement_not_found`(그 ID의 SQL 문이 없음; 둘 다 도구가 배운 DAO 메서드 `dao_learned`에 든 호출만 센다. `dao_learned`가 비었거나 이상하면 사람에게 확인해 작업 폴더 프로필 `mybatis.dao_methods`에 적는다), `actions_to_mappings.unmatched`(화면 action에 맞는 컨트롤러가 없음): 마지막 매퍼 쿼리까지 이어지지 않는 경로다. 보고한다.
 #|2. 범위: `RK code scope --all-terms` (사전에 물리명이 있는 모든 용어의 컬럼을 읽고 쓰는 코드에서 진입점을 역추적). 사람이 진입점 목록을 줬으면 `--entries-file <파일>`도 함께 준다.
 #|   - `designated_not_found`: 지정했지만 소스에 없음 → 사람에게 알린다.
 #|   - `traced_not_designated`: 데이터로는 닿는데 지정하지 않은 진입점 → 사람에게 알린다(지정 누락 후보).
@@ -30834,7 +30852,7 @@ if __name__ == "__main__":
 #|- IR층의 `input`·`expect`는 `ir_cases.py`가 만든다(사례마다 만드는 함수와 그 사례 문장을 옮긴 설명). JSON을 손으로 고치지 않는다: `python3 -m tests.corpus.ir_cases`로 다시 쓰고, `tests/test_corpus.py`가 JSON과 만드는 함수의 결과가 같은지 본다. IR 묶음 형식은 `contracts/ir-1.schema.json`이다.
 #|- 한 사례의 IR층은 묶음 하나이거나 변형 목록이다(변형마다 정답 목록). 반례는 모양(무엇, 진입점, 가구원 수, 본인 값)만 대조한다. 엔진은 가장 작은 반례 가구를 낸다.
 #|- db층의 `input`·`expect`는 `db_cases.py`가 만든다. 입력은 도구가 낸 조회문마다 오라클 MCP가 돌려줄 결과를 차례로 적은 기록(`db-case-1`)이고, 그 결과는 `db_cases.FakeOracle`(도구의 `rulekit.dbsnap`을 쓰지 않는 따로 만든 계산)가 만들며 중계 오류를 고쳐 넣는다. GitLab 중계는 `gitlab-relay-1`이다. 다시 쓰기: `python3 -m tests.corpus.db_cases`.
-#@FILE tests/corpus/cases/001.json e497f656dcbe5139265c369340845442e9b5ef5f3bed8d5d3d335137197e01fd
+#@FILE tests/corpus/cases/001.json cc85b1abecc4c38ea1cfc82848d73f013f0e9f3dcbcb2bc7addcf2b928bccd0c
 #|{
 #| "id": 1,
 #| "spec": "경계(이상 ↔ 초과)",
@@ -31059,6 +31077,35 @@ if __name__ == "__main__":
 #|       "program": "T:PRG",
 #|       "stage": "DECIDE"
 #|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
 #|     }
 #|    },
 #|    "guide": {
@@ -35990,7 +36037,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/032.json b2cdff1a054a4ebb1cb1852a105e8d77c9482abe54496598b3e89ca53603c520
+#@FILE tests/corpus/cases/032.json 2421f0a08c15162560fcd088c1d81eb228c5cc6b2925234e93f7ef0f449747ae
 #|{
 #| "id": 32,
 #| "spec": "다단계 상태 전이: 지침은 조사 장(조건)과 결정 장(조사 적합자)으로 2장, 코드는 앞 단계 검사·뒤 단계 상태만(상태 수준 비교로 일치가 정답, 조사 조건을 바꾼 변형은 조사 단계 불일치가 정답)",
@@ -36618,6 +36665,35 @@ if __name__ == "__main__":
 #|        "program": "T:PRG",
 #|        "stage": "DECIDE"
 #|       }
+#|      },
+#|      "mybatis": {
+#|       "dao_methods": [
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectOne",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectList",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "insert",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "update",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "delete",
+#|         "arg": 0
+#|        }
+#|       ]
 #|      }
 #|     },
 #|     "guide": {
@@ -36855,6 +36931,35 @@ if __name__ == "__main__":
 #|        "program": "T:PRG",
 #|        "stage": "DECIDE"
 #|       }
+#|      },
+#|      "mybatis": {
+#|       "dao_methods": [
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectOne",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectList",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "insert",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "update",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "delete",
+#|         "arg": 0
+#|        }
+#|       ]
 #|      }
 #|     },
 #|     "guide": {
@@ -123264,7 +123369,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    print("다시 쓴 사례:", write())
-#@FILE tests/corpus/e2e_cases.py a4736b4586d01cfe1416407df71dac534a5f53f495df1564381b1bcdf7fbcb99
+#@FILE tests/corpus/e2e_cases.py 8fb32d2b3dabdef2cf7b9fc8c8f3c115c80d3d7a12766814a787eebde2e379d6
 #|"""끝까지 층 사례(설계도 §18 M3.5 수직 조각, 층 `e2e`)의 입력과 정답을 만드는 원본.
 #|
 #|입력은 `rulekit.engine.e2e` 형식(`e2e-1`): 지침 글과 대역 답표, 합성 소스(화면·자바·매퍼), 용어 사전, 프로필, 효과 정렬 표.
@@ -123298,6 +123403,9 @@ if __name__ == "__main__":
 #|    "row_binding": {"applicant_keys": ["APPL_ID"]},
 #|    "guide_markers": {"role": {"REQUIRE": ["에 한하여", "에 한한다"], "EXCLUDE": ["제외한다"]}},
 #|    "menu": {},
+#|    # 사람이 확인한 DAO 래퍼(작은 표본이라 학습 기준 건수에 못 미침, 설계도 §9.4)
+#|    "mybatis": {"dao_methods": [{"type": "CommonDao", "method": m, "arg": 0}
+#|                                for m in ("selectOne", "selectList", "insert", "update", "delete")]},
 #|}
 #|
 #|
@@ -125821,11 +125929,12 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_code_atoms.py 80a0bc1c51669438eae304328dbef4c7adf37b5636cfa6322acc402dce878d7a
+#@FILE tests/test_code_atoms.py b57291b58964f423675da0d3e878e76eb8efacf6253cf2d9e2dc8c6596a34140
 #|"""Code atom regressions from the review of 39f41d8 (C2, M3): what the scanner reads from Java, mapper XML,
 #|PL/SQL and batch XML, and that the facts it records let a rule cite them."""
 #|from __future__ import annotations
 #|
+#|import json
 #|import shutil
 #|import sys
 #|import tempfile
@@ -126081,7 +126190,9 @@ if __name__ == "__main__":
 #|
 #|
 #|class DaoCallTest(unittest.TestCase):
-#|    """commonDao.select*/insert/update/delete("ns.id", param): resolved IDs are edges, the rest are listed."""
+#|    """commonDao.select*/insert/update/delete("ns.id", param): resolved IDs are edges, the rest are listed.
+#|    DAO 여부는 이름이 아니라 학습(같은 받는 형식·메서드·인자 위치의 문장 ID 적중)과 작업 폴더 프로필의 확인된
+#|    래퍼로 정한다. selectList는 두 번 맞아 배우고, 한 번씩만 쓰인 selectOne·update·delete는 사람이 확인한 래퍼다."""
 #|
 #|    @classmethod
 #|    def setUpClass(cls):
@@ -126092,13 +126203,27 @@ if __name__ == "__main__":
 #|            p.parent.mkdir(parents=True, exist_ok=True)
 #|            p.write_text(data, encoding="utf-8")
 #|        cls.work = cls.tmp / "work"
-#|        cls.work.mkdir()
+#|        (cls.work / "profiles").mkdir(parents=True)
+#|        seeds = [{"type": "CommonDao", "method": m, "arg": 0} for m in ("selectOne", "update", "delete")]
+#|        (cls.work / "profiles" / "mybatis.json").write_text(json.dumps({"dao_methods": seeds}), encoding="utf-8")
 #|        cls.scan = api.code_scan(cls.work, src)
 #|        cls.graph = store.read_json(store.path(cls.work, "code_graph"))
+#|        cls.bare = cls.tmp / "bare"
+#|        cls.bare.mkdir()
+#|        cls.bare_scan = api.code_scan(cls.bare, src)
 #|
 #|    @classmethod
 #|    def tearDownClass(cls):
 #|        shutil.rmtree(cls.tmp, ignore_errors=True)
+#|
+#|    def test_learned_and_seeded(self):
+#|        self.assertEqual(self.scan["dao_learned"]["CommonDao#selectList@0"], {"hits": 2, "misses": 0})
+#|        self.assertEqual(set(self.scan["dao_learned"]), {"CommonDao#selectList@0", "CommonDao#selectOne@0",
+#|                                                         "CommonDao#update@0", "CommonDao#delete@0"})
+#|        # 프로필 없이: 두 번 맞은 selectList만 배우고, 나머지는 DAO로 세지 않는다(문자열 문장 ID 간선은 남음)
+#|        self.assertEqual(set(self.bare_scan["dao_learned"]), {"CommonDao#selectList@0"})
+#|        self.assertEqual(self.bare_scan["dao_calls_linked"], 2)
+#|        self.assertEqual(self.bare_scan["dao_calls_statement_not_found"], [])
 #|
 #|    def test_literal_constant_and_local_ids_link(self):
 #|        dao = {(e["from"], e["to"], e["method"]) for e in self.graph["edges"] if e["via"] == "dao_call"}
@@ -130001,7 +130126,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_facts.py c5c2099a7c466ace776c067e45f9beae9bfc9d02cbffdcf54a0da2ca2d0344ca
+#@FILE tests/test_facts.py 2f63b6404a1a67067fe03b4ff4acc423ccb6ac260dd1efca2092173955785baf
 #|"""사실 색인 facts-1(설계도 §9.3, M2): 인코딩·줄 끝·증분·병렬·오류 장부."""
 #|import shutil
 #|import sqlite3
@@ -130044,7 +130169,9 @@ if __name__ == "__main__":
 #|        self.assertEqual(lf["facts"], crlf["facts"])
 #|        self.assertEqual(lf["facts"], cr["facts"])
 #|        self.assertEqual(lf["facts"], cp["facts"])                   # 인코딩이 달라도 사실은 같다
-#|        self.assertEqual(lf["facts"]["dao_calls"][0]["line"], 6)
+#|        upd = next(c for c in lf["facts"]["calls"] if c["name"] == "update")
+#|        self.assertEqual((upd["line"], upd["str_args"]), (6, [[0, [["lit", "Pay.decide"]]]]))
+#|        self.assertNotIn("dao_calls", lf["facts"])                   # DAO 여부는 파서가 이름으로 정하지 않는다(연결이 배움)
 #|        self.assertNotEqual(lf["sha256"], crlf["sha256"])
 #|
 #|
@@ -130063,7 +130190,7 @@ if __name__ == "__main__":
 #|        db = self.tmp / "facts.sqlite"
 #|        a = F.build(self.roots, db, workers=1)
 #|        self.assertEqual(a["parsed"], a["files"])
-#|        self.assertGreater(a["tables"]["dao_candidates"], 0)
+#|        self.assertGreater(a["tables"]["call_sites"], 0)
 #|        self.assertGreater(a["tables"]["statements"], 0)
 #|        self.assertGreater(a["tables"]["submissions"], 0)
 #|        self.assertEqual(set(a["by_status"]) - {"ok", "skipped", "error"}, set())

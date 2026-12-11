@@ -137,7 +137,7 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - 온라인과 배치는 따로 이어진다. 두 시스템에 같은 이름이 있으면 노드 이름 뒤에 `@online`·`@batch`가 붙는다(`java:CommonDao.select@batch`). 진입점을 줄 때 파일은 `online/…`·`batch/…`로 시작한다.
    - 화면은 컴파일된 `*.clx.js`가 화면 진입점(`screen:online/src/main/webapp/ui/…/X.clx.js`)이다. `util.submit.send(app, "서브미션", …)`의 서브미션 이름 → `submission.action`의 URL → 컨트롤러 `@RequestMapping`, 공통 JS 객체 메서드(`util.submit.send`), 이름으로 넘긴 콜백·리스너 함수까지 도구가 잇는다. 공통 객체가 정의된 파일(`cpr-lib/user-modules.js`나 공통 JS)이 소스 폴더에 없으면 그 호출은 `calls_to_library_types`로만 세어진다. 그 수가 크면 공통 JS 위치를 사람에게 묻는다.
    - `db_objects_without_source`: SQL이 부르는데 소스 파일이 없는 FUNCTION·PROCEDURE·PACKAGE. `oracle19c-mcp`로 `ALL_SOURCE`를 조회해(`check-sql` 통과한 SELECT, `ORDER BY LINE`) `RK code db-source --from <행 파일> --queried-at <시각> --query "<조회문>"`으로 저장하고 scan을 다시 돌린다. 그 함수 안의 조건도 원자가 된다.
-   - `unresolved_includes`(`<include refid>`를 못 찾음), `dao_calls_unresolved`(commonDao 문자열 ID를 못 읽음), `dao_calls_statement_not_found`(그 ID의 SQL 문이 없음), `actions_to_mappings.unmatched`(화면 action에 맞는 컨트롤러가 없음): 마지막 매퍼 쿼리까지 이어지지 않는 경로다. 보고한다.
+   - `unresolved_includes`(`<include refid>`를 못 찾음), `dao_calls_unresolved`(commonDao 문자열 ID를 못 읽음), `dao_calls_statement_not_found`(그 ID의 SQL 문이 없음; 둘 다 도구가 배운 DAO 메서드 `dao_learned`에 든 호출만 센다. `dao_learned`가 비었거나 이상하면 사람에게 확인해 작업 폴더 프로필 `mybatis.dao_methods`에 적는다), `actions_to_mappings.unmatched`(화면 action에 맞는 컨트롤러가 없음): 마지막 매퍼 쿼리까지 이어지지 않는 경로다. 보고한다.
 2. 범위: `RK code scope --all-terms` (사전에 물리명이 있는 모든 용어의 컬럼을 읽고 쓰는 코드에서 진입점을 역추적). 사람이 진입점 목록을 줬으면 `--entries-file <파일>`도 함께 준다.
    - `designated_not_found`: 지정했지만 소스에 없음 → 사람에게 알린다.
    - `traced_not_designated`: 데이터로는 닿는데 지정하지 않은 진입점 → 사람에게 알린다(지정 누락 후보).

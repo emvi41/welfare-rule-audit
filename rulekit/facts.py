@@ -28,7 +28,7 @@ FACTS_VERSION = "facts-1"
 # 사실 종류(파서 결과의 칸) → 색인 표. 목록 칸은 원소마다, 사전 칸은 열쇠마다 한 줄.
 TABLES = {
     "classes": "types", "methods": "members", "calls": "call_sites", "strings": "strings",
-    "dao_calls": "dao_candidates", "statements": "statements", "sql_fragments": "fragments",
+    "statements": "statements", "sql_fragments": "fragments",
     "submissions": "submissions", "screen": "ui_objects", "js_objects": "modules", "plsql_units": "plsql_units",
     "jobs": "jobs", "batch_jobs": "jobs", "atoms": "atoms",
     # M3(link-1): 형식 해석·화면 이벤트·상수

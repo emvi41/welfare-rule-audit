@@ -625,6 +625,35 @@
         "program": "T:PRG",
         "stage": "DECIDE"
        }
+      },
+      "mybatis": {
+       "dao_methods": [
+        {
+         "type": "CommonDao",
+         "method": "selectOne",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "selectList",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "insert",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "update",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "delete",
+         "arg": 0
+        }
+       ]
       }
      },
      "guide": {
@@ -862,6 +891,35 @@
         "program": "T:PRG",
         "stage": "DECIDE"
        }
+      },
+      "mybatis": {
+       "dao_methods": [
+        {
+         "type": "CommonDao",
+         "method": "selectOne",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "selectList",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "insert",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "update",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "delete",
+         "arg": 0
+        }
+       ]
       }
      },
      "guide": {

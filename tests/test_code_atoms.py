@@ -2,6 +2,7 @@
 PL/SQL and batch XML, and that the facts it records let a rule cite them."""
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import tempfile
@@ -257,7 +258,9 @@ public class IncomeService {
 
 
 class DaoCallTest(unittest.TestCase):
-    """commonDao.select*/insert/update/delete("ns.id", param): resolved IDs are edges, the rest are listed."""
+    """commonDao.select*/insert/update/delete("ns.id", param): resolved IDs are edges, the rest are listed.
+    DAO 여부는 이름이 아니라 학습(같은 받는 형식·메서드·인자 위치의 문장 ID 적중)과 작업 폴더 프로필의 확인된
+    래퍼로 정한다. selectList는 두 번 맞아 배우고, 한 번씩만 쓰인 selectOne·update·delete는 사람이 확인한 래퍼다."""
 
     @classmethod
     def setUpClass(cls):
@@ -268,13 +271,27 @@ class DaoCallTest(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(data, encoding="utf-8")
         cls.work = cls.tmp / "work"
-        cls.work.mkdir()
+        (cls.work / "profiles").mkdir(parents=True)
+        seeds = [{"type": "CommonDao", "method": m, "arg": 0} for m in ("selectOne", "update", "delete")]
+        (cls.work / "profiles" / "mybatis.json").write_text(json.dumps({"dao_methods": seeds}), encoding="utf-8")
         cls.scan = api.code_scan(cls.work, src)
         cls.graph = store.read_json(store.path(cls.work, "code_graph"))
+        cls.bare = cls.tmp / "bare"
+        cls.bare.mkdir()
+        cls.bare_scan = api.code_scan(cls.bare, src)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_learned_and_seeded(self):
+        self.assertEqual(self.scan["dao_learned"]["CommonDao#selectList@0"], {"hits": 2, "misses": 0})
+        self.assertEqual(set(self.scan["dao_learned"]), {"CommonDao#selectList@0", "CommonDao#selectOne@0",
+                                                         "CommonDao#update@0", "CommonDao#delete@0"})
+        # 프로필 없이: 두 번 맞은 selectList만 배우고, 나머지는 DAO로 세지 않는다(문자열 문장 ID 간선은 남음)
+        self.assertEqual(set(self.bare_scan["dao_learned"]), {"CommonDao#selectList@0"})
+        self.assertEqual(self.bare_scan["dao_calls_linked"], 2)
+        self.assertEqual(self.bare_scan["dao_calls_statement_not_found"], [])
 
     def test_literal_constant_and_local_ids_link(self):
         dao = {(e["from"], e["to"], e["method"]) for e in self.graph["edges"] if e["via"] == "dao_call"}

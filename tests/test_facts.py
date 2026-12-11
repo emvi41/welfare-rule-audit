@@ -40,7 +40,9 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(lf["facts"], crlf["facts"])
         self.assertEqual(lf["facts"], cr["facts"])
         self.assertEqual(lf["facts"], cp["facts"])                   # 인코딩이 달라도 사실은 같다
-        self.assertEqual(lf["facts"]["dao_calls"][0]["line"], 6)
+        upd = next(c for c in lf["facts"]["calls"] if c["name"] == "update")
+        self.assertEqual((upd["line"], upd["str_args"]), (6, [[0, [["lit", "Pay.decide"]]]]))
+        self.assertNotIn("dao_calls", lf["facts"])                   # DAO 여부는 파서가 이름으로 정하지 않는다(연결이 배움)
         self.assertNotEqual(lf["sha256"], crlf["sha256"])
 
 
@@ -59,7 +61,7 @@ class BuildTest(unittest.TestCase):
         db = self.tmp / "facts.sqlite"
         a = F.build(self.roots, db, workers=1)
         self.assertEqual(a["parsed"], a["files"])
-        self.assertGreater(a["tables"]["dao_candidates"], 0)
+        self.assertGreater(a["tables"]["call_sites"], 0)
         self.assertGreater(a["tables"]["statements"], 0)
         self.assertGreater(a["tables"]["submissions"], 0)
         self.assertEqual(set(a["by_status"]) - {"ok", "skipped", "error"}, set())
