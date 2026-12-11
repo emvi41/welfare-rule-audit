@@ -189,7 +189,7 @@ if __name__ == "__main__":
 #|
 #|- 처음 만든 곳: `emvi41/welfare_audit_ssis` 브랜치 `claude/qwen-rule-kit`의 `qwen-kit/`(커밋 `bafa569`). 그 브랜치는 그대로 둔다.
 #|- 설치 폴더 이름은 이 저장소 이름에 맞춰 `qwen-kit`에서 `welfare-rule-audit`로 바꿨다.
-#@FILE make_bundle.py 5b32996f01d44a7826e3d9faaf917732ae58f1894333f98ed452fa2e04b2fca4
+#@FILE make_bundle.py 8b8b985b13b283bb48cf342cf6d6e7d38a786e51902bbea3c00cdfae56e06abd
 #|r"""Make dist/rulekit-bundle.txt: the whole kit as one text file for a PC that accepts only .md/.txt.
 #|
 #|The bundle is itself a Python program (standard library only). On the closed PC:
@@ -270,7 +270,8 @@ if __name__ == "__main__":
 #|
 #|
 #|def build(out: Path) -> dict:
-#|    files = sorted({p for pat in INCLUDE for p in HERE.glob(pat) if p.is_file() and "__pycache__" not in p.parts})
+#|    files = sorted({p for pat in INCLUDE for p in HERE.glob(pat) if p.is_file() and "__pycache__" not in p.parts},
+#|                   key=lambda p: p.relative_to(HERE).as_posix())  # same order on Windows and Linux
 #|    parts = [HEADER]
 #|    for p in files:
 #|        text = p.read_text(encoding="utf-8-sig").replace("\r\n", "\n")

@@ -78,7 +78,8 @@ if __name__ == "__main__":
 
 
 def build(out: Path) -> dict:
-    files = sorted({p for pat in INCLUDE for p in HERE.glob(pat) if p.is_file() and "__pycache__" not in p.parts})
+    files = sorted({p for pat in INCLUDE for p in HERE.glob(pat) if p.is_file() and "__pycache__" not in p.parts},
+                   key=lambda p: p.relative_to(HERE).as_posix())  # same order on Windows and Linux
     parts = [HEADER]
     for p in files:
         text = p.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
