@@ -862,6 +862,34 @@ class CodeSide:
         return None
 
     def _row_exists(self, g, hit, how):
+        """`_row_exists_calc`의 결과를 같은 입력(메서드, 조회, 검사 방식, 경로 맥락 전체)마다 한 번만 계산한다.
+        같은 지배 조건이 갈래마다 되풀이 평가되므로(합성 측정: 호출 632회 중 서로 다른 입력 158) 다시 계산하지 않는다.
+        계산 중 생긴 부수 효과(장부 항목, 통계 증가, ∃ 읽기 메타)를 기록해 두었다가 다시 쓸 때 그대로 되풀이하므로
+        결과·장부·통계는 캐시가 없을 때와 같다."""
+        entry, hops, conds, approx, meta = g.ctx
+        key = (g.node, hit, how, entry, repr(hops), repr(conds), repr(approx), repr(sorted(meta.items(), key=repr)))
+        cache = self.__dict__.setdefault("_rx_cache", {})
+        hitc = cache.get(key)
+        if hitc is None:
+            n0, st0 = len(self.ledger), dict(self.stats)
+            sink = self._meta_sink
+            sk0 = dict(sink) if sink is not None else None
+            res = self._row_exists_calc(g, hit, how)
+            led = self.ledger[n0:]
+            dst = {k: v - st0.get(k, 0) for k, v in self.stats.items() if v != st0.get(k, 0)}
+            dsk = ({k: v for k, v in sink.items() if k not in sk0 or sk0[k] is not v}
+                   if sink is not None and self._meta_sink is sink else None)
+            cache[key] = (res, led, dst, dsk)
+            return res
+        res, led, dst, dsk = hitc
+        self.ledger.extend(copy.deepcopy(led))
+        for k, v in dst.items():
+            self.stats[k] = self.stats.get(k, 0) + v
+        if dsk and self._meta_sink is not None:
+            self._meta_sink.update(copy.deepcopy(dsk))
+        return res
+
+    def _row_exists_calc(self, g, hit, how):
         """조회 hit의 행이 있음(∃) 조건. how: one(한 행 결과의 null 검사)·list(목록 비어 있음·크기)·count(COUNT 결과).
         반환 형식이 맞지 않거나(목록의 null 검사 등) 모르면 None(원자로 남음)."""
         line, stmt, _ = hit
