@@ -74,15 +74,56 @@ class Bundle:
     align: dict
     cfg: dict
     checks: tuple
+    unified: tuple = ()          # 다시 묶은 지침 효과((용어, 값 JSON) → (용어, 값))
 
 
 def _v(x):
     return BOTTOM if x is None else x
 
 
+def _unify_effects(d: dict):
+    """§10.2 3-0: 같은 코드 효과로 정렬된 지침 효과(다른 장의 임시 효과 용어 등)를 한 용어로 다시 묶는다.
+    짝 목록에서 코드 쪽 (용어, 값)이 같은 짝들의 지침 효과를 첫 짝의 지침 효과로 바꾸고(지침 규칙의 효과와 그 효과를
+    읽는 `=` 술어), 짝은 하나로 합친다(경로는 합집합). 돌려줌: (바꾼 묶음, [(바뀐 효과, 대표 효과)])."""
+    groups: dict = {}
+    for p in d.get("pairs") or []:
+        groups.setdefault((p["code"]["term"], canon_json(p["code"].get("value"))), []).append(p)
+    ren, pairs, unified = {}, [], []
+    for ps in groups.values():
+        head = ps[0]
+        paths = []
+        for q in ps:
+            for x in q["code"].get("paths") or ():
+                if x not in paths:
+                    paths.append(x)
+            key = (q["guide"]["term"], canon_json(q["guide"].get("value")))
+            if q is not head and key != (head["guide"]["term"], canon_json(head["guide"].get("value"))):
+                ren[key] = (head["guide"]["term"], head["guide"].get("value"))
+                unified.append((key, ren[key]))
+        pairs.append({"guide": head["guide"], "code": dict(head["code"], paths=paths)})
+    if not ren:
+        return d, []
+
+    def rw(x):
+        if isinstance(x, list):
+            return [rw(v) for v in x]
+        if not isinstance(x, dict):
+            return x
+        y = {k: rw(v) for k, v in x.items()}
+        if isinstance(y.get("term"), str) and ("type" in y or y.get("op") == "="):
+            k = (y["term"], canon_json(y.get("value")))
+            if k in ren:
+                y["term"], y["value"] = ren[k]
+        return y
+
+    rules = [rw(r) if r.get("side") == "guide" else r for r in d.get("rules") or []]
+    return dict(d, rules=rules, pairs=pairs), unified
+
+
 def load(d: dict) -> Bundle:
     if not isinstance(d, dict):
         raise PipelineError("묶음은 객체여야 함")
+    d, unified = _unify_effects(d)
     terms = {}
     for t in d.get("terms") or []:
         td = TermDef.from_dict(t)
@@ -116,7 +157,7 @@ def load(d: dict) -> Bundle:
     pairs = [Pair((p["guide"]["term"], p["guide"].get("value")), (p["code"]["term"], p["code"].get("value")),
                   tuple(p["code"].get("paths") or ())) for p in d.get("pairs") or []]
     return Bundle(terms, rules, paths, path_ctx, reads, pairs, d.get("align") or {}, d.get("config") or {},
-                  tuple(d.get("checks") or ("judge",)))
+                  tuple(d.get("checks") or ("judge",)), tuple(unified))
 
 
 def _ctx_id(ctx) -> str:
@@ -442,6 +483,13 @@ class Pipeline:
         out = []
         if "judge" in self.b.checks:
             out += self._judge_all()
+            for (t0, v0), (t1, v1) in self.b.unified:
+                head = f"{t1}={v1}" if v1 is not None else t1
+                v0 = canon_json_load(v0)
+                note = f"효과 통합(§10.2 3-0): {t0 if v0 is None else f'{t0}={v0}'} → {head}"
+                for r in out:
+                    if r["function"] == head or r["function"].startswith(head + "@"):
+                        r.setdefault("notes", []).append(note)
         if "merge" in self.b.checks:
             out += self._merge()
         return out

@@ -4,8 +4,168 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:EARN",
+      "domain": "money",
+      "null": {
+       "nullable": true
+      }
+     },
+     {
+      "id": "T:INC",
+      "domain": "money",
+      "null": {
+       "nullable": true
+      }
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     },
+     {
+      "id": "T:TA",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     },
+     {
+      "id": "T:TB",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "a",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:EARN",
+       "subject": "self",
+       "op": ">",
+       "value": 0
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:TA",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "b",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:INC",
+       "subject": "self",
+       "op": "<=",
+       "value": 100
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:TB",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "c",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "and": [
+        {
+         "term": "T:EARN",
+         "subject": "self",
+         "op": ">",
+         "value": 0
+        },
+        {
+         "term": "T:INC",
+         "subject": "self",
+         "op": "<=",
+         "value": 100
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "E1"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:TA",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     },
+     {
+      "guide": {
+       "term": "T:TB",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:TA=Y@DECIDE",
+     "verdict": "일치",
+     "warnings": [
+      "결합 해석"
+     ],
+     "notes": [
+      "효과 통합(§10.2 3-0): T:TB=Y → T:TA=Y"
+     ]
+    }
+   ]
   },
   "align": {
    "stage": "M5",

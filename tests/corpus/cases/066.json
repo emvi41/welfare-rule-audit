@@ -4,8 +4,102 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:AMT",
+      "domain": "money"
+     },
+     {
+      "id": "T:BASE",
+      "domain": "money"
+     },
+     {
+      "id": "T:INC",
+      "domain": "money",
+      "null": {
+       "nullable": true
+      }
+     }
+    ],
+    "rules": [
+     {
+      "id": "a",
+      "side": "guide",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": true,
+      "then": [
+       {
+        "type": "compute",
+        "term": "T:AMT",
+        "expr": {
+         "op": "-",
+         "args": [
+          "T:BASE",
+          "T:INC"
+         ]
+        }
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "ca",
+      "side": "code",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "compute",
+        "term": "T:AMT",
+        "expr": {
+         "op": "max",
+         "args": [
+          0,
+          {
+           "op": "-",
+           "args": [
+            "T:BASE",
+            "T:INC"
+           ]
+          }
+         ]
+        }
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     }
+    ],
+    "pairs": []
+   },
+   "expect": [
+    {
+     "function": "T:AMT@PAY",
+     "verdict": "값 불일치(정의역 미상)",
+     "value": {
+      "E1": "값 불일치(정의역 미상)"
+     }
+    }
+   ]
   }
  }
 }

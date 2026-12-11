@@ -4,8 +4,202 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:FAC",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     },
+     {
+      "id": "T:INC",
+      "domain": "money",
+      "null": {
+       "nullable": true
+      }
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:INC",
+       "subject": "self",
+       "op": "<=",
+       "value": 100
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "population": {
+       "or": [
+        {
+         "term": "T:FAC",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        {
+         "term": "T:FAC",
+         "subject": "self",
+         "op": "=",
+         "value": "N"
+        }
+       ]
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:INC",
+       "subject": "self",
+       "op": "<=",
+       "value": 100
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "population": {
+       "or": [
+        {
+         "term": "T:FAC",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        {
+         "term": "T:FAC",
+         "subject": "self",
+         "op": "=",
+         "value": "N"
+        }
+       ]
+      }
+     },
+     {
+      "id": "cf",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "and": [
+        {
+         "term": "T:FAC",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        {
+         "term": "T:INC",
+         "subject": "self",
+         "op": "<=",
+         "value": 100
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "FAC"
+     },
+     {
+      "id": "ch",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "and": [
+        {
+         "term": "T:FAC",
+         "subject": "self",
+         "op": "=",
+         "value": "N"
+        },
+        {
+         "term": "T:INC",
+         "subject": "self",
+         "op": "<=",
+         "value": 100
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "HOME"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "일치"
+    }
+   ]
   }
  }
 }

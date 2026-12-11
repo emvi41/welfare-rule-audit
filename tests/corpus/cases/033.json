@@ -4,8 +4,274 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:INV",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     },
+     {
+      "id": "T:STAT",
+      "domain": "code",
+      "codes": [
+       "01",
+       "03",
+       "09",
+       "Y",
+       "N"
+      ],
+      "null": {
+       "nullable": true
+      }
+     }
+    ],
+    "rules": [
+     {
+      "id": "gi",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:INV",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      }
+     },
+     {
+      "id": "gi_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:INV",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      }
+     },
+     {
+      "id": "gd",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:INV",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "gd_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:INV",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "ci",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:STAT",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      },
+      "entry": "E0"
+     },
+     {
+      "id": "cd",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:STAT",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "E1"
+     }
+    ],
+    "paths": [
+     {
+      "id": "W",
+      "column": "STAT",
+      "values": [
+       "Y"
+      ],
+      "cond": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      }
+     },
+     {
+      "id": "W2",
+      "column": "STAT",
+      "values": [
+       "Y"
+      ],
+      "cond": true,
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      },
+      "resolved": false
+     }
+    ],
+    "reads": [
+     {
+      "id": "P",
+      "column": "STAT",
+      "op": "=",
+      "term": "T:STAT",
+      "pred": {
+       "term": "T:STAT",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "value": "Y"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     },
+     {
+      "guide": {
+       "term": "T:INV",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:STAT",
+       "value": "Y",
+       "paths": [
+        "W"
+       ]
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:INV=Y@INVESTIGATE",
+     "verdict": "일치"
+    },
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "판단 불가",
+     "subtype": [
+      "단계 간 미해석"
+     ]
+    }
+   ]
   },
   "code": {
    "stage": "M4",

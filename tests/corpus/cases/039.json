@@ -4,8 +4,167 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:BAS",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     },
+     {
+      "id": "T:NEAR",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     },
+     {
+      "id": "T:SGL",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "g1",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:BAS",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "closed_group": "K39"
+     },
+     {
+      "id": "g2",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:SGL",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "closed_group": "K39"
+     },
+     {
+      "id": "c",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "or": [
+        {
+         "term": "T:BAS",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        {
+         "term": "T:NEAR",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        {
+         "term": "T:SGL",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "E1"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ],
+    "config": {
+     "confirmed_groups": [
+      "K39"
+     ]
+    }
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "넓음",
+     "counterexample": {
+      "what": "넓음",
+      "entry": "E1",
+      "self": {
+       "T:BAS": "N",
+       "T:NEAR": "Y",
+       "T:SGL": "N"
+      }
+     }
+    }
+   ]
   },
   "guideline": {
    "stage": "M6",

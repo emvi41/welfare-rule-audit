@@ -922,6 +922,9 @@ def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep
     vd.kind = V_UNKNOWN if top == R_NO_DOMAIN else top
     if top == R_NO_DOMAIN:
         vd.reasons.append(R_NO_DOMAIN)
+    if top == V_UNKNOWN:
+        # 진입점 판정이 판단 불가라 함수도 판단 불가면 그 사유를 남긴다(어느 미분류 조건에 기대는지)
+        vd.reasons = _uniq(vd.reasons + [r for ev in vd.entries.values() if ev.kind == V_UNKNOWN for r in ev.reasons])
     if unknowns and vd.kind == V_MATCH:
         return _unknown(unknowns, **base)
     if guide_only_open and order.index(top) > order.index(V_GUIDE_ONLY):
@@ -1043,6 +1046,17 @@ def _hh_with(hh, env: dict, terms):
     return sj.Household(members, tuple(sorted(house.items())), hh.atoms)
 
 
+def _atom_subtypes(judge, *bounds) -> list:
+    """판정이 기대는 opaque 원자의 하위 유형(맥락·행·시점)과 원자 사유(구성원 정의 다름 등)."""
+    try:
+        atoms = judge.bound_atoms(*bounds)
+    except JudgeLimit:
+        return []
+    kinds = set(atoms.values())
+    return [S_KIND[k] for k in ("context", "row", "timing") if k in kinds] + \
+        _uniq([judge.atom_reasons[a] for a in atoms if a in judge.atom_reasons])
+
+
 def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep, formula_cx=None) -> Verdict:
     """진입점 판정(§10.0.5). 점마다 위에서부터 처음 맞는 것을 영역으로 나눠 본다."""
     cside = "code"
@@ -1117,6 +1131,8 @@ def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep, formula_cx=
         return vd
     if top in (R_VALUE_CONFLICT, S_OPAQUE, R_NO_DOMAIN):
         vd.kind, vd.reasons = V_UNKNOWN, [top]
+        if top == S_OPAQUE:
+            vd.reasons += _atom_subtypes(judge, G, Ci)
     else:
         vd.kind = top
     if reasons and vd.kind == V_MATCH:
