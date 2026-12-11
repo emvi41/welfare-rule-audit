@@ -4,8 +4,63 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "x",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "target": {
+       "value": "EXTERNAL",
+       "reason": "연계 기관 판정"
+      }
+     }
+    ],
+    "pairs": []
+   },
+   "expect": [
+    {
+     "function": "rule:x",
+     "verdict": "적용 제외",
+     "subtype": [
+      "EXTERNAL"
+     ]
+    }
+   ]
   },
   "guideline": {
    "stage": "M6",

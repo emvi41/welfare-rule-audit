@@ -23,6 +23,7 @@ from decimal import Decimal
 from typing import Any
 
 from . import box as bx
+from . import formula as fm
 from . import normal
 from . import subject as sj
 from .ir import BOTTOM, FALSE, TRUE, And, Atom, Cond, Const, Count, IRError, Not, Or, Pred, canon_json, walk
@@ -55,7 +56,8 @@ R_LIMIT = "계산 상한"
 R_REALIZE = "실현 확인 실패"
 R_VALUE_CONFLICT = "코드 내부 값 충돌"
 R_NO_DOMAIN = "정의역 미상"
-R_FORMULA = "산식 비교 전(§10.2 3-6)"
+R_FORMULA = "산식 계산 불가(표본점 없음, §10.2 3-6)"
+N_FORMULA = "산식이 다른 값 묶음(표본점에서 다름, §10.2 3-6)"
 
 W_SAMPLED = "표본"
 W_JOINT = "결합 해석"
@@ -206,6 +208,7 @@ class Judge:
         self.space = bx.Space(terms, self.cfg.max_boxes)
         self.sampled: list = []
         self.atom_kinds: dict = {}            # 원자 ID → 종류
+        self.atom_reasons: dict = {}          # 원자 ID → 사유(§9.6: 구성원 정의 다름·행 미결정)
         self._full: dict = {}
         self._proj: dict = {}
         self._clauses: dict = {}
@@ -235,6 +238,8 @@ class Judge:
                 for x in walk(lt):
                     if isinstance(x, Atom):
                         self.atom_kinds.setdefault(x.id, x.kind)
+                        if x.reason:
+                            self.atom_reasons.setdefault(x.id, x.reason)
                     elif isinstance(x, Pred):
                         self._const(x)
                     elif isinstance(x, Count) and x.where is not None:
@@ -738,6 +743,7 @@ def judge_bool(judge: Judge, g: GuideBool, c: CodeBool, D: Domain | None = None,
             subs.append(S_MANUAL_DEP)
         return _finish(judge, Verdict(V_MANUAL, subs, **base))
     subs = [S_OPAQUE] + [S_KIND[k] for k in ("context", "row", "timing") if k in kinds]
+    subs += _uniq([judge.atom_reasons[a] for a in atoms if a in judge.atom_reasons])
     return _finish(judge, Verdict(V_UNKNOWN, subs, **base))
 
 
@@ -817,7 +823,9 @@ def same_value(a, b, eps=None) -> bool | None:
         e = Decimal(str(eps)) if eps is not None else Decimal(0)
         return abs(na - nb) <= e
     if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
-        return True if canon_json(a) == canon_json(b) else None
+        if canon_json(a) == canon_json(b) or (fm.is_formula(a) and fm.is_formula(b) and fm.same_exact(a, b)):
+            return True
+        return None
     return a == b
 
 
@@ -855,6 +863,10 @@ def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep
                 return i
         raise VerdictError(f"값 {v!r}")
 
+    formula_cx: dict = {}
+    sampled = _formula_classes(judge, g, c, classes, term_eps, D, formula_cx)
+    if sampled and W_SAMPLED not in warn:
+        warn.append(W_SAMPLED)
     formula_pairs = any(same_value(a[0], b[0], term_eps) is None for a, b in itertools.combinations(classes, 2))
     # 지침 guard끼리 겹치고 값이 다른 영역(대체로 풀리지 않음)은 모순 후보로 D_val에서 뺀다
     gconf = []
@@ -877,7 +889,7 @@ def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep
         return _unknown([R_LIMIT], **base)
     vd = Verdict(V_NO_AREA, excluded=excluded, **base)
     if formula_pairs:
-        vd.notes.append(R_FORMULA)
+        vd.notes.append(N_FORMULA)
     unknowns = []
     any_area = False
     # 합 판정: 지침만 정함
@@ -893,7 +905,7 @@ def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep
         else:
             vd.findings.append(R_NO_DOMAIN)
     for e in c.entries:
-        ev = _judge_value_entry(judge, e, G, Gv, cls, D, dep is not None)
+        ev = _judge_value_entry(judge, e, G, Gv, cls, D, dep is not None, formula_cx)
         vd.entries[e.id] = ev
         if ev.kind != V_NO_AREA:
             any_area = True
@@ -914,10 +926,124 @@ def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep
         return _unknown(unknowns, **base)
     if guide_only_open and order.index(top) > order.index(V_GUIDE_ONLY):
         vd.kind, vd.reasons = V_UNKNOWN, _uniq(vd.reasons + unknowns)
+    opq = [v for v in all_vals if isinstance(v, dict) and "opaque" in v]
+    if (formula_cx.get("unknown") or opq) and vd.kind in (V_VALUE_MISMATCH, V_VALUE_MISMATCH_NODOM, V_MATCH):
+        # 산식을 계산할 수 없거나 값 자체가 opaque(값 표 행 미결정 등)면 값 판정을 확정하지 않는다
+        why = ([R_FORMULA] if formula_cx.get("unknown") else []) + \
+              ([S_OPAQUE] + [v["reason"] for v in opq if v.get("reason")] if opq else [])
+        vd.kind, vd.reasons = V_UNKNOWN, _uniq(vd.reasons + why)
     return _finish(judge, vd)
 
 
-def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep) -> Verdict:
+def _formula_classes(judge, g, c, classes: list, eps, D, formula_cx: dict) -> bool:
+    """산식이 낀 값 묶음 쌍을 표본점에서 비교한다(§10.2 3-6). 두 값이 함께 쓰이는 영역(지침 guard ∧ 코드 guard ∧ D)의
+    표본점에서 값이 다르면 그 가구를 반례 후보로 남기고, 모든 표본점에서 같으면 두 묶음을 합친다(일치(표본)).
+    묶음 목록 `classes`를 고친다. 합친 것이 있으면 True."""
+    def bounds_of(k, items):
+        return [b for b, v in items if any(x is v or x == v for x in classes[k])]
+    gitems = [(b, v) for b, v, _ in g.items]
+    citems = [(b, v) for e in c.entries for b, v in e.items]
+    merged = False
+    changed = True
+    while changed:
+        changed = False
+        for i, j in itertools.permutations(range(len(classes)), 2):
+            a, b = classes[i][0], classes[j][0]
+            if not (fm.is_formula(a) or fm.is_formula(b)) or same_value(a, b, eps) is not None:
+                continue
+            gb, cb = bounds_of(i, gitems), bounds_of(j, citems)
+            if not gb or not cb:
+                continue
+            region = EAnd(((any_of("guide", gb), "lo"), (any_of("code", cb), "lo")))
+            r = _sample_formulas(judge, region, D, a, b, eps)
+            if r is None:                          # 함께 쓰이는 영역이 없음
+                continue
+            if r == "unknown":                     # 영역은 있으나 계산할 수 있는 표본점이 없음(값 표 참조 등)
+                formula_cx.setdefault("unknown", True)
+                continue
+            if r is True:
+                classes[i] = classes[i] + classes[j]
+                del classes[j]
+                merged = changed = True
+                break
+            formula_cx[(canon_json(a), canon_json(b))] = r
+    return merged
+
+
+def _sample_formulas(judge, region, D, a, b, eps):
+    """영역 안 표본점에서 두 값(산식 또는 수)을 계산한다. 다르면 그 가구, 모두 같으면 True, 점이 없으면 None."""
+    base = judge.nonempty(region, D)
+    if not base.ok or base.household is None:
+        return None
+    hh0 = base.household
+    terms = sorted(fm.terms_of(a) | fm.terms_of(b))
+    consts = fm.consts_of(a) + fm.consts_of(b)
+    cands = {}
+    for t in terms:
+        vals = list(fm.sample_values(consts + list(judge._consts.get(t, ()))))
+        try:
+            v0 = _hh_value(hh0, t, judge.terms)
+            if v0 is not None and fm._num(v0) is not None:
+                vals.append(fm._num(v0))
+        except sj.SubjectError:
+            pass
+        cands[t] = sorted(set(vals), key=lambda x: (x <= 0, abs(x)))   # 양수 작은 값부터(읽기 쉬운 반례)
+    e = Decimal(str(eps)) if eps is not None else Decimal(0)
+    seen = 0
+    for combo in _combos([cands[t] for t in terms], 4000):
+        env = dict(zip(terms, combo))
+        hh = _hh_with(hh0, env, judge.terms)
+        try:
+            if not judge.ev(region, hh) or not judge.in_domain(D, hh):
+                continue
+        except (sj.SubjectError, JudgeLimit):
+            continue
+        va, vb = fm.evaluate(a, env), fm.evaluate(b, env)
+        if va is None or vb is None:
+            continue
+        seen += 1
+        if abs(va - vb) > e:
+            return hh
+    return True if seen else "unknown"
+
+
+def _combos(lists, limit):
+    """곱집합을 앞에서부터 limit개까지(용어가 많으면 각 용어의 값을 고르게 돌린다)."""
+    n = 1
+    for x in lists:
+        n *= max(1, len(x))
+    if n <= limit:
+        yield from itertools.product(*lists)
+        return
+    for k in range(limit):
+        yield tuple(x[(k * (i + 1) * 7 + k // (i + 1)) % len(x)] for i, x in enumerate(lists))
+
+
+def _hh_value(hh, term, terms):
+    t = terms.get(term)
+    if t is not None and t.default_subject == "household":
+        return dict(hh.house).get(term)
+    return hh.me.get(term, terms)
+
+
+def _hh_with(hh, env: dict, terms):
+    house = dict(hh.house)
+    me = dict(hh.me.values)
+    for k, v in env.items():
+        t = terms.get(k)
+        if t is not None and t.default_subject == "household":
+            house[k] = v
+        else:
+            me[k] = int(v) if v == v.to_integral_value() else v
+    for k in list(house):
+        v = house[k]
+        if isinstance(v, Decimal):
+            house[k] = int(v) if v == v.to_integral_value() else v
+    members = (sj.Member(hh.me.rel, tuple(sorted(me.items()))),) + tuple(hh.members[1:])
+    return sj.Household(members, tuple(sorted(house.items())), hh.atoms)
+
+
+def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep, formula_cx=None) -> Verdict:
     """진입점 판정(§10.0.5). 점마다 위에서부터 처음 맞는 것을 영역으로 나눠 본다."""
     cside = "code"
     Ci = any_of(cside, (b for b, _ in e.items))
@@ -957,7 +1083,17 @@ def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep) -> Verdict:
                  V_VALUE_MISMATCH if has_dep else V_VALUE_MISMATCH_NODOM)
     if mism.ok:
         vd.findings.append(V_VALUE_MISMATCH if has_dep else V_VALUE_MISMATCH_NODOM)
-        vd.counterexamples.append(_cx(V_VALUE_MISMATCH, Check(False, mism.household), e.id))
+        hh = mism.household
+        for k2, hh2 in (formula_cx or {}).items():
+            if k2 == "unknown":
+                continue     # 산식이 실제로 다른 표본점이 이 진입점 영역 안이면 그것을 반례로
+            try:
+                if judge.ev(area, hh2) and judge.in_domain(rest, hh2):
+                    hh = hh2
+                    break
+            except (sj.SubjectError, JudgeLimit):
+                pass
+        vd.counterexamples.append(_cx(V_VALUE_MISMATCH, Check(False, hh), e.id))
     singles = []
     for k in keys:
         others = tuple(ENot((Gv[j], "hi")) for j in Gv if j != k) + tuple(ENot((Cv[j], "hi")) for j in Cv if j != k)

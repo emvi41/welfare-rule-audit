@@ -4,8 +4,170 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     },
+     {
+      "id": "T:PRCS",
+      "domain": "code",
+      "codes": [
+       "NEW",
+       "CHG"
+      ],
+      "category": "procedure"
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "cn",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "NEW",
+      "premises": [
+       {
+        "term": "T:PRCS",
+        "op": "=",
+        "value": "NEW",
+        "category": "procedure",
+        "confirmed_by": "profile"
+       }
+      ]
+     },
+     {
+      "id": "cc",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 70
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "CHG",
+      "premises": [
+       {
+        "term": "T:PRCS",
+        "op": "=",
+        "value": "CHG",
+        "category": "procedure",
+        "confirmed_by": "profile"
+       }
+      ]
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@DECIDE[T:PRCS = CHG]",
+     "verdict": "좁음"
+    },
+    {
+     "function": "T:PAY=Y@DECIDE[T:PRCS = NEW]",
+     "verdict": "일치"
+    }
+   ]
   },
   "code": {
    "stage": "M4",

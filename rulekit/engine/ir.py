@@ -27,6 +27,8 @@ STAGES = ("APPLY", "INVESTIGATE", "DECIDE", "PAY", "CHANGE", "SUSPEND", "RECOVER
 STATUSES = ("draft", "validated", "confirmed")
 EFFECT_TYPES = ("decide", "assign", "compute", "transition", "require", "notify", "reject")
 ATOM_KINDS = ("unknown", "choice", "context", "row", "timing")
+# 원자가 왜 opaque인지 판정 하위 유형으로 알려야 하는 사유(§9.6·§10.4). ID에는 넣지 않는다(출처가 이미 가른다).
+ATOM_REASONS = ("구성원 정의 다름", "행 미결정")
 OPS = ("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "between", "is_null", "not_null", "like")
 CMP_OPS = ("=", "!=", "<", "<=", ">", ">=")
 DOMAINS = ("int", "decimal", "money", "date", "code", "bool", "str")
@@ -265,10 +267,13 @@ class Atom(Cond):
     site: str | None = None
     id: str = ""
     side: str | None = None
+    reason: str | None = None
 
     def __post_init__(self):
         if self.kind not in ATOM_KINDS:
             raise IRError(f"opaque.kind: {self.kind!r}")
+        if self.reason is not None and self.reason not in ATOM_REASONS:
+            raise IRError(f"opaque.reason: {self.reason!r}")
         if self.side is not None and self.side not in SIDES:
             raise IRError(f"opaque.side: {self.side!r}")
         if not self.id:
@@ -341,8 +346,8 @@ def cond_from_json(d, path: str = "cond") -> Cond:
             origin = Origin.from_json(d["origin"], path + ".origin") if d.get("origin") is not None else None
             given = d["opaque"] if isinstance(d["opaque"], str) else ""
             if origin is None and not d.get("site"):
-                return Atom(d.get("kind", "unknown"), d.get("text", ""), None, None, given, d.get("side"))
-            a = Atom(d.get("kind", "unknown"), d.get("text", ""), origin, d.get("site"), "", d.get("side"))
+                return Atom(d.get("kind", "unknown"), d.get("text", ""), None, None, given, d.get("side"), d.get("reason"))
+            a = Atom(d.get("kind", "unknown"), d.get("text", ""), origin, d.get("site"), "", d.get("side"), d.get("reason"))
             if given and given != a.id:
                 raise IRError(f"{path}.opaque: 주어진 ID {given}가 출처·위치로 만든 ID {a.id}와 다름")
             return a
@@ -391,6 +396,8 @@ def cond_to_json(c: Cond):
             d["site"] = c.site
         if c.side:
             d["side"] = c.side
+        if c.reason:
+            d["reason"] = c.reason
         return d
     if isinstance(c, Exists):
         return {"subject": "exists:" + c.rel}
@@ -626,8 +633,8 @@ def _stamp_side(c: Cond, side: str) -> Cond:
         if c.side is not None:
             raise IRError(f"opaque {c.id}: 원자의 쪽 {c.side}가 규칙의 쪽 {side}와 다름")
         if c.origin is None and not c.site:
-            return Atom(c.kind, c.text, None, None, c.id, side)
-        return Atom(c.kind, c.text, c.origin, c.site, "", side)
+            return Atom(c.kind, c.text, None, None, c.id, side, c.reason)
+        return Atom(c.kind, c.text, c.origin, c.site, "", side, c.reason)
     if isinstance(c, And):
         return And(tuple(_stamp_side(x, side) for x in c.items))
     if isinstance(c, Or):

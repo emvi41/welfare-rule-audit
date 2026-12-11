@@ -8494,6 +8494,30 @@ if __name__ == "__main__":
 #|    if pos and has_bot:
 #|        s = s.union(_bottom_only(dom))
 #|    return s
+#@FILE rulekit/engine/corpus_runner.py 6dc4d734695b3c0184c71d6c6f82e6384e5c107f9887ecdacb687b21f61c9fc1
+#|"""코퍼스 사례 실행기(설계도 §18 M0·M1-h). 층마다 그 층의 입력을 받아 판정 목록을 돌려준다.
+#|
+#|- `ir`: IR 묶음(`pipeline` 형식) 하나 또는 변형 목록. 결과는 결정 함수마다 판정 하나(`function` 이름으로 맞춤).
+#|- 다른 층(code·guideline·align·db·e2e·report)은 그 단계(M2~M7)에서 더한다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from . import pipeline
+#|
+#|
+#|class NotYet(NotImplementedError):
+#|    pass
+#|
+#|
+#|def run(layer: str, data):
+#|    if layer == "ir":
+#|        if isinstance(data, list):
+#|            return [pipeline.run(x) for x in data]
+#|        return pipeline.run(data)
+#|    raise NotYet(f"{layer} 층 실행기는 아직 없음")
+#|
+#|
+#|__all__ = ["run", "NotYet"]
 #@FILE rulekit/engine/decision.py d8f54ab2f5f05d0663c2b2f9bda39063a64dd692c30e01bed0c6f6c9467da510
 #|"""결정 함수 만들기(설계도 4.8판 §10.0.2~10.0.5, §10.0.7 진입점 대상, §10.0.8 전제, §10.1, §10.2 3-1).
 #|
@@ -9106,7 +9130,201 @@ if __name__ == "__main__":
 #|           "build_code_value", "GuideConfig", "families", "Family", "split_premises", "expand", "guide_target",
 #|           "choose_level", "Level", "code_mapping", "hold", "held", "match_key", "population_terms", "entry_of",
 #|           "Substitution"]
-#@FILE rulekit/engine/ir.py 181cd4866e32e0281ed690b9629d7b4db80ffd62221bb369a5fa6a12446e2b21
+#@FILE rulekit/engine/formula.py 519e7c8bead312837e31b26a756963e649fa16e8d0a97aa37b757807b0263662
+#|"""산식 비교(설계도 §10.2 3-6): AST 정규화가 같으면 증명 동치, 아니면 표본점에서 계산해 본다.
+#|
+#|산식은 IR `then[].expr`의 모양이다: `{"op": 연산, "args": [인자...]}`. 인자는 수, 용어 ID 글자, 또는 산식이다.
+#|연산: `+`·`*`·`max`·`min`(교환·결합), `-`(인자 2개: a − b, 1개: −a), `/`, `abs`, `round`·`floor`·`ceil`·`trunc`
+#|(둘째 인자 = 자릿수, 0이면 정수, −1이면 10원 단위, 없으면 0. round는 사사오입).
+#|값 표 참조(`V-…`)처럼 계산할 수 없는 인자가 있으면 산식은 계산 불가(None)다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
+#|
+#|from .ir import canon_json
+#|
+#|COMMUTATIVE = ("+", "*", "max", "min")
+#|ROUNDING = {"round": ROUND_HALF_UP, "floor": ROUND_FLOOR, "ceil": ROUND_CEILING, "trunc": ROUND_DOWN}
+#|OPS = COMMUTATIVE + ("-", "/", "abs") + tuple(ROUNDING)
+#|
+#|
+#|class FormulaError(ValueError):
+#|    pass
+#|
+#|
+#|def is_formula(v) -> bool:
+#|    return isinstance(v, dict) and "op" in v
+#|
+#|
+#|def _num(x):
+#|    if isinstance(x, bool):
+#|        return None
+#|    if isinstance(x, (int, float, Decimal)):
+#|        return Decimal(str(x))
+#|    return None
+#|
+#|
+#|def _check(e):
+#|    if is_formula(e):
+#|        if e["op"] not in OPS:
+#|            raise FormulaError(f"산식 연산 {e['op']!r}")
+#|        for a in e.get("args") or []:
+#|            _check(a)
+#|
+#|
+#|def normalize(e):
+#|    """정규화한 산식(수는 Decimal 글자, 교환 연산은 인자 정렬, 상수 접기, 뺄셈은 덧셈과 −1 곱)."""
+#|    _check(e)
+#|    return _norm(e)
+#|
+#|
+#|def _norm(e):
+#|    n = _num(e)
+#|    if n is not None:
+#|        return {"num": str(n.normalize())}
+#|    if isinstance(e, str):
+#|        return {"term": e}
+#|    if not is_formula(e):
+#|        raise FormulaError(f"산식 인자 {e!r}")
+#|    op, args = e["op"], [_norm(a) for a in e.get("args") or []]
+#|    if op == "-":
+#|        if len(args) == 1:
+#|            return _norm_mul([{"num": "-1"}, args[0]])
+#|        if len(args) != 2:
+#|            raise FormulaError("뺄셈 인자는 1~2개")
+#|        return _norm_add([args[0], _norm_mul([{"num": "-1"}, args[1]])])
+#|    if op == "+":
+#|        return _norm_add(args)
+#|    if op == "*":
+#|        return _norm_mul(args)
+#|    if op in ("max", "min"):
+#|        flat = []
+#|        for a in args:
+#|            flat.extend(a["args"] if a.get("op") == op else [a])
+#|        flat = sorted({canon_json(a): a for a in flat}.values(), key=canon_json)
+#|        return flat[0] if len(flat) == 1 else {"op": op, "args": flat}
+#|    if op in ROUNDING and len(args) == 1:
+#|        args = args + [{"num": "0"}]
+#|    return {"op": op, "args": args}
+#|
+#|
+#|def _norm_add(args):
+#|    flat, const = [], Decimal(0)
+#|    for a in args:
+#|        for x in (a["args"] if a.get("op") == "+" else [a]):
+#|            if "num" in x:
+#|                const += Decimal(x["num"])
+#|            else:
+#|                flat.append(x)
+#|    if const != 0 or not flat:
+#|        flat.append({"num": str(const.normalize())})
+#|    flat.sort(key=canon_json)
+#|    return flat[0] if len(flat) == 1 else {"op": "+", "args": flat}
+#|
+#|
+#|def _norm_mul(args):
+#|    flat, const = [], Decimal(1)
+#|    for a in args:
+#|        for x in (a["args"] if a.get("op") == "*" else [a]):
+#|            if "num" in x:
+#|                const *= Decimal(x["num"])
+#|            else:
+#|                flat.append(x)
+#|    if const == 0:
+#|        return {"num": "0"}
+#|    if const != 1 or not flat:
+#|        flat.append({"num": str(const.normalize())})
+#|    flat.sort(key=canon_json)
+#|    return flat[0] if len(flat) == 1 else {"op": "*", "args": flat}
+#|
+#|
+#|def terms_of(e) -> set:
+#|    if isinstance(e, str):
+#|        return {e}
+#|    if is_formula(e):
+#|        out = set()
+#|        for a in e.get("args") or []:
+#|            out |= terms_of(a)
+#|        return out
+#|    return set()
+#|
+#|
+#|def evaluate(e, env: dict):
+#|    """산식 값(Decimal). env: 용어 ID → 값. 계산할 수 없으면(값 없음·0으로 나눔·모르는 인자) None."""
+#|    n = _num(e)
+#|    if n is not None:
+#|        return n
+#|    if isinstance(e, str):
+#|        v = env.get(e)
+#|        return _num(v)
+#|    if not is_formula(e):
+#|        return None
+#|    op, raw = e["op"], e.get("args") or []
+#|    args = [evaluate(a, env) for a in raw]
+#|    if any(a is None for a in args):
+#|        return None
+#|    try:
+#|        if op == "+":
+#|            return sum(args, Decimal(0))
+#|        if op == "*":
+#|            out = Decimal(1)
+#|            for a in args:
+#|                out *= a
+#|            return out
+#|        if op == "-":
+#|            return -args[0] if len(args) == 1 else args[0] - args[1]
+#|        if op == "/":
+#|            return None if args[1] == 0 else args[0] / args[1]
+#|        if op == "max":
+#|            return max(args)
+#|        if op == "min":
+#|            return min(args)
+#|        if op == "abs":
+#|            return abs(args[0])
+#|        if op in ROUNDING:
+#|            digits = int(args[1]) if len(args) > 1 else 0
+#|            q = Decimal(1).scaleb(-digits)
+#|            return (args[0] / q).quantize(Decimal(1), rounding=ROUNDING[op]) * q
+#|    except (InvalidOperation, ArithmeticError):
+#|        return None
+#|    raise FormulaError(f"산식 연산 {op!r}")
+#|
+#|
+#|def same_exact(a, b) -> bool:
+#|    """정규화한 AST가 같은가(증명 동치)."""
+#|    try:
+#|        return canon_json(normalize(a)) == canon_json(normalize(b))
+#|    except FormulaError:
+#|        return False
+#|
+#|
+#|def sample_values(consts=()) -> list:
+#|    """표본 값: 산식 안팎의 상수와 그 이웃, 일반 점(0·작은 수·홀수·큰 수·반올림 경계를 넘나드는 값)."""
+#|    base = [0, 1, 2, 3, 5, 7, 9, 10, 15, 99, 100, 101, 999, 1000, 12345, 99995, 820556, 1000000, 1234567]
+#|    out = set(Decimal(x) for x in base)
+#|    for c in consts:
+#|        n = _num(c)
+#|        if n is not None:
+#|            out |= {n - 1, n, n + 1, n * 2, (n / 2).quantize(Decimal(1))}
+#|    return sorted(out)
+#|
+#|
+#|def consts_of(e) -> list:
+#|    n = _num(e)
+#|    if n is not None:
+#|        return [n]
+#|    if is_formula(e):
+#|        out = []
+#|        for a in e.get("args") or []:
+#|            out += consts_of(a)
+#|        return out
+#|    return []
+#|
+#|
+#|__all__ = ["normalize", "evaluate", "same_exact", "terms_of", "sample_values", "consts_of", "is_formula",
+#|           "FormulaError"]
+#@FILE rulekit/engine/ir.py c421d57356ea6dd64a3435b1010b85ac462d36a54cc67cdad6a4777165f7efa2
 #|"""공통 규칙 표현 IR-1(설계도 4.8판 §6, §9.7).
 #|
 #|- 조건식: 술어(`Pred`), 존재(`Exists`), 인원(`Count`), 미분류 원자(`Atom`), 논리(`And`·`Or`·`Not`), 상수(`TRUE`·`FALSE`).
@@ -9136,6 +9354,8 @@ if __name__ == "__main__":
 #|STATUSES = ("draft", "validated", "confirmed")
 #|EFFECT_TYPES = ("decide", "assign", "compute", "transition", "require", "notify", "reject")
 #|ATOM_KINDS = ("unknown", "choice", "context", "row", "timing")
+#|# 원자가 왜 opaque인지 판정 하위 유형으로 알려야 하는 사유(§9.6·§10.4). ID에는 넣지 않는다(출처가 이미 가른다).
+#|ATOM_REASONS = ("구성원 정의 다름", "행 미결정")
 #|OPS = ("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "between", "is_null", "not_null", "like")
 #|CMP_OPS = ("=", "!=", "<", "<=", ">", ">=")
 #|DOMAINS = ("int", "decimal", "money", "date", "code", "bool", "str")
@@ -9374,10 +9594,13 @@ if __name__ == "__main__":
 #|    site: str | None = None
 #|    id: str = ""
 #|    side: str | None = None
+#|    reason: str | None = None
 #|
 #|    def __post_init__(self):
 #|        if self.kind not in ATOM_KINDS:
 #|            raise IRError(f"opaque.kind: {self.kind!r}")
+#|        if self.reason is not None and self.reason not in ATOM_REASONS:
+#|            raise IRError(f"opaque.reason: {self.reason!r}")
 #|        if self.side is not None and self.side not in SIDES:
 #|            raise IRError(f"opaque.side: {self.side!r}")
 #|        if not self.id:
@@ -9450,8 +9673,8 @@ if __name__ == "__main__":
 #|            origin = Origin.from_json(d["origin"], path + ".origin") if d.get("origin") is not None else None
 #|            given = d["opaque"] if isinstance(d["opaque"], str) else ""
 #|            if origin is None and not d.get("site"):
-#|                return Atom(d.get("kind", "unknown"), d.get("text", ""), None, None, given, d.get("side"))
-#|            a = Atom(d.get("kind", "unknown"), d.get("text", ""), origin, d.get("site"), "", d.get("side"))
+#|                return Atom(d.get("kind", "unknown"), d.get("text", ""), None, None, given, d.get("side"), d.get("reason"))
+#|            a = Atom(d.get("kind", "unknown"), d.get("text", ""), origin, d.get("site"), "", d.get("side"), d.get("reason"))
 #|            if given and given != a.id:
 #|                raise IRError(f"{path}.opaque: 주어진 ID {given}가 출처·위치로 만든 ID {a.id}와 다름")
 #|            return a
@@ -9500,6 +9723,8 @@ if __name__ == "__main__":
 #|            d["site"] = c.site
 #|        if c.side:
 #|            d["side"] = c.side
+#|        if c.reason:
+#|            d["reason"] = c.reason
 #|        return d
 #|    if isinstance(c, Exists):
 #|        return {"subject": "exists:" + c.rel}
@@ -9735,8 +9960,8 @@ if __name__ == "__main__":
 #|        if c.side is not None:
 #|            raise IRError(f"opaque {c.id}: 원자의 쪽 {c.side}가 규칙의 쪽 {side}와 다름")
 #|        if c.origin is None and not c.site:
-#|            return Atom(c.kind, c.text, None, None, c.id, side)
-#|        return Atom(c.kind, c.text, c.origin, c.site, "", side)
+#|            return Atom(c.kind, c.text, None, None, c.id, side, c.reason)
+#|        return Atom(c.kind, c.text, c.origin, c.site, "", side, c.reason)
 #|    if isinstance(c, And):
 #|        return And(tuple(_stamp_side(x, side) for x in c.items))
 #|    if isinstance(c, Or):
@@ -10465,6 +10690,672 @@ if __name__ == "__main__":
 #|        if len(roots) > 1:
 #|            candidates.append(sorted(ids))
 #|    return MergeResult(merged, candidates, canon)
+#@FILE rulekit/engine/pipeline.py 3270c67ff63de0eb4c7bb9139a0f7ba1f53282b37d9d036ef444c832651b9e79
+#|"""IR 수준 대조(설계도 §10.1·§10.2 3-1~3-3): 정렬된 IR 묶음 하나를 받아 결정 함수마다 판정을 낸다.
+#|
+#|입력은 1·2단계와 정렬(M5)이 끝난 뒤의 모양이다. 지침·코드 규칙, 상태 쓰기·이탈 경로와 읽는 곳, 효과 짝, 맥락별 정렬
+#|상태가 이미 IR로 있다고 보고, 그 뒤의 처리(결정 함수 모으기, 짝, 치환 수준 맞춤, 판정, 통합 대기)를 한다.
+#|
+#|묶음 형식(`ir-case-1`, 계약 `contracts/ir-1.schema.json`의 `bundle`):
+#|- `terms`: 용어 형식 목록(`TermDef.from_dict`).
+#|- `rules`: IR-1 규칙(지침·코드). 코드 규칙의 `entry`는 진입점.
+#|- `paths`: 상태 쓰기·이탈 경로(`StatePath.from_dict`) + `context`(그 경로의 코드 효과 지점 맥락 {program, stage}).
+#|- `reads`: 코드가 상태를 읽는 곳. `StateRead` 칸 + `pred`(코드 식 안의 그 술어) + `rules`(그 술어가 이 읽기인 코드 규칙,
+#|  없으면 그 술어를 가진 모든 코드 규칙).
+#|- `pairs`: 효과 정렬 결과. 지침 효과 (용어, 값) ↔ 코드 효과 (용어, 값)과 그 코드 효과 지점에 속한 경로(`paths`).
+#|- `align`: 맥락("사업|단계") → 정렬 항목 → 상태(`done`·`none`·`technical`·`outside`는 닫힘, 나머지는 미완).
+#|  항목이 객체면 `{"status", "rule"}`이고, 그 규칙이 결정 함수에 들어가지 않는 규칙(MANUAL 등)이면 막지 않는다.
+#|- `config`: `confirmed_groups`, `confirmed_extends`, `single_rels`, `menu`(진입점 → 대상 식), `business_keys`,
+#|  `observed`, `volatile_terms`, `depth`.
+#|- `checks`: 기본 `["judge"]`. `"merge"`는 코드 규칙의 증명 동치 병합(§9.8) 결과를 더한다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from dataclasses import dataclass, replace
+#|from decimal import Decimal
+#|
+#|from . import box as bx
+#|from . import decision as dc
+#|from . import formula as fm
+#|from . import normal
+#|from . import subject as sj
+#|from . import substitute as su
+#|from . import verdict as vd
+#|from .ir import (BOTTOM, TRUE, Atom, IRError, Origin, Pred, Rule, StatePath, TermDef, canon_json, cond_from_json,
+#|                 walk)
+#|
+#|V_UNIMPL = "미구현 후보"
+#|V_CODE_ONLY = "코드 단독"
+#|V_NOT_COMPARED = "적용 제외"
+#|S_UNALIGNED = "효과 미정렬"
+#|V_MERGED = "합침"
+#|V_NOT_MERGED = "합치지 않음"
+#|R_GUIDE_OPEN = "지침 상한 열림(펼친 중간 효과)"
+#|V_EFFECT = "효과 다름"
+#|S_NO_CODE_EFFECT = "대응 코드 효과 없음(펼침으로 비교)"
+#|R_CONTEXT_UNKNOWN = "맥락 미상"
+#|
+#|
+#|class PipelineError(IRError):
+#|    pass
+#|
+#|
+#|# ---------------------------------------------------------------- 묶음 읽기
+#|
+#|@dataclass
+#|class Read:
+#|    sr: su.StateRead
+#|    pred: Pred
+#|    rules: tuple | None
+#|
+#|
+#|@dataclass
+#|class Pair:
+#|    guide: tuple                 # (용어, 값)
+#|    code: tuple                  # (용어, 값)
+#|    paths: tuple = ()
+#|
+#|
+#|@dataclass
+#|class Bundle:
+#|    terms: dict
+#|    rules: list
+#|    paths: list
+#|    path_ctx: dict
+#|    reads: list
+#|    pairs: list
+#|    align: dict
+#|    cfg: dict
+#|    checks: tuple
+#|
+#|
+#|def _v(x):
+#|    return BOTTOM if x is None else x
+#|
+#|
+#|def load(d: dict) -> Bundle:
+#|    if not isinstance(d, dict):
+#|        raise PipelineError("묶음은 객체여야 함")
+#|    terms = {}
+#|    for t in d.get("terms") or []:
+#|        td = TermDef.from_dict(t)
+#|        terms[td.id] = td
+#|    rules = [Rule.from_dict(r) for r in d.get("rules") or []]
+#|    ids = [r.id for r in rules]
+#|    if len(set(ids)) != len(ids):
+#|        raise PipelineError("규칙 ID가 겹침")
+#|    paths, path_ctx = [], {}
+#|    for p in d.get("paths") or []:
+#|        p = dict(p)
+#|        ctx = p.pop("context", None)
+#|        sp = StatePath.from_dict(p)
+#|        paths.append(sp)
+#|        if ctx:
+#|            path_ctx[sp.id] = _ctx_id(ctx)
+#|    reads = []
+#|    for r in d.get("reads") or []:
+#|        pred = cond_from_json(r["pred"], f"read {r.get('id')}.pred")
+#|        if not isinstance(pred, Pred):
+#|            raise PipelineError(f"read {r.get('id')}: pred는 술어여야 함")
+#|        value = r.get("value")
+#|        if isinstance(value, list):
+#|            value = tuple(_v(x) for x in value)
+#|        elif value is not None:
+#|            value = _v(value)
+#|        cur = cond_from_json(r["current"], f"read {r['id']}.current") if r.get("current") is not None else None
+#|        sr = su.StateRead(r["id"], r["column"], r["op"], value, r.get("term", pred.term), r.get("mode", "row"),
+#|                          r.get("rel"), r.get("keys"), cur, r.get("row_subject", "self"), bool(r.get("members", True)))
+#|        reads.append(Read(sr, pred, tuple(r["rules"]) if r.get("rules") is not None else None))
+#|    pairs = [Pair((p["guide"]["term"], p["guide"].get("value")), (p["code"]["term"], p["code"].get("value")),
+#|                  tuple(p["code"].get("paths") or ())) for p in d.get("pairs") or []]
+#|    return Bundle(terms, rules, paths, path_ctx, reads, pairs, d.get("align") or {}, d.get("config") or {},
+#|                  tuple(d.get("checks") or ("judge",)))
+#|
+#|
+#|def _ctx_id(ctx) -> str:
+#|    if isinstance(ctx, str):
+#|        return ctx
+#|    return f"{ctx.get('program')}|{ctx.get('stage')}"
+#|
+#|
+#|# ---------------------------------------------------------------- 결정 함수 열쇠와 짝
+#|
+#|def _k(key) -> tuple:
+#|    """효과 종류를 뺀 열쇠(짝은 용어·값·맥락으로 맞춘다)."""
+#|    term, _type, value, prg, stage, period = key
+#|    return (term, value, prg, stage, period)
+#|
+#|
+#|def _label(key, side=None) -> str:
+#|    term, _type, value, prg, stage, period = key
+#|    s = term if value is None else f"{term}={value.strip(chr(34)) if isinstance(value, str) else value}"
+#|    if stage:
+#|        s += f"@{stage}"
+#|    return f"{side}:{s}" if side else s
+#|
+#|
+#|def _val_json(v):
+#|    return canon_json(v) if v is not None else None
+#|
+#|
+#|class Pipeline:
+#|    def __init__(self, b: Bundle):
+#|        self.b = b
+#|        cfg = b.cfg
+#|        self.gcfg_base = dict(confirmed_groups=frozenset(cfg.get("confirmed_groups") or ()),
+#|                              confirmed_extends=frozenset(cfg.get("confirmed_extends") or ()))
+#|        self.jcfg = vd.JudgeConfig(single_rels=tuple(cfg.get("single_rels") or ()))
+#|        self.scfg = su.SubstConfig(business_keys=tuple(cfg.get("business_keys") or ()),
+#|                                   observed=dict(cfg.get("observed") or {}),
+#|                                   volatile_terms=tuple(cfg.get("volatile_terms") or ()))
+#|        self.depth = int(cfg.get("depth", 4))
+#|        self.menu = {k: cond_from_json(v, f"menu.{k}") for k, v in (cfg.get("menu") or {}).items()}
+#|        self.guide = [r for r in b.rules if r.side == "guide"]
+#|        self.code = [r for r in b.rules if r.side == "code"]
+#|        self.gg = dc.group_rules(self.guide)
+#|        self.cg = dc.group_rules(self.code)
+#|        self.by_id = {r.id: r for r in b.rules}
+#|        # 코드 열쇠 → 지침 열쇠(효과 짝)
+#|        self.pair_by_code = {(p.code[0], _val_json(p.code[1])): p for p in b.pairs}
+#|        self.pair_by_guide = {(p.guide[0], _val_json(p.guide[1])): p for p in b.pairs}
+#|        self._subs: dict = {}
+#|        self._gbool: dict = {}
+#|        self._opened: list = []
+#|
+#|    # -------- 짝
+#|    def to_guide(self, key) -> tuple:
+#|        term, value, prg, stage, period = _k(key)
+#|        p = self.pair_by_code.get((term, value))
+#|        if p is None and value is None:
+#|            p = next((q for q in self.b.pairs if q.code[0] == term), None)
+#|        if p is not None:
+#|            term = p.guide[0]
+#|            value = _val_json(p.guide[1]) if value is not None else None
+#|        return (term, value, prg, stage, period)
+#|
+#|    def guide_key(self, term, value, prg):
+#|        """지침 효과 (용어, 값)을 내는 불리언 함수 열쇠(같은 사업)."""
+#|        vj = _val_json(value)
+#|        for k in self.gg.bool_fns:
+#|            if k[0] == term and k[2] == vj and k[3] == prg:
+#|                return k
+#|        return None
+#|
+#|    # -------- 중간 술어(§10.1)
+#|    def guide_mids(self, rules, key) -> dict:
+#|        """지침 규칙이 읽는 다른 지침 효과의 결과 술어: (용어, 값) → [술어]."""
+#|        out: dict = {}
+#|        for r in rules:
+#|            for c in (r.when, r.population):
+#|                for x in walk(c) if c is not None else ():
+#|                    if isinstance(x, Pred) and x.op == "=" and x.value is not None:
+#|                        k2 = self.guide_key(x.term, x.value, key[3])
+#|                        if k2 is not None and k2 != key:
+#|                            out.setdefault((x.term, _val_json(x.value)), []).append(x)
+#|        return out
+#|
+#|    def reads_of(self, rule: Rule) -> list:
+#|        out = []
+#|        for rd in self.b.reads:
+#|            if rd.rules is not None:
+#|                if rule.id in rd.rules:
+#|                    out.append(rd)
+#|            elif any(isinstance(x, Pred) and x == rd.pred for x in walk(rule.when)):
+#|                out.append(rd)
+#|        return out
+#|
+#|    def sub(self, rd: Read) -> su.Substitution:
+#|        if rd.sr.id not in self._subs:
+#|            self._subs[rd.sr.id] = su.substitute_deep(rd.sr, self.b.paths, self.b.terms, self.scfg, depth=self.depth)
+#|        return self._subs[rd.sr.id]
+#|
+#|    def concept(self, rd: Read):
+#|        """읽는 곳의 중간 개념: 효과 짝이 있으면 그 지침 효과, 없으면 읽기 자신."""
+#|        p = rd.pred
+#|        if p.op == "=":
+#|            pr = self.pair_by_code.get((p.term, _val_json(p.value)))
+#|            if pr is not None:
+#|                return ("pair", pr.guide[0], _val_json(pr.guide[1]))
+#|        return ("read", rd.sr.id)
+#|
+#|    # -------- 지침 함수(중간 술어는 늘 펼친다: 깊은 쪽의 코드는 치환기가 이미 펼침)
+#|    def guide_bool(self, key, judge, stack=()) -> tuple:
+#|        if key in stack or len(stack) > self.depth:
+#|            raise dc.DecisionError(f"{dc.R_UNRESOLVED}: 지침 펼침 깊이 상한·순환")
+#|        rules = self.gg.bool_fns[key]
+#|        mapping, ctxs = {}, {_ctx_id({"program": key[3], "stage": key[4]})}
+#|        for (term, vj), preds in self.guide_mids(rules, key).items():
+#|            k2 = self.guide_key(term, canon_json_load(vj), key[3])
+#|            t, c2 = self.guide_bool(k2, judge, stack + (key,))
+#|            ctxs |= c2
+#|            for p in preds:
+#|                mapping[dc.match_key(p)] = self.target(t, k2, judge)
+#|        cfg = dc.GuideConfig(expand=mapping or None, max_depth=self.depth, **self.gcfg_base)
+#|        return dc.build_guide_bool(rules, self.gg.exceptions, judge, cfg), ctxs
+#|
+#|    def target(self, t: vd.GuideBool, key, judge) -> vd.Bound:
+#|        """지침 중간 술어를 펼칠 대상(§10.1): 하한 L과 상한 U가 같은 영역이면 그 식이다. 다르면(상한 열림·하한 없음)
+#|        지침 원자 a로 `L ∨ (a ∧ U)`를 만든다. lo·hi의 차이가 opaque에서만 나온다는 판정표의 전제(§10.0.6)를 지키고,
+#|        어느 쪽인지 정해지지 않는 판정은 판단 불가로 나온다. 원자는 가구와 무관한 하나의 값이라, 펼친 함수가 한 판정 안에서
+#|        한 방향(긍정 또는 부정)으로만 나오면 L·U 사이의 모든 함수를 덮는다."""
+#|        try:
+#|            same = judge.space.equal(judge.full(t.L.lo, "guide"), judge.full(t.U.hi, "guide"))
+#|        except (vd.JudgeLimit, bx.TooLarge):
+#|            same = False
+#|        if same:
+#|            return vd.Bound("guide", t.L.lo, t.U.hi)
+#|        lab = _label(key)
+#|        a = Atom("unknown", f"지침 상한 열림:{lab}", Origin(f"guide_open:{lab}"), side="guide")
+#|        if lab not in self._opened:
+#|            self._opened.append(lab)
+#|        return vd.Bound("guide", t.L.lo, t.L.hi).or_(vd.Bound.of("guide", a).and_(vd.Bound("guide", t.U.lo, t.U.hi)))
+#|
+#|    def _mark_open(self, v: vd.Verdict) -> vd.Verdict:
+#|        if v.kind == vd.V_UNKNOWN and self._opened and R_GUIDE_OPEN not in v.reasons:
+#|            v.reasons.append(R_GUIDE_OPEN)
+#|        return v
+#|
+#|    # -------- 한 함수 비교 준비: 수준 맞춤 후 지침·코드 양쪽
+#|    def sides(self, gkey, crules, judge, value: bool):
+#|        """돌려줌: (지침 쪽 mapping, 코드 규칙(펼침 뒤), 경고, 의존 맥락, 미해석 사유, 상태 수준 정의역 술어)."""
+#|        grules = (self.gg.value_fns if value else self.gg.bool_fns).get(gkey, []) if gkey else []
+#|        prg = gkey[3] if gkey else None
+#|        gmids = self.guide_mids(grules, gkey) if gkey and not value else {}
+#|        dep_term = None
+#|        if value and grules:
+#|            dep = next(((r.data or {}).get("depends_on") for r in grules if (r.data or {}).get("depends_on")), None)
+#|            dep_term = dep.get("term") if dep else None
+#|        # 읽는 곳을 개념별로
+#|        reads: dict = {}
+#|        for r in crules:
+#|            for rd in self.reads_of(r):
+#|                reads.setdefault(self.concept(rd), []).append((r, rd))
+#|        concepts = list(reads)
+#|        for (term, vj) in gmids:
+#|            c = ("pair", term, vj)
+#|            if c not in concepts:
+#|                concepts.append(c)
+#|        entries = {dc.entry_of(r) for r in crules if r.role in ("GRANT", "SET")}
+#|        gmap, cmaps, warn, ctxs, unresolved, state_dom = {}, {}, [], set(), [], []
+#|        for c in concepts:
+#|            items = reads.get(c, [])
+#|            subs = [self.sub(rd) for _, rd in items]
+#|            guide_reads = c[0] == "pair" and ((c[1], c[2]) in gmids or (value and dep_term == c[1]))
+#|            pair = self.pair_by_guide.get((c[1], c[2])) if c[0] == "pair" else None
+#|            gtarget_key = self.guide_key(c[1], canon_json_load(c[2]), prg) if c[0] == "pair" else None
+#|            reading = {dc.entry_of(r) for r, _ in items}
+#|            all_read = guide_reads and bool(entries) and reading >= entries
+#|            if not items:
+#|                level = dc.Level("expand") if gtarget_key is not None else dc.Level("unresolved", [], [dc.R_UNRESOLVED])
+#|            else:
+#|                level = dc.choose_level(subs, aligned=pair is not None, all_read=all_read,
+#|                                        paired_paths=frozenset(pair.paths if pair else ()),
+#|                                        guide_expandable=(not guide_reads) or gtarget_key is not None)
+#|            for s in subs:
+#|                for p in list(s.write_paths) + [r.path for r in s.roles if r.role.startswith("exit_")]:
+#|                    if p in self.b.path_ctx:
+#|                        ctxs.add(self.b.path_ctx[p])
+#|            if level.level == "unresolved":
+#|                unresolved.extend(level.reasons)
+#|                continue
+#|            for w in level.warnings:
+#|                if w not in warn:
+#|                    warn.append(w)
+#|            if level.level == "state":
+#|                pred = items[0][1].pred
+#|                for p in gmids.get((c[1], c[2]), []):
+#|                    gmap[dc.match_key(p)] = vd.Bound.of("guide", pred)
+#|                if value and dep_term == c[1]:
+#|                    state_dom.append(pred)
+#|                continue
+#|            # 같은 깊이 펼침
+#|            for (r, rd), s in zip(items, subs):
+#|                cmaps.setdefault(r.id, {})[dc.match_key(rd.pred)] = vd.Bound.of("code", s.cond)
+#|            if gtarget_key is not None and (c[1], c[2]) in gmids:
+#|                t, c2 = self.guide_bool(gtarget_key, judge)
+#|                ctxs |= c2
+#|                stops = []
+#|                for s in subs:
+#|                    for role in s.roles:
+#|                        if role.role in ("exit_transition", "exit_order"):
+#|                            for pr in self.b.pairs:
+#|                                if role.path in pr.paths:
+#|                                    k3 = self.guide_key(pr.guide[0], pr.guide[1], prg)
+#|                                    if k3 is not None and k3 not in [x[0] for x in stops]:
+#|                                        stops.append((k3, self.guide_bool(k3, judge)))
+#|                b = self.target(t, gtarget_key, judge)
+#|                for k3, (st, c3) in stops:
+#|                    ctxs |= c3
+#|                    b = b.and_(self.target(st, k3, judge).neg())
+#|                for p in gmids[(c[1], c[2])]:
+#|                    gmap[dc.match_key(p)] = b
+#|        new_rules = []
+#|        for r in crules:
+#|            m = cmaps.get(r.id)
+#|            new_rules.append(replace(r, when=dc.expand(vd.Bound.of("code", r.when), m, self.depth).lo) if m else r)
+#|        return gmap, new_rules, warn, ctxs, unresolved, state_dom
+#|
+#|    # -------- 통합 대기(§10.2 3-1)
+#|    def blocking(self, ctxs) -> list:
+#|        out = []
+#|        for c in sorted(ctxs):
+#|            for item, st in (self.b.align.get(c) or {}).items():
+#|                rule = None
+#|                if isinstance(st, dict):
+#|                    rule, st = st.get("rule"), st.get("status", "pending")
+#|                if rule is not None and rule in self.by_id and dc._target(self.by_id[rule]) in dc.NOT_COMPARED:
+#|                    continue
+#|                if st not in dc.CLOSED_STATES and f"{c}:{item}" not in out:
+#|                    out.append(f"{c}:{item}")
+#|        return out
+#|
+#|    # -------- 판정
+#|    def judge_bool_fn(self, gkey, crules, label) -> list:
+#|        judge = vd.Judge(dict(self.b.terms), self.jcfg)
+#|        combos, preasons = dc.split_premises(crules) if crules else ({"": []}, [])
+#|        out = []
+#|        for ck, rs in sorted(combos.items()):
+#|            lab = label if not ck else f"{label}[{_premise_label(ck)}]"
+#|            self._opened = []
+#|            try:
+#|                gmap, rs2, warn, ctxs, unres, _ = self.sides(gkey, rs, judge, False)
+#|                if unres:
+#|                    v = vd._unknown(unres)
+#|                else:
+#|                    gb, gctx = self._guide_with(gkey, judge, gmap)
+#|                    ctxs |= gctx
+#|                    cb = dc.build_code_bool([r for r in rs2 if not dc.is_value_rule(r)],
+#|                                            pop_terms=dc.population_terms(self.gg.bool_fns[gkey], self.b.terms),
+#|                                            menu=self.menu, judge=judge, exceptions=self.cg.exceptions)
+#|                    cb = vd.CodeBool(cb.entries, cb.p_basis, tuple(warn))
+#|                    v = self._mark_open(vd.judge_bool(judge, gb, cb))
+#|                    v = dc.held(v, self.blocking(ctxs))
+#|                    cx_ok = _recheck_bool(judge, gb, cb, v)
+#|                    out.append(_out(lab, v, cx_ok, preasons))
+#|                    continue
+#|            except dc.DecisionError as e:
+#|                v = vd._unknown([dc.R_UNRESOLVED, str(e)])
+#|            out.append(_out(lab, v, None, preasons))
+#|        return out
+#|
+#|    def _guide_with(self, gkey, judge, gmap):
+#|        rules = self.gg.bool_fns[gkey]
+#|        ctxs = {_ctx_id({"program": gkey[3], "stage": gkey[4]})}
+#|        cfg = dc.GuideConfig(expand=gmap or None, max_depth=self.depth, **self.gcfg_base)
+#|        return dc.build_guide_bool(rules, self.gg.exceptions, judge, cfg), ctxs
+#|
+#|    def judge_value_fn(self, gkey, crules, label) -> list:
+#|        judge = vd.Judge(dict(self.b.terms), self.jcfg)
+#|        grules = self.gg.value_fns[gkey]
+#|        self._opened = []
+#|        try:
+#|            gmap, rs2, warn, ctxs, unres, state_dom = self.sides(gkey, crules, judge, True)
+#|            if unres:
+#|                return [_out(label, vd._unknown(unres), None)]
+#|            ctxs.add(_ctx_id({"program": gkey[3], "stage": gkey[4]}))
+#|            gcfg = dc.GuideConfig(expand=gmap or None, max_depth=self.depth, **self.gcfg_base)
+#|            gv = dc.build_guide_value(grules, self.gg.exceptions, judge, gcfg)
+#|            cv = dc.build_code_value(rs2, self.cg.exceptions)
+#|            cv = vd.CodeValue(cv.entries, tuple(warn))
+#|            D = None
+#|            dep = next(((r.data or {}).get("depends_on") for r in grules if (r.data or {}).get("depends_on")), None)
+#|            if state_dom:
+#|                D = vd.Domain(tuple((vd.Bound.of("code", p), "hi") for p in state_dom))
+#|            elif dep:
+#|                D = self._dep_domain(dep, gkey, judge, ctxs)
+#|            t = self.b.terms.get(gkey[0])
+#|            eps = t.eps if t is not None and t.eps is not None else 0
+#|            v = self._mark_open(vd.judge_value(judge, gv, cv, term_eps=eps, dep=D))
+#|            v = dc.held(v, self.blocking(ctxs))
+#|            return [_out(label, v, _recheck_value(judge, gv, cv, v, D, eps))]
+#|        except dc.DecisionError as e:
+#|            v = vd._unknown([dc.R_UNRESOLVED, str(e)])
+#|        return [_out(label, v, None)]
+#|
+#|    def _dep_domain(self, dep, gkey, judge, ctxs):
+#|        """D_val = U_hi(dep) ∧ C_hi(dep)(§10.0.5). dep 함수가 한쪽이라도 없으면 None(정의역 미상)."""
+#|        gk = next((k for k in self.gg.bool_fns if k[0] == dep.get("term") and k[3] == gkey[3]), None)
+#|        if gk is None:
+#|            return None
+#|        ck = [k for k in self.cg.bool_fns if self.to_guide(k) == _k(gk)]
+#|        if not ck:
+#|            return None
+#|        crules = [r for k in ck for r in self.cg.bool_fns[k]]
+#|        gmap, rs2, warn, c2, unres, _ = self.sides(gk, crules, judge, False)
+#|        if unres:
+#|            raise dc.DecisionError(f"{dc.R_UNRESOLVED}: depends_on 함수 " + ", ".join(unres))
+#|        ctxs |= c2
+#|        gb, gctx = self._guide_with(gk, judge, gmap)
+#|        ctxs |= gctx
+#|        cb = dc.build_code_bool(rs2, judge=judge, exceptions=self.cg.exceptions)
+#|        C = vd.any_of("code", (e.C for e in cb.entries))
+#|        return vd.Domain(((gb.U, "hi"), (C, "hi")))
+#|
+#|    def run(self) -> list:
+#|        out = []
+#|        if "judge" in self.b.checks:
+#|            out += self._judge_all()
+#|        if "merge" in self.b.checks:
+#|            out += self._merge()
+#|        return out
+#|
+#|    def _judge_all(self) -> list:
+#|        out = []
+#|        paired_code = set()
+#|        unpaired_guide = []
+#|        for kind, gfns, cfns in (("bool", self.gg.bool_fns, self.cg.bool_fns),
+#|                                 ("value", self.gg.value_fns, self.cg.value_fns)):
+#|            for gkey in sorted(gfns, key=lambda k: canon_json(list(k))):
+#|                ckeys = [k for k in cfns if self.to_guide(k) == _k(gkey)]
+#|                paired_code |= {(kind, k) for k in ckeys}
+#|                label = _label(gkey)
+#|                if not ckeys:
+#|                    unpaired_guide.append((kind, gkey))
+#|                    continue
+#|                crules = []
+#|                for k in ckeys:
+#|                    crules += [r for r in cfns[k] if r not in crules]
+#|                out += (self.judge_bool_fn if kind == "bool" else self.judge_value_fn)(gkey, crules, label)
+#|        unpaired_code = [(kind, k) for kind, cfns in (("bool", self.cg.bool_fns), ("value", self.cg.value_fns))
+#|                         for k in sorted(cfns, key=lambda k: canon_json(list(k))) if (kind, k) not in paired_code]
+#|        # 효과 다름(§10.2 3-7): 같은 용어·같은 맥락에서 지침과 코드가 다른 값을 내고, 그 영역이 겹친다
+#|        effect_pairs = self._effect_pairs(unpaired_guide, unpaired_code)
+#|        used_g = {g for g, _, _ in effect_pairs}
+#|        used_c = {c for _, c, _ in effect_pairs}
+#|        for gk, ck, hh in effect_pairs:
+#|            out.append({"function": _label(gk[1]), "verdict": V_EFFECT, "subtypes": [], "warnings": [],
+#|                        "notes": [f"코드 효과: {_label(ck[1])}"],
+#|                        "counterexamples": [{"what": V_EFFECT, "household": hh.to_json()}] if hh is not None else []})
+#|        for kind, gkey in unpaired_guide:
+#|            if (kind, gkey) in used_g:
+#|                continue
+#|            gfns = self.gg.bool_fns if kind == "bool" else self.gg.value_fns
+#|            targets = {dc._target(r) for r in gfns[gkey]}
+#|            if not targets <= {None, "SYSTEM", "PARTIAL"}:
+#|                continue
+#|            st = self.align_status(gkey)
+#|            if st == "none":
+#|                out.append({"function": _label(gkey), "verdict": V_NOT_COMPARED, "subtypes": [S_NO_CODE_EFFECT],
+#|                            "warnings": []})
+#|                continue
+#|            subs = [S_UNALIGNED] if st is not None and st not in dc.CLOSED_STATES else []
+#|            out.append({"function": _label(gkey), "verdict": V_UNIMPL, "subtypes": subs, "warnings": []})
+#|        for kind, ckey in unpaired_code:
+#|            if (kind, ckey) in used_c:
+#|                continue
+#|            if ckey[3] is None:
+#|                # 사업을 정하지 못한 코드 효과(§12.2): 같은 쓰기 대상의 다른 맥락이 없으면 맥락 미상 목록
+#|                out.append({"function": _label(ckey, "code"), "verdict": vd.V_UNKNOWN,
+#|                            "subtypes": [R_CONTEXT_UNKNOWN], "warnings": []})
+#|                continue
+#|            out.append({"function": _label(ckey, "code"), "verdict": V_CODE_ONLY, "subtypes": [], "warnings": []})
+#|        for rid, tgt in self.gg.not_compared:
+#|            out.append({"function": f"rule:{rid}", "verdict": V_NOT_COMPARED, "subtypes": [tgt], "warnings": []})
+#|        return out
+#|
+#|    def align_status(self, key):
+#|        st = (self.b.align.get(_ctx_id({"program": key[3], "stage": key[4]})) or {}).get(key[0])
+#|        if isinstance(st, dict):
+#|            st = st.get("status", "pending")
+#|        return st
+#|
+#|    def _effect_pairs(self, unpaired_guide, unpaired_code) -> list:
+#|        """짝 없는 지침 불리언 함수와 짝 없는 코드 함수 중 같은 용어(짝으로 옮긴 뒤)·같은 사업·단계·기간이고 값만 다른 것.
+#|        지침 하한과 코드 조건이 겹치는 구체 가구가 있으면 효과 다름이다(그 가구에서 지침은 v1, 코드는 v2를 낸다)."""
+#|        out = []
+#|        for gk in unpaired_guide:
+#|            if gk[0] != "bool":
+#|                continue
+#|            term, _t, gv, prg, stage, period = gk[1]
+#|            for ck in unpaired_code:
+#|                if ck[0] != "bool" or any(ck == x[1] for x in out):
+#|                    continue
+#|                cterm, cv, cprg, cstage, cperiod = self.to_guide(ck[1])
+#|                if (cterm, cprg, cstage, cperiod) != (term, prg, stage, period) or cv == gv:
+#|                    continue
+#|                judge = vd.Judge(dict(self.b.terms), self.jcfg)
+#|                try:
+#|                    gb, _ = self.guide_bool(gk[1], judge)
+#|                    cb = dc.build_code_bool([r for r in self.cg.bool_fns[ck[1]] if not dc.is_value_rule(r)],
+#|                                            judge=judge, exceptions=self.cg.exceptions)
+#|                    C = vd.any_of("code", (e.C for e in cb.entries))
+#|                    chk = judge.nonempty(vd.EAnd(((gb.L, "lo"), (C, "lo"))))
+#|                except (dc.DecisionError, vd.JudgeLimit):
+#|                    continue
+#|                if chk.ok:
+#|                    out.append((gk, ck, chk.household))
+#|                    break
+#|        return out
+#|
+#|    def _merge(self) -> list:
+#|        """증명 동치 병합(§9.8): 쪽마다 같은 효과의 규칙 중 논리적으로 같다고 증명되는 것을 합친다."""
+#|        out = []
+#|        for side, rules in (("guide", self.guide), ("code", self.code)):
+#|            if len(rules) < 2:
+#|                continue
+#|            judge = vd.Judge(dict(self.b.terms), self.jcfg)
+#|            sp = judge.space
+#|
+#|            def equiv(a, b, side=side, judge=judge, sp=sp):
+#|                try:
+#|                    return sp.equal(judge.full(a.when, side), judge.full(b.when, side))
+#|                except (vd.JudgeLimit, bx.TooLarge):
+#|                    return False
+#|            m = normal.merge_equivalent(rules, self.b.terms, equiv=equiv)
+#|            groups = [g.members for g in m.merged]
+#|            merged = any(len(g) > 1 for g in groups)
+#|            out.append({"function": f"병합:{side}", "verdict": V_MERGED if merged else V_NOT_MERGED, "subtypes": [],
+#|                        "warnings": [], "notes": [",".join(g) for g in groups if len(g) > 1]})
+#|        return out
+#|
+#|
+#|def canon_json_load(vj):
+#|    import json
+#|    return None if vj is None else json.loads(vj)
+#|
+#|
+#|def _premise_label(ck) -> str:
+#|    import json
+#|    ps = [json.loads(x) for x in json.loads(ck)]
+#|    return ";".join(f"{p.get('term')} {p.get('op')} {p.get('value')}" for p in ps)
+#|
+#|
+#|# ---------------------------------------------------------------- 반례 재평가(§10.0.7, M0 단언)
+#|
+#|def _recheck_bool(judge, g: vd.GuideBool, c: vd.CodeBool, v: vd.Verdict):
+#|    """확정 판정의 반례를 구체 가구에서 다시 평가한다. 반례가 없으면 None."""
+#|    if not v.counterexamples:
+#|        return None
+#|    C = vd.any_of("code", (e.C for e in c.entries))
+#|    full = vd.Bound.of("code", TRUE)
+#|    ents = {e.id: e for e in c.entries}
+#|    D = vd.Domain((), tuple(g.exclude))
+#|    for cx in v.counterexamples:
+#|        hh = sj.Household.from_json(cx["household"])
+#|        if not judge.in_domain(D, hh):
+#|            return False
+#|        what = cx["what"]
+#|        if what == vd.V_WIDE:
+#|            e = ents[cx["entry"]]
+#|            ok = judge.eval(e.C, "lo", hh) and not judge.eval(g.U, "hi", hh)
+#|        elif what == vd.V_NARROW:
+#|            ok = judge.eval(g.L, "lo", hh) and not judge.eval(C, "hi", hh)
+#|        elif what == vd.V_ENTRY_NARROW:
+#|            e = ents[cx["entry"]]
+#|            P = e.P or full
+#|            ok = judge.eval(g.L, "lo", hh) and judge.eval(P, "hi", hh) and not judge.eval(e.C, "hi", hh)
+#|        else:
+#|            continue
+#|        if not ok:
+#|            return False
+#|    return True
+#|
+#|
+#|def _value_at(v, hh, terms):
+#|    """구체 가구에서 값. 산식은 그 가구의 용어 값으로 계산하고, 계산할 수 없으면 None."""
+#|    if not fm.is_formula(v):
+#|        return v
+#|    env = {}
+#|    for t in fm.terms_of(v):
+#|        x = vd._hh_value(hh, t, terms)
+#|        if x is None or isinstance(x, bool) or not isinstance(x, (int, float, Decimal)):
+#|            return None
+#|        env[t] = Decimal(str(x))
+#|    return fm.evaluate(v, env)
+#|
+#|
+#|def _recheck_value(judge, g: vd.GuideValue, c: vd.CodeValue, v: vd.Verdict, dep, eps):
+#|    """값 효과 확정 판정의 반례를 구체 가구에서 다시 평가한다(§10.0.7). 반례가 없으면 None."""
+#|    cxs = list(v.counterexamples) + [cx for e in v.entries.values() for cx in e.counterexamples]
+#|    if not cxs:
+#|        return None
+#|    D = vd.Domain(dep.include if dep else (), (dep.exclude if dep else ()) + tuple(g.exclude))
+#|    ents = {e.id: e for e in c.entries}
+#|
+#|    def on(items, mode, hh):
+#|        return [x[1] for x in items if judge.eval(x[0], mode, hh)]
+#|
+#|    for cx in cxs:
+#|        hh = sj.Household.from_json(cx["household"])
+#|        if not judge.in_domain(D, hh):
+#|            return False
+#|        what = cx["what"]
+#|        if what == vd.V_GUIDE_ONLY:
+#|            ok = bool(on(g.items, "lo", hh)) and not any(on(e.items, "hi", hh) for e in c.entries)
+#|        elif what == vd.V_ENTRY_ONLY:
+#|            ok = bool(on(ents[cx["entry"]].items, "lo", hh)) and not on(g.items, "hi", hh)
+#|        elif what == vd.V_VALUE_MISMATCH:
+#|            gv = [_value_at(x, hh, judge.terms) for x in on(g.items, "lo", hh)]
+#|            cv = [_value_at(x, hh, judge.terms) for x in on(ents[cx["entry"]].items, "lo", hh)]
+#|            ok = bool(gv) and bool(cv) and all(
+#|                a is not None and b is not None and vd.same_value(a, b, eps) is False for a in gv for b in cv)
+#|        else:
+#|            continue
+#|        if not ok:
+#|            return False
+#|    return True
+#|
+#|
+#|def _out(label, v: vd.Verdict, cx_ok, extra_notes=()) -> dict:
+#|    d = {"function": label, "verdict": v.kind, "label": v.label, "proof": v.proof,
+#|         "subtypes": list(v.subtypes) + [r for r in v.reasons if r not in v.subtypes],
+#|         "warnings": list(v.warnings), "excluded": list(v.excluded), "notes": list(v.notes) + list(extra_notes),
+#|         "counterexamples": list(v.counterexamples) + [cx for e in v.entries.values() for cx in e.counterexamples],
+#|         "counterexample_ok": cx_ok}
+#|    if v.entries:
+#|        d["value"] = {k: e.kind for k, e in v.entries.items()}
+#|    if v.findings:
+#|        d["findings"] = list(v.findings)
+#|    return d
+#|
+#|
+#|def run(bundle: dict) -> list:
+#|    return Pipeline(load(bundle)).run()
+#|
+#|
+#|__all__ = ["run", "load", "Pipeline", "Bundle", "V_UNIMPL", "V_CODE_ONLY", "V_NOT_COMPARED", "S_UNALIGNED",
+#|           "V_MERGED", "V_NOT_MERGED", "R_GUIDE_OPEN", "V_EFFECT",
+#|           "S_NO_CODE_EFFECT", "R_CONTEXT_UNKNOWN"]
 #@FILE rulekit/engine/reference.py 0bed67daeb74c0d6672135154c8a5e33d01e26fb81e5059f8987d1d1df07b341
 #|"""§13.5 기준 구현(느림, 시험 전용).
 #|
@@ -11784,7 +12675,7 @@ if __name__ == "__main__":
 #|def filter_cond(src: str, resolver: Resolver | None = None) -> Cond:
 #|    """걸러 내는 자리(WHERE·ON·HAVING·EXISTS 안·CASE WHEN)의 경로 조건: 마지막 식의 T."""
 #|    return pair(src, resolver).T
-#@FILE rulekit/engine/subject.py 781904f824e562421465042cd33448fb2d31c6985cdfb156c34e3b1b8a0c9e7e
+#@FILE rulekit/engine/subject.py a60b5a09a27effc86517c160ede2f6be8e5920a50d3faae5cb0811f20cfc517a
 #|"""술어 주체와 양화(설계도 4.8판 §6 subject, §10.0.6 술어 주체와 양화·값 없음·주체 사이 제약·실현 가능성).
 #|
 #|- 구체 가구(`Household`)와 쪽별 의미로 조건식 평가(`evaluate`), 가구의 차원 값(`dim_value`).
@@ -11873,6 +12764,16 @@ if __name__ == "__main__":
 #|                            for m in self.members],
 #|                "house": {k: (None if v is BOTTOM else v) for k, v in self.house},
 #|                "atoms": dict(self.atoms)}
+#|
+#|    @classmethod
+#|    def from_json(cls, d) -> "Household":
+#|        """`to_json`의 역. None은 값 없음(⊥)이다(반례 재평가용)."""
+#|        def vals(m):
+#|            return tuple(sorted(((k, BOTTOM if v is None else v) for k, v in (m or {}).items()), key=lambda kv: kv[0]))
+#|        members = tuple(Member(m.get("rel"), vals(m.get("values"))) for m in d.get("members") or [])
+#|        if not members:
+#|            raise SubjectError("가구에 본인이 없음")
+#|        return cls(members, vals(d.get("house")), tuple(sorted((d.get("atoms") or {}).items())))
 #|
 #|
 #|def _member_pred(p: Pred, v, side, terms) -> bool:
@@ -13173,7 +14074,7 @@ if __name__ == "__main__":
 #|__all__ = ["StateRead", "SubstConfig", "Substitution", "PathRole", "substitute", "substitute_deep", "substitute_all", "read_sigma",
 #|           "universe", "key_compat", "current_compat", "is_business", "exists_member", "conj", "disj", "neg",
 #|           "W_CLOSED", "W_ORDER", "W_MANUAL", "W_TIME", "R_UNRESOLVED", "R_NO_WRITER", "R_TOO_LARGE"]
-#@FILE rulekit/engine/verdict.py 15450202d2ad8a2d26953a345916ac687bfc1ef4ccb991af351f8f0c78421850
+#@FILE rulekit/engine/verdict.py a02723095badf4690d80878bf0ed9f4ce53b419ed1053548008b72f172d13ab5
 #|"""결정 함수의 판정(설계도 4.8판 §10.0.5~10.0.7, §10.3, §10.4).
 #|
 #|- `Bound`: 한 쪽의 불리언 식. 하한용 식(`lo`)과 상한용 식(`hi`)을 따로 둔다. 보통은 같은 식이고, 중간 술어를
@@ -13199,6 +14100,7 @@ if __name__ == "__main__":
 #|from typing import Any
 #|
 #|from . import box as bx
+#|from . import formula as fm
 #|from . import normal
 #|from . import subject as sj
 #|from .ir import BOTTOM, FALSE, TRUE, And, Atom, Cond, Const, Count, IRError, Not, Or, Pred, canon_json, walk
@@ -13231,7 +14133,8 @@ if __name__ == "__main__":
 #|R_REALIZE = "실현 확인 실패"
 #|R_VALUE_CONFLICT = "코드 내부 값 충돌"
 #|R_NO_DOMAIN = "정의역 미상"
-#|R_FORMULA = "산식 비교 전(§10.2 3-6)"
+#|R_FORMULA = "산식 계산 불가(표본점 없음, §10.2 3-6)"
+#|N_FORMULA = "산식이 다른 값 묶음(표본점에서 다름, §10.2 3-6)"
 #|
 #|W_SAMPLED = "표본"
 #|W_JOINT = "결합 해석"
@@ -13382,6 +14285,7 @@ if __name__ == "__main__":
 #|        self.space = bx.Space(terms, self.cfg.max_boxes)
 #|        self.sampled: list = []
 #|        self.atom_kinds: dict = {}            # 원자 ID → 종류
+#|        self.atom_reasons: dict = {}          # 원자 ID → 사유(§9.6: 구성원 정의 다름·행 미결정)
 #|        self._full: dict = {}
 #|        self._proj: dict = {}
 #|        self._clauses: dict = {}
@@ -13411,6 +14315,8 @@ if __name__ == "__main__":
 #|                for x in walk(lt):
 #|                    if isinstance(x, Atom):
 #|                        self.atom_kinds.setdefault(x.id, x.kind)
+#|                        if x.reason:
+#|                            self.atom_reasons.setdefault(x.id, x.reason)
 #|                    elif isinstance(x, Pred):
 #|                        self._const(x)
 #|                    elif isinstance(x, Count) and x.where is not None:
@@ -13914,6 +14820,7 @@ if __name__ == "__main__":
 #|            subs.append(S_MANUAL_DEP)
 #|        return _finish(judge, Verdict(V_MANUAL, subs, **base))
 #|    subs = [S_OPAQUE] + [S_KIND[k] for k in ("context", "row", "timing") if k in kinds]
+#|    subs += _uniq([judge.atom_reasons[a] for a in atoms if a in judge.atom_reasons])
 #|    return _finish(judge, Verdict(V_UNKNOWN, subs, **base))
 #|
 #|
@@ -13993,7 +14900,9 @@ if __name__ == "__main__":
 #|        e = Decimal(str(eps)) if eps is not None else Decimal(0)
 #|        return abs(na - nb) <= e
 #|    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
-#|        return True if canon_json(a) == canon_json(b) else None
+#|        if canon_json(a) == canon_json(b) or (fm.is_formula(a) and fm.is_formula(b) and fm.same_exact(a, b)):
+#|            return True
+#|        return None
 #|    return a == b
 #|
 #|
@@ -14031,6 +14940,10 @@ if __name__ == "__main__":
 #|                return i
 #|        raise VerdictError(f"값 {v!r}")
 #|
+#|    formula_cx: dict = {}
+#|    sampled = _formula_classes(judge, g, c, classes, term_eps, D, formula_cx)
+#|    if sampled and W_SAMPLED not in warn:
+#|        warn.append(W_SAMPLED)
 #|    formula_pairs = any(same_value(a[0], b[0], term_eps) is None for a, b in itertools.combinations(classes, 2))
 #|    # 지침 guard끼리 겹치고 값이 다른 영역(대체로 풀리지 않음)은 모순 후보로 D_val에서 뺀다
 #|    gconf = []
@@ -14053,7 +14966,7 @@ if __name__ == "__main__":
 #|        return _unknown([R_LIMIT], **base)
 #|    vd = Verdict(V_NO_AREA, excluded=excluded, **base)
 #|    if formula_pairs:
-#|        vd.notes.append(R_FORMULA)
+#|        vd.notes.append(N_FORMULA)
 #|    unknowns = []
 #|    any_area = False
 #|    # 합 판정: 지침만 정함
@@ -14069,7 +14982,7 @@ if __name__ == "__main__":
 #|        else:
 #|            vd.findings.append(R_NO_DOMAIN)
 #|    for e in c.entries:
-#|        ev = _judge_value_entry(judge, e, G, Gv, cls, D, dep is not None)
+#|        ev = _judge_value_entry(judge, e, G, Gv, cls, D, dep is not None, formula_cx)
 #|        vd.entries[e.id] = ev
 #|        if ev.kind != V_NO_AREA:
 #|            any_area = True
@@ -14090,10 +15003,124 @@ if __name__ == "__main__":
 #|        return _unknown(unknowns, **base)
 #|    if guide_only_open and order.index(top) > order.index(V_GUIDE_ONLY):
 #|        vd.kind, vd.reasons = V_UNKNOWN, _uniq(vd.reasons + unknowns)
+#|    opq = [v for v in all_vals if isinstance(v, dict) and "opaque" in v]
+#|    if (formula_cx.get("unknown") or opq) and vd.kind in (V_VALUE_MISMATCH, V_VALUE_MISMATCH_NODOM, V_MATCH):
+#|        # 산식을 계산할 수 없거나 값 자체가 opaque(값 표 행 미결정 등)면 값 판정을 확정하지 않는다
+#|        why = ([R_FORMULA] if formula_cx.get("unknown") else []) + \
+#|              ([S_OPAQUE] + [v["reason"] for v in opq if v.get("reason")] if opq else [])
+#|        vd.kind, vd.reasons = V_UNKNOWN, _uniq(vd.reasons + why)
 #|    return _finish(judge, vd)
 #|
 #|
-#|def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep) -> Verdict:
+#|def _formula_classes(judge, g, c, classes: list, eps, D, formula_cx: dict) -> bool:
+#|    """산식이 낀 값 묶음 쌍을 표본점에서 비교한다(§10.2 3-6). 두 값이 함께 쓰이는 영역(지침 guard ∧ 코드 guard ∧ D)의
+#|    표본점에서 값이 다르면 그 가구를 반례 후보로 남기고, 모든 표본점에서 같으면 두 묶음을 합친다(일치(표본)).
+#|    묶음 목록 `classes`를 고친다. 합친 것이 있으면 True."""
+#|    def bounds_of(k, items):
+#|        return [b for b, v in items if any(x is v or x == v for x in classes[k])]
+#|    gitems = [(b, v) for b, v, _ in g.items]
+#|    citems = [(b, v) for e in c.entries for b, v in e.items]
+#|    merged = False
+#|    changed = True
+#|    while changed:
+#|        changed = False
+#|        for i, j in itertools.permutations(range(len(classes)), 2):
+#|            a, b = classes[i][0], classes[j][0]
+#|            if not (fm.is_formula(a) or fm.is_formula(b)) or same_value(a, b, eps) is not None:
+#|                continue
+#|            gb, cb = bounds_of(i, gitems), bounds_of(j, citems)
+#|            if not gb or not cb:
+#|                continue
+#|            region = EAnd(((any_of("guide", gb), "lo"), (any_of("code", cb), "lo")))
+#|            r = _sample_formulas(judge, region, D, a, b, eps)
+#|            if r is None:                          # 함께 쓰이는 영역이 없음
+#|                continue
+#|            if r == "unknown":                     # 영역은 있으나 계산할 수 있는 표본점이 없음(값 표 참조 등)
+#|                formula_cx.setdefault("unknown", True)
+#|                continue
+#|            if r is True:
+#|                classes[i] = classes[i] + classes[j]
+#|                del classes[j]
+#|                merged = changed = True
+#|                break
+#|            formula_cx[(canon_json(a), canon_json(b))] = r
+#|    return merged
+#|
+#|
+#|def _sample_formulas(judge, region, D, a, b, eps):
+#|    """영역 안 표본점에서 두 값(산식 또는 수)을 계산한다. 다르면 그 가구, 모두 같으면 True, 점이 없으면 None."""
+#|    base = judge.nonempty(region, D)
+#|    if not base.ok or base.household is None:
+#|        return None
+#|    hh0 = base.household
+#|    terms = sorted(fm.terms_of(a) | fm.terms_of(b))
+#|    consts = fm.consts_of(a) + fm.consts_of(b)
+#|    cands = {}
+#|    for t in terms:
+#|        vals = list(fm.sample_values(consts + list(judge._consts.get(t, ()))))
+#|        try:
+#|            v0 = _hh_value(hh0, t, judge.terms)
+#|            if v0 is not None and fm._num(v0) is not None:
+#|                vals.append(fm._num(v0))
+#|        except sj.SubjectError:
+#|            pass
+#|        cands[t] = sorted(set(vals), key=lambda x: (x <= 0, abs(x)))   # 양수 작은 값부터(읽기 쉬운 반례)
+#|    e = Decimal(str(eps)) if eps is not None else Decimal(0)
+#|    seen = 0
+#|    for combo in _combos([cands[t] for t in terms], 4000):
+#|        env = dict(zip(terms, combo))
+#|        hh = _hh_with(hh0, env, judge.terms)
+#|        try:
+#|            if not judge.ev(region, hh) or not judge.in_domain(D, hh):
+#|                continue
+#|        except (sj.SubjectError, JudgeLimit):
+#|            continue
+#|        va, vb = fm.evaluate(a, env), fm.evaluate(b, env)
+#|        if va is None or vb is None:
+#|            continue
+#|        seen += 1
+#|        if abs(va - vb) > e:
+#|            return hh
+#|    return True if seen else "unknown"
+#|
+#|
+#|def _combos(lists, limit):
+#|    """곱집합을 앞에서부터 limit개까지(용어가 많으면 각 용어의 값을 고르게 돌린다)."""
+#|    n = 1
+#|    for x in lists:
+#|        n *= max(1, len(x))
+#|    if n <= limit:
+#|        yield from itertools.product(*lists)
+#|        return
+#|    for k in range(limit):
+#|        yield tuple(x[(k * (i + 1) * 7 + k // (i + 1)) % len(x)] for i, x in enumerate(lists))
+#|
+#|
+#|def _hh_value(hh, term, terms):
+#|    t = terms.get(term)
+#|    if t is not None and t.default_subject == "household":
+#|        return dict(hh.house).get(term)
+#|    return hh.me.get(term, terms)
+#|
+#|
+#|def _hh_with(hh, env: dict, terms):
+#|    house = dict(hh.house)
+#|    me = dict(hh.me.values)
+#|    for k, v in env.items():
+#|        t = terms.get(k)
+#|        if t is not None and t.default_subject == "household":
+#|            house[k] = v
+#|        else:
+#|            me[k] = int(v) if v == v.to_integral_value() else v
+#|    for k in list(house):
+#|        v = house[k]
+#|        if isinstance(v, Decimal):
+#|            house[k] = int(v) if v == v.to_integral_value() else v
+#|    members = (sj.Member(hh.me.rel, tuple(sorted(me.items()))),) + tuple(hh.members[1:])
+#|    return sj.Household(members, tuple(sorted(house.items())), hh.atoms)
+#|
+#|
+#|def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep, formula_cx=None) -> Verdict:
 #|    """진입점 판정(§10.0.5). 점마다 위에서부터 처음 맞는 것을 영역으로 나눠 본다."""
 #|    cside = "code"
 #|    Ci = any_of(cside, (b for b, _ in e.items))
@@ -14133,7 +15160,17 @@ if __name__ == "__main__":
 #|                 V_VALUE_MISMATCH if has_dep else V_VALUE_MISMATCH_NODOM)
 #|    if mism.ok:
 #|        vd.findings.append(V_VALUE_MISMATCH if has_dep else V_VALUE_MISMATCH_NODOM)
-#|        vd.counterexamples.append(_cx(V_VALUE_MISMATCH, Check(False, mism.household), e.id))
+#|        hh = mism.household
+#|        for k2, hh2 in (formula_cx or {}).items():
+#|            if k2 == "unknown":
+#|                continue     # 산식이 실제로 다른 표본점이 이 진입점 영역 안이면 그것을 반례로
+#|            try:
+#|                if judge.ev(area, hh2) and judge.in_domain(rest, hh2):
+#|                    hh = hh2
+#|                    break
+#|            except (sj.SubjectError, JudgeLimit):
+#|                pass
+#|        vd.counterexamples.append(_cx(V_VALUE_MISMATCH, Check(False, hh), e.id))
 #|    singles = []
 #|    for k in keys:
 #|        others = tuple(ENot((Gv[j], "hi")) for j in Gv if j != k) + tuple(ENot((Cv[j], "hi")) for j in Cv if j != k)
@@ -17422,15 +18459,129 @@ if __name__ == "__main__":
 #|- 층마다 `input`(그 층의 입력)과 `expect`(정답: 판정, 하위 유형, 경고, 반례)를 그 층의 단계에서 채운다. 비어 있는 층은 그 단계가 오기 전까지 예상 실패이고, 단계가 끝났는데 비어 있으면 시험 실패다.
 #|- `../progress.json`의 `done`이 끝난 단계다. 끝난 단계의 층은 통과해야 하고, 끝나지 않은 단계의 층은 엄격한 예상 실패다(예상 밖 통과도 실패).
 #|- 사례를 더하면 §13.2에도 같은 번호로 더한다. 검토가 찾은 반례는 사례로 고정한다(§18).
-#@FILE tests/corpus/cases/001.json 4f7e0b3f28fa97e090427350b0b79e95725e98cbf6a198298a0d516a29efacf1
+#@FILE tests/corpus/cases/001.json 9627d13e02f0541555a73a8567e518938763671b25e0303a7601e23c47ebac6a
 #|{
 #| "id": 1,
 #| "spec": "경계(이상 ↔ 초과)",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "좁음",
+#|     "warnings": [],
+#|     "counterexample": {
+#|      "what": "좁음",
+#|      "self": {
+#|       "T:AGE": 65
+#|      }
+#|     }
+#|    }
+#|   ]
 #|  },
 #|  "code": {
 #|   "stage": "M4",
@@ -17449,15 +18600,180 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/002.json d26beb255a46765d1e198152b36f1a09efe30fc84e572cdace6ec39e7fb961aa
+#@FILE tests/corpus/cases/002.json de10372ffda60956a98f90964a6f866ee151efb506506dc1bee919e458e3d79b
 #|{
 #| "id": 2,
 #| "spec": "금액·비율 값",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:AMT",
+#|      "domain": "money"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "a",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 820556
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     },
+#|     {
+#|      "id": "ca",
+#|      "side": "code",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 820000
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@PAY",
+#|     "verdict": "일치",
+#|     "warnings": []
+#|    },
+#|    {
+#|     "function": "T:AMT@PAY",
+#|     "verdict": "값 불일치",
+#|     "value": {
+#|      "E1": "값 불일치"
+#|     }
+#|    }
+#|   ]
 #|  },
 #|  "guideline": {
 #|   "stage": "M6",
@@ -17466,15 +18782,230 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/003.json 47e5a079425910cc9b5f7090c84e67f4badb8b96dfb36b33acd773d5687e00fc
+#@FILE tests/corpus/cases/003.json c7f5c725d37e8dc1dc24e5e0acbac8a7e364f92580638f4fa0c342fa9c9392e6
 #|{
 #| "id": 3,
 #| "spec": "연도 행 누락",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:AMT",
+#|      "domain": "money"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:YEAR",
+#|      "domain": "int",
+#|      "category": "procedure"
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "a25",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:YEAR",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": 2025
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 800000
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     },
+#|     {
+#|      "id": "a26",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:YEAR",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": 2026
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 820556
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     },
+#|     {
+#|      "id": "ca",
+#|      "side": "code",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:YEAR",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": 2025
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 800000
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@PAY",
+#|     "verdict": "일치",
+#|     "warnings": []
+#|    },
+#|    {
+#|     "function": "T:AMT@PAY",
+#|     "verdict": "지침만 정함",
+#|     "counterexample": {
+#|      "what": "지침만 정함",
+#|      "self": {
+#|       "T:YEAR": 2026
+#|      }
+#|     }
+#|    }
+#|   ]
 #|  },
 #|  "db": {
 #|   "stage": "M2",
@@ -17483,15 +19014,207 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/004.json ebf45f386e4e367226deffd6d87422471d29100c46b48e6613934b07247d4ea3
+#@FILE tests/corpus/cases/004.json 5a10d74750e88ddc2f38422e4421cbbfb78eaacd62610377fdd8dbde4501d786
 #|{
 #| "id": 4,
 #| "spec": "산식(순서·반올림)",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:AMT",
+#|      "domain": "money"
+#|     },
+#|     {
+#|      "id": "T:BASE",
+#|      "domain": "money"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "a",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "compute",
+#|        "term": "T:AMT",
+#|        "expr": {
+#|         "op": "floor",
+#|         "args": [
+#|          {
+#|           "op": "*",
+#|           "args": [
+#|            "T:BASE",
+#|            0.3
+#|           ]
+#|          },
+#|          -1
+#|         ]
+#|        }
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     },
+#|     {
+#|      "id": "ca",
+#|      "side": "code",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "compute",
+#|        "term": "T:AMT",
+#|        "expr": {
+#|         "op": "*",
+#|         "args": [
+#|          {
+#|           "op": "floor",
+#|           "args": [
+#|            "T:BASE",
+#|            -1
+#|           ]
+#|          },
+#|          0.3
+#|         ]
+#|        }
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@PAY",
+#|     "verdict": "일치"
+#|    },
+#|    {
+#|     "function": "T:AMT@PAY",
+#|     "verdict": "값 불일치",
+#|     "value": {
+#|      "E1": "값 불일치"
+#|     }
+#|    }
+#|   ]
 #|  },
 #|  "code": {
 #|   "stage": "M4",
@@ -17500,51 +19223,555 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/005.json 2b042b62176a0e06a4ac0c9a2f590a7d2c87d3f18b4e553bf4cc24cea479e48d
+#@FILE tests/corpus/cases/005.json 90856e3b6bd5718bd3195a5b218725f0d8f7e75939dd861aae0fa9459e7a7f8e
 #|{
 #| "id": 5,
 #| "spec": "조건 누락",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:INC",
+#|      "domain": "money",
+#|      "null": {
+#|       "nullable": true
+#|      }
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "넓음",
+#|     "warnings": [],
+#|     "counterexample": {
+#|      "what": "넓음",
+#|      "entry": "E1",
+#|      "self": {
+#|       "T:INC": 101
+#|      }
+#|     }
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/006.json fda0d5e092037e88243e037b1efbe3a278e88e0451e8f014a1b6cd8b14d0ef3a
+#@FILE tests/corpus/cases/006.json 9c660c5e27e18abd5d501075d16c44bdc21d0a6679c23e32b4ce06189148388b
 #|{
 #| "id": 6,
 #| "spec": "조건 추가",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:INC",
+#|      "domain": "money",
+#|      "null": {
+#|       "nullable": true
+#|      }
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "좁음",
+#|     "warnings": [],
+#|     "counterexample": {
+#|      "what": "좁음",
+#|      "self": {
+#|       "T:INC": 101
+#|      }
+#|     }
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/007.json 3ec636e8dac130b3a9699bbf7d617cd552461bab8dcd20c1a246f1eb0da31e93
+#@FILE tests/corpus/cases/007.json 333d9041760e91049b89421a79c16855d64c8e5c2632a72b9225a41249c90df9
 #|{
 #| "id": 7,
 #| "spec": "효과 다름",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "H"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "효과 다름",
+#|     "notes": [
+#|      "코드 효과: T:PAY=H@DECIDE"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/008.json 91ee0f6e142ca54ba7f5f81798b8c2c0ac07d4b21278baf9e979d770e3d1c3fc
+#@FILE tests/corpus/cases/008.json 879b92c297b7ef66622a9b75cc732046e83c5774baa905cc3f08451aab2de85a
 #|{
 #| "id": 8,
 #| "spec": "코드 값 의미 다름",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:DIS",
+#|      "domain": "code",
+#|      "codes": [
+#|       "N",
+#|       "M",
+#|       "S"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:DIS",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "S"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:DIS",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "S"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:DIS",
+#|       "subject": "self",
+#|       "op": "in",
+#|       "value": [
+#|        "M",
+#|        "S"
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "넓음",
+#|     "counterexample": {
+#|      "what": "넓음",
+#|      "self": {
+#|       "T:DIS": "M"
+#|      }
+#|     }
+#|    }
+#|   ]
 #|  },
 #|  "align": {
 #|   "stage": "M5",
@@ -17553,39 +19780,746 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/009.json 0cdaa5c997fd46a5c1d6cae672ced19fd85d064f76e9fbfd86497e5a635bf16f
+#@FILE tests/corpus/cases/009.json d46321a672dd744f1cfc29216de28e03785f6dcb24b5ea3ff7e415c73689c574
 #|{
 #| "id": 9,
 #| "spec": "미구현",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:OTHER",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:OTHER",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:OTHER",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:OTHER",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "미구현 후보",
+#|     "subtype": []
+#|    },
+#|    {
+#|     "function": "code:T:OTHER=Y@DECIDE",
+#|     "verdict": "코드 단독"
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/010.json 6bad28d48357ea6bf3c32b55be0689042b6c30cd2c1bc1a2a3eaef7cf0bd71a4
+#@FILE tests/corpus/cases/010.json 40ec0eac9a9186a72935054964e3cf17832b64cb5c8b41d30bc1c5c7fd355221
 #|{
 #| "id": 10,
 #| "spec": "일부 경로만 구현",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:BAS",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:NEAR",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "or": [
+#|        {
+#|         "term": "T:BAS",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        },
+#|        {
+#|         "term": "T:NEAR",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "or": [
+#|        {
+#|         "term": "T:BAS",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        },
+#|        {
+#|         "term": "T:NEAR",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:BAS",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "Y"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "좁음",
+#|     "counterexample": {
+#|      "what": "좁음",
+#|      "self": {
+#|       "T:BAS": "N",
+#|       "T:NEAR": "Y"
+#|      }
+#|     }
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/011.json 3fcd513fa691bea6506a165c08f206997e6bc5067065504395004ea4d0b96cb7
+#@FILE tests/corpus/cases/011.json 374b0261f9846525e70acf0f3862f0c8483a21653d652b3d07d8469aac19e754
 #|{
 #| "id": 11,
 #| "spec": "배치만 다름(정답: 불리언 효과는 배치가 좁으면 진입점 좁음, 넓으면 배치의 넓음(59), 값 효과는 배치 값만 다르면 배치의 값 불일치·온라인 일치(78))",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int"
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "on",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "ONLINE"
+#|      },
+#|      {
+#|       "id": "bt",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 70
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "BATCH"
+#|      }
+#|     ],
+#|     "pairs": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y",
+#|        "paths": []
+#|       }
+#|      }
+#|     ]
+#|    },
+#|    {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int"
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "on",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "ONLINE"
+#|      },
+#|      {
+#|       "id": "bt",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 60
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "BATCH"
+#|      }
+#|     ],
+#|     "pairs": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y",
+#|        "paths": []
+#|       }
+#|      }
+#|     ]
+#|    },
+#|    {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:AMT",
+#|       "domain": "money"
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": true,
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": true,
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       }
+#|      },
+#|      {
+#|       "id": "a",
+#|       "side": "guide",
+#|       "kind": "CALCULATION",
+#|       "role": "SET",
+#|       "when": true,
+#|       "then": [
+#|        {
+#|         "type": "assign",
+#|         "term": "T:AMT",
+#|         "value": 820556
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       },
+#|       "depends_on": {
+#|        "term": "T:PAY",
+#|        "kind": "ELIGIBILITY"
+#|       }
+#|      },
+#|      {
+#|       "id": "c",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": true,
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       },
+#|       "entry": "E1"
+#|      },
+#|      {
+#|       "id": "on",
+#|       "side": "code",
+#|       "kind": "CALCULATION",
+#|       "role": "SET",
+#|       "when": true,
+#|       "then": [
+#|        {
+#|         "type": "assign",
+#|         "term": "T:AMT",
+#|         "value": 820556
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       },
+#|       "entry": "ONLINE"
+#|      },
+#|      {
+#|       "id": "bt",
+#|       "side": "code",
+#|       "kind": "CALCULATION",
+#|       "role": "SET",
+#|       "when": true,
+#|       "then": [
+#|        {
+#|         "type": "assign",
+#|         "term": "T:AMT",
+#|         "value": 820000
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       },
+#|       "entry": "BATCH"
+#|      }
+#|     ],
+#|     "pairs": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y",
+#|        "paths": []
+#|       }
+#|      }
+#|     ]
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "진입점 좁음",
+#|      "counterexample": {
+#|       "what": "진입점 좁음",
+#|       "entry": "BATCH",
+#|       "self": {
+#|        "T:AGE": 65
+#|       }
+#|      }
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "넓음",
+#|      "counterexample": {
+#|       "what": "넓음",
+#|       "entry": "BATCH"
+#|      }
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@PAY",
+#|      "verdict": "일치"
+#|     },
+#|     {
+#|      "function": "T:AMT@PAY",
+#|      "verdict": "값 불일치",
+#|      "value": {
+#|       "ONLINE": "일치",
+#|       "BATCH": "값 불일치"
+#|      }
+#|     }
+#|    ]
+#|   ]
 #|  },
 #|  "code": {
 #|   "stage": "M4",
@@ -17594,15 +20528,165 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/012.json 7cbb81072611cb66f6eaf512eb826be58f03f0d8f37a1a14089598dfeb684cba
+#@FILE tests/corpus/cases/012.json 9fc7c136b63f2e8f83aca4220660743b1a1af6019d7691fe81028b17e7c8f29a
 #|{
 #| "id": 12,
 #| "spec": "지침 내부 중복",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:INC",
+#|      "domain": "money",
+#|      "null": {
+#|       "nullable": true
+#|      }
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g1",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g2",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        },
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ],
+#|    "checks": [
+#|     "merge"
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "병합:guide",
+#|     "verdict": "합침",
+#|     "notes": [
+#|      "g1,g2"
+#|     ]
+#|    }
+#|   ]
 #|  },
 #|  "guideline": {
 #|   "stage": "M6",
@@ -17611,27 +20695,193 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/013.json e607cbf4a8e6affdd0f6a14f71137c07e608f9b38989beb5bbb585771cb4fcc0
+#@FILE tests/corpus/cases/013.json d38e2ea247d48ab3855d88e46492925e7839fb0f2b979dd1ecd71d9131af3ed7
 #|{
 #| "id": 13,
 #| "spec": "지침 모순",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "x",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "EXCLUDE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "넓음",
+#|     "counterexample": {
+#|      "what": "넓음",
+#|      "entry": "E1"
+#|     }
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/014.json 5d470dcb9b42dabbba2951614004b0b041591ff310c0e33a7362aee30a33c5cd
+#@FILE tests/corpus/cases/014.json 4980043a579f89b81e93569051cadba6d229bd3fe7ec5e637f634e656906b631
 #|{
 #| "id": 14,
 #| "spec": "수작업 규칙(미구현이 아닌 것이 정답)",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "m",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "target": {
+#|       "value": "MANUAL",
+#|       "reason": "담당자 판단"
+#|      }
+#|     }
+#|    ],
+#|    "pairs": []
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "rule:m",
+#|     "verdict": "적용 제외",
+#|     "subtype": [
+#|      "MANUAL"
+#|     ]
+#|    }
+#|   ]
 #|  },
 #|  "guideline": {
 #|   "stage": "M6",
@@ -17640,15 +20890,70 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/015.json 5ed2fe7d3aabc58b0a2cb9e1b50dae1281450ff7dbad73ebe189a0bbc645114a
+#@FILE tests/corpus/cases/015.json 369de91b30f66fad0f8f093f82f40f1082a28237e449c6df426d3e6a3785ed1c
 #|{
 #| "id": 15,
 #| "spec": "연계 규칙",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "x",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "target": {
+#|       "value": "EXTERNAL",
+#|       "reason": "연계 기관 판정"
+#|      }
+#|     }
+#|    ],
+#|    "pairs": []
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "rule:x",
+#|     "verdict": "적용 제외",
+#|     "subtype": [
+#|      "EXTERNAL"
+#|     ]
+#|    }
+#|   ]
 #|  },
 #|  "guideline": {
 #|   "stage": "M6",
@@ -17693,15 +20998,165 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/019.json 32b7e05b75a98c9fc2355274604132d8a6ababc94b2f49e5635e1ae2f972dee1
+#@FILE tests/corpus/cases/019.json d9ea40f9584f40ee9d1021eb5b7e74afb4b665a25ebad3494f897ef78428d12a
 #|{
 #| "id": 19,
 #| "spec": "흩어진 지침 조건",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:INC",
+#|      "domain": "money",
+#|      "null": {
+#|       "nullable": true
+#|      }
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "r1",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "r2",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:INC",
+#|       "subject": "self",
+#|       "op": "<=",
+#|       "value": 100
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "일치",
+#|     "warnings": [
+#|      "결합 해석"
+#|     ]
+#|    }
+#|   ]
 #|  },
 #|  "guideline": {
 #|   "stage": "M6",
@@ -17710,15 +21165,177 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/020.json 3ff7481302807faa0682a2fc5bc380b86ddd1a0a2807d6ab625f123a70df03ca
+#@FILE tests/corpus/cases/020.json 9f7898772d4f1653493bf1c09d99017462f1cd5c08717a5dbb04d6f4d8b38321
 #|{
 #| "id": 20,
 #| "spec": "범위 밖 전제가 경로마다 다름(신규·변경)",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PRCS",
+#|      "domain": "code",
+#|      "codes": [
+#|       "NEW",
+#|       "CHG"
+#|      ],
+#|      "category": "procedure"
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "cn",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "NEW",
+#|      "premises": [
+#|       {
+#|        "term": "T:PRCS",
+#|        "op": "=",
+#|        "value": "NEW",
+#|        "category": "procedure",
+#|        "confirmed_by": "profile"
+#|       }
+#|      ]
+#|     },
+#|     {
+#|      "id": "cc",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 70
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "CHG",
+#|      "premises": [
+#|       {
+#|        "term": "T:PRCS",
+#|        "op": "=",
+#|        "value": "CHG",
+#|        "category": "procedure",
+#|        "confirmed_by": "profile"
+#|       }
+#|      ]
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE[T:PRCS = CHG]",
+#|     "verdict": "좁음"
+#|    },
+#|    {
+#|     "function": "T:PAY=Y@DECIDE[T:PRCS = NEW]",
+#|     "verdict": "일치"
+#|    }
+#|   ]
 #|  },
 #|  "code": {
 #|   "stage": "M4",
@@ -17751,15 +21368,181 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/023.json 454685f4d7c36cc9a42d635791e57383871e220a3986fec44dd30a4a52921066
+#@FILE tests/corpus/cases/023.json 8e943e384e1781b5a80d1bea1ed67ee9fa6079f6ef5637dd8ef9c0201a784722
 #|{
 #| "id": 23,
 #| "spec": "고시 값 대체",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AMT",
+#|      "domain": "money"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "a",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 800000
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     },
+#|     {
+#|      "id": "n",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 820556
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      },
+#|      "overrides": [
+#|       "a"
+#|      ],
+#|      "specificity": "special"
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     },
+#|     {
+#|      "id": "ca",
+#|      "side": "code",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 820556
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@PAY",
+#|     "verdict": "일치"
+#|    },
+#|    {
+#|     "function": "T:AMT@PAY",
+#|     "verdict": "일치",
+#|     "value": {
+#|      "E1": "일치"
+#|     }
+#|    }
+#|   ]
 #|  },
 #|  "guideline": {
 #|   "stage": "M6",
@@ -17768,15 +21551,160 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/024.json 16a8b9f8565c8e98387938d268b0dc652afdfe2403ea608622f27edee4c417ad
+#@FILE tests/corpus/cases/024.json b36a15dd1f4f8db56f91eca63da8c9175b944a49d3db76f733465bf517746f04
 #|{
 #| "id": 24,
 #| "spec": "맥락 미상 코드(정답: 다른 맥락 효과와 쓰기 대상이 같으면 맥락 원자로 그 맥락 판정의 상한 쪽에 들어감(94~96), 같은 대상이 없으면 맥락 미상 목록)",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:STOP",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     },
+#|     {
+#|      "id": "u",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:STOP",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "BATCH"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "일치"
+#|    },
+#|    {
+#|     "function": "code:T:STOP=Y@DECIDE",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "맥락 미상"
+#|     ]
+#|    }
+#|   ]
 #|  },
 #|  "code": {
 #|   "stage": "M4",
@@ -17797,75 +21725,1029 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/026.json 38b2396bb92f013d95456e8201c139c4e2c8ea1fb86f50a63a2f5168427e8a5a
+#@FILE tests/corpus/cases/026.json 77a93775b4756fc0584e9fe5b0fdfc61b103fd54d1b82ca43d912c3f8937df0e
 #|{
 #| "id": 26,
 #| "spec": "정렬 실패 업무 조건이 코드에 추가됨(판단 불가가 정답)",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "opaque": true,
+#|         "kind": "unknown",
+#|         "text": "rs.getString(\"GBN\") == \"1\"",
+#|         "origin": {
+#|          "source": "sql:x.sel#GBN",
+#|          "row": {
+#|           "role": "self",
+#|           "select": []
+#|          }
+#|         }
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "미분류 조건 의존"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/027.json f09eb7d3acaab19f5304c4534ab7304969a74fd7acc0682ee09d320f9586c5ff
+#@FILE tests/corpus/cases/027.json 271af402710bba47d13e881af740b728ee37f071bace137e1990df39f7ee5c77
 #|{
 #| "id": 27,
 #| "spec": "적용 대상이 좁은 특칙의 문턱 대체",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:DIS",
+#|      "domain": "code",
+#|      "codes": [
+#|       "N",
+#|       "M",
+#|       "S"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:INC",
+#|      "domain": "money",
+#|      "null": {
+#|       "nullable": true
+#|      }
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:INC",
+#|       "subject": "self",
+#|       "op": "<=",
+#|       "value": 100
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "gr",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:INC",
+#|       "subject": "self",
+#|       "op": "<=",
+#|       "value": 100
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "s",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:INC",
+#|       "subject": "self",
+#|       "op": "<=",
+#|       "value": 150
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "population": {
+#|       "term": "T:DIS",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "S"
+#|      },
+#|      "overrides": [
+#|       "g"
+#|      ],
+#|      "specificity": "special"
+#|     },
+#|     {
+#|      "id": "sr",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:INC",
+#|       "subject": "self",
+#|       "op": "<=",
+#|       "value": 150
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "population": {
+#|       "term": "T:DIS",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "S"
+#|      },
+#|      "overrides": [
+#|       "gr"
+#|      ],
+#|      "specificity": "special"
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "or": [
+#|        {
+#|         "and": [
+#|          {
+#|           "term": "T:DIS",
+#|           "subject": "self",
+#|           "op": "=",
+#|           "value": "S"
+#|          },
+#|          {
+#|           "term": "T:INC",
+#|           "subject": "self",
+#|           "op": "<=",
+#|           "value": 150
+#|          }
+#|         ]
+#|        },
+#|        {
+#|         "and": [
+#|          {
+#|           "term": "T:DIS",
+#|           "subject": "self",
+#|           "op": "!=",
+#|           "value": "S"
+#|          },
+#|          {
+#|           "term": "T:INC",
+#|           "subject": "self",
+#|           "op": "<=",
+#|           "value": 100
+#|          }
+#|         ]
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "일치",
+#|     "excluded": []
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/028.json 0e924f687f9bb72faa4bf8d1a0e10be8423da3cde2315672feced78bb54092ad
+#@FILE tests/corpus/cases/028.json 859c6df86559d37447cda29a90ef34cdaed0addd71e23d527f481f3637ebe827
 #|{
 #| "id": 28,
 #| "spec": "예외의 예외",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:DIS",
+#|      "domain": "code",
+#|      "codes": [
+#|       "N",
+#|       "M",
+#|       "S"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:FAC",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "x",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "EXCEPTION",
+#|      "when": {
+#|       "term": "T:FAC",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "Y"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "exception_of": [
+#|       "g"
+#|      ]
+#|     },
+#|     {
+#|      "id": "xx",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "EXCEPTION",
+#|      "when": {
+#|       "term": "T:DIS",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "S"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "exception_of": [
+#|       "x"
+#|      ]
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "or": [
+#|          {
+#|           "term": "T:FAC",
+#|           "subject": "self",
+#|           "op": "=",
+#|           "value": "N"
+#|          },
+#|          {
+#|           "term": "T:DIS",
+#|           "subject": "self",
+#|           "op": "=",
+#|           "value": "S"
+#|          }
+#|         ]
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "하한 준수"
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/029.json 3cc460a336fb9b9315837e14b36043622f0ae71d19ad3f1ead15e36dff857930
+#@FILE tests/corpus/cases/029.json 7036216aa416b78eb8eb6144796c8815ceb9d5bead2186c1fc3c985d4df3fc65
 #|{
 #| "id": 29,
 #| "spec": "사업 수준 제외 상속",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:FAC",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:OTHER",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "x",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "EXCLUDE",
+#|      "when": {
+#|       "term": "T:FAC",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "Y"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:OTHER",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE",
+#|       "program_level": true
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "넓음",
+#|     "counterexample": {
+#|      "what": "넓음",
+#|      "self": {
+#|       "T:FAC": "Y"
+#|      }
+#|     }
+#|    },
+#|    {
+#|     "function": "T:OTHER=Y@DECIDE",
+#|     "verdict": "미구현 후보"
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/030.json 26e24d8421b8edbb0c25b31196a8b753b8ade413ccf4e118e0a50d7b2c884d61
+#@FILE tests/corpus/cases/030.json 2e885c79b841e4fc1f25442d0f7c54663b85f27a39a10ef452107e7638b82a1c
 #|{
 #| "id": 30,
 #| "spec": "비불리언 효과의 구간 값 충돌",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:AMT",
+#|      "domain": "money"
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "a",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 100
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     },
+#|     {
+#|      "id": "b",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 70
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 200
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": true,
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     },
+#|     {
+#|      "id": "ca",
+#|      "side": "code",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 100
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@PAY",
+#|     "verdict": "일치"
+#|    },
+#|    {
+#|     "function": "T:AMT@PAY",
+#|     "verdict": "일치",
+#|     "excluded": [
+#|      "지침 값 구간 충돌"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/031.json 2a25e28095ce7c0faff9236d6e09eb524ad4e25102deb6cdf36c5ab7d41d29d1
+#@FILE tests/corpus/cases/031.json fee8fee4622c0382886334a0f4cd8ee41218cef65b2d9d9c0ed98e51fa5b77fe
 #|{
 #| "id": 31,
 #| "spec": "REQUIRE만 있는 지침(상한 준수가 정답)",
 #| "layers": {
 #|  "ir": {
 #|   "stage": "M1",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "ir-case-1",
+#|    "terms": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int"
+#|     },
+#|     {
+#|      "id": "T:INC",
+#|      "domain": "money",
+#|      "null": {
+#|       "nullable": true
+#|      }
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ]
+#|     }
+#|    ],
+#|    "rules": [
+#|     {
+#|      "id": "r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:INC",
+#|       "subject": "self",
+#|       "op": "<=",
+#|       "value": 100
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "c",
+#|      "side": "code",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "and": [
+#|        {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        }
+#|       ]
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      },
+#|      "entry": "E1"
+#|     }
+#|    ],
+#|    "pairs": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y",
+#|       "paths": []
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "상한 준수"
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -19303,6 +24185,522 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
+#@FILE tests/corpus/ir_cases.py d6b5f9351b30fbdd5da4a301a06802ade074be5587ef0bbc9d503134a6782197
+#|"""IR층 사례(설계도 §13.2, 층 `ir`, 단계 M1)의 입력과 정답을 만드는 원본.
+#|
+#|사례 JSON의 `layers.ir.input`·`expect`는 이 파일이 만든 값과 같아야 한다(`tests/test_corpus.py`가 대조한다).
+#|고친 뒤에는 `python3 -m tests.corpus.ir_cases`로 사례 JSON을 다시 쓴다.
+#|
+#|입력 형식은 `rulekit.engine.pipeline`의 묶음(`ir-case-1`)이고, 정답은 함수마다
+#|`{"function", "verdict", "subtype", "warnings", "counterexample", "value", "excluded", "notes"}`다(`tests/corpus/README.md`).
+#|정답은 §13.2 사례 문장의 판정·하위 유형·경고에서 정했다. 사례 문장이 정하지 않은 다른 함수(예: 앞 단계 함수)의 판정도
+#|그 의미에서 정했고, 엔진 출력을 옮겨 적지 않았다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|from pathlib import Path
+#|
+#|HERE = Path(__file__).resolve().parent
+#|CASES = HERE / "cases"
+#|
+#|PRG = "T:PRG"
+#|
+#|# ---------------------------------------------------------------- 용어
+#|TERMS = {
+#|    "T:AGE": {"id": "T:AGE", "domain": "int"},
+#|    "T:INC": {"id": "T:INC", "domain": "money", "null": {"nullable": True}},
+#|    "T:HINC": {"id": "T:HINC", "domain": "money", "default_subject": "household"},
+#|    "T:HINC0": {"id": "T:HINC0", "domain": "money", "default_subject": "household",
+#|                "null": {"nullable": True, "default": 0}},
+#|    "T:HINCN": {"id": "T:HINCN", "domain": "money", "default_subject": "household", "null": {"nullable": True}},
+#|    "T:EARN": {"id": "T:EARN", "domain": "money", "null": {"nullable": True}},
+#|    "T:FAC": {"id": "T:FAC", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:BAS": {"id": "T:BAS", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:NEAR": {"id": "T:NEAR", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:SGL": {"id": "T:SGL", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:DIS": {"id": "T:DIS", "domain": "code", "codes": ["N", "M", "S"]},
+#|    "T:DISB": {"id": "T:DISB", "domain": "bool"},
+#|    "T:GRD": {"id": "T:GRD", "domain": "int", "null": {"nullable": True}},
+#|    "T:PAY": {"id": "T:PAY", "domain": "code", "codes": ["Y", "N", "H"]},
+#|    "T:STOP": {"id": "T:STOP", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:INV": {"id": "T:INV", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:OTHER": {"id": "T:OTHER", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:AMT": {"id": "T:AMT", "domain": "money"},
+#|    "T:RATE": {"id": "T:RATE", "domain": "ratio"},
+#|    "T:BASE": {"id": "T:BASE", "domain": "money"},
+#|    "T:YEAR": {"id": "T:YEAR", "domain": "int", "category": "procedure"},
+#|    "T:SIZE": {"id": "T:SIZE", "domain": "int", "default_subject": "household"},
+#|    "T:STAT": {"id": "T:STAT", "domain": "code", "codes": ["01", "03", "09", "Y", "N"], "null": {"nullable": True}},
+#|    "T:MARK": {"id": "T:MARK", "domain": "code", "codes": ["Y", "N"], "null": {"nullable": True}},
+#|    "T:BIZ": {"id": "T:BIZ", "domain": "code", "codes": ["K", "P2"]},
+#|    "T:KIND": {"id": "T:KIND", "domain": "code", "codes": ["1", "2"]},
+#|    "T:SEQ": {"id": "T:SEQ", "domain": "int"},
+#|    "T:FLAGCOL": {"id": "T:FLAGCOL", "domain": "code", "codes": ["Y", "N"]},
+#|    "T:NKIDS": {"id": "T:NKIDS", "domain": "int", "count": {"rels": ["rel:child"]}},
+#|    "T:PRCS": {"id": "T:PRCS", "domain": "code", "codes": ["NEW", "CHG"], "category": "procedure"},
+#|    "T:AUTH": {"id": "T:AUTH", "domain": "bool", "category": "permission"},
+#|}
+#|
+#|
+#|# ---------------------------------------------------------------- 조건식
+#|def P(term, op, value=None, s="self"):
+#|    d = {"term": term, "subject": s, "op": op}
+#|    if value is not None:
+#|        d["value"] = value
+#|    return d
+#|
+#|
+#|def AND(*xs):
+#|    return {"and": list(xs)}
+#|
+#|
+#|def OR(*xs):
+#|    return {"or": list(xs)}
+#|
+#|
+#|def NOT(x):
+#|    return {"not": x}
+#|
+#|
+#|def OPQ(kind, text, source=None, role="self", select=(), site=None, reason=None):
+#|    d = {"opaque": True, "kind": kind, "text": text}
+#|    if source is not None:
+#|        d["origin"] = {"source": source, "row": {"role": role, "select": list(select)}}
+#|    if site is not None:
+#|        d["site"] = site
+#|    if reason is not None:
+#|        d["reason"] = reason
+#|    return d
+#|
+#|
+#|def CNT(rel=None, op=">=", value=1, where=None):
+#|    d = {"subject": "count" + (":" + rel if rel else ""), "op": op, "value": value}
+#|    if where is not None:
+#|        d["where"] = where
+#|    return d
+#|
+#|
+#|def EXISTS(rel):
+#|    return {"subject": "exists:" + rel}
+#|
+#|
+#|AGE65 = P("T:AGE", ">=", 65)
+#|INC100 = P("T:INC", "<=", 100)
+#|
+#|
+#|# ---------------------------------------------------------------- 규칙
+#|def eff(term="T:PAY", value="Y", type_="decide"):
+#|    return [{"type": type_, "term": term, "value": value}]
+#|
+#|
+#|PAY = eff()
+#|
+#|
+#|def ctx(stage="DECIDE", program=PRG, **kw):
+#|    d = {"program": program, "stage": stage}
+#|    d.update(kw)
+#|    return d
+#|
+#|
+#|def G(rid, role, when=True, then=None, stage="DECIDE", kind="ELIGIBILITY", **kw):
+#|    d = {"id": rid, "side": "guide", "kind": kind, "role": role, "when": when, "then": then or PAY,
+#|         "context": kw.pop("context", None) or ctx(stage)}
+#|    d.update(kw)
+#|    return d
+#|
+#|
+#|def G2(rid, when, then=None, stage="DECIDE", **kw):
+#|    """GRANT와 REQUIRE 한 쌍(L = U, "~인 경우에 한하여")."""
+#|    return [G(rid, "GRANT", when, then, stage, **kw), G(rid + "_r", "REQUIRE", when, then, stage, **kw)]
+#|
+#|
+#|def C(rid, when, entry="E1", role="GRANT", then=None, stage="DECIDE", kind="ELIGIBILITY", **kw):
+#|    d = {"id": rid, "side": "code", "kind": kind, "role": role, "when": when, "then": then or PAY,
+#|         "context": kw.pop("context", None) or ctx(stage), "entry": entry}
+#|    d.update(kw)
+#|    return d
+#|
+#|
+#|def SET(term, value=None, expr=None):
+#|    e = {"type": "assign", "term": term}
+#|    if value is not None:
+#|        e["value"] = value
+#|    if expr is not None:
+#|        e["type"] = "compute"
+#|        e["expr"] = expr
+#|    return [e]
+#|
+#|
+#|def GS(rid, when, value=None, expr=None, term="T:AMT", stage="PAY", **kw):
+#|    return G(rid, "SET", when, SET(term, value, expr), stage, kind="CALCULATION", **kw)
+#|
+#|
+#|def CS(rid, when, value=None, expr=None, term="T:AMT", entry="E1", stage="PAY", **kw):
+#|    return C(rid, when, entry, "SET", SET(term, value, expr), stage, kind="CALCULATION", **kw)
+#|
+#|
+#|def W(pid, column, values, cond=True, stage="DECIDE", **kw):
+#|    d = {"id": pid, "column": column, "values": values, "cond": cond, "context": ctx(stage)}
+#|    d.update(kw)
+#|    return d
+#|
+#|
+#|def RD(rid, column, op, value=None, term="T:STAT", pred=None, **kw):
+#|    d = {"id": rid, "column": column, "op": op, "term": term,
+#|         "pred": pred or P(term, {"=": "=", "!=": "!=", "in": "in", "not_in": "not_in"}.get(op, op), value)}
+#|    if value is not None:
+#|        d["value"] = value
+#|    d.update(kw)
+#|    return d
+#|
+#|
+#|def PAIR(gterm, gval, cterm=None, cval=None, paths=()):
+#|    return {"guide": {"term": gterm, "value": gval},
+#|            "code": {"term": cterm or gterm, "value": gval if cval is None and cterm is None else cval,
+#|                     "paths": list(paths)}}
+#|
+#|
+#|PAYPAIR = PAIR("T:PAY", "Y")
+#|
+#|
+#|def _terms_used(x, out):
+#|    if isinstance(x, dict):
+#|        for k, v in x.items():
+#|            if k == "term" and isinstance(v, str):
+#|                out.add(v)
+#|            elif k == "depends_on" and isinstance(v, dict) and v.get("term"):
+#|                out.add(v["term"])
+#|            else:
+#|                _terms_used(v, out)
+#|        if "expr" in x:
+#|            _expr_terms(x["expr"], out)
+#|    elif isinstance(x, list):
+#|        for v in x:
+#|            _terms_used(v, out)
+#|
+#|
+#|def _expr_terms(e, out):
+#|    if isinstance(e, str) and e.startswith("T:"):
+#|        out.add(e)
+#|    elif isinstance(e, dict):
+#|        for a in e.get("args") or []:
+#|            _expr_terms(a, out)
+#|
+#|
+#|def bundle(rules, *, paths=(), reads=(), pairs=None, align=None, config=None, checks=None, extra_terms=()):
+#|    rules = [r for x in rules for r in (x if isinstance(x, list) else [x])]
+#|    used: set = set(extra_terms)
+#|    _terms_used([rules, list(paths), list(reads), pairs or []], used)
+#|    for r in reads:
+#|        used.add(r.get("term", "T:STAT"))
+#|    missing = sorted(t for t in used if t not in TERMS and t != PRG)
+#|    if missing:
+#|        raise KeyError(f"용어 정의 없음: {missing}")
+#|    d = {"format": "ir-case-1", "terms": [TERMS[t] for t in sorted(used) if t in TERMS], "rules": rules}
+#|    if paths:
+#|        d["paths"] = list(paths)
+#|    if reads:
+#|        d["reads"] = list(reads)
+#|    d["pairs"] = list(pairs) if pairs is not None else [PAYPAIR]
+#|    if align:
+#|        d["align"] = align
+#|    if config:
+#|        d["config"] = config
+#|    if checks:
+#|        d["checks"] = list(checks)
+#|    return d
+#|
+#|
+#|# ---------------------------------------------------------------- 정답
+#|def E(function, verdict, sub=None, warn=None, cx=None, value=None, excluded=None, notes=None):
+#|    d = {"function": function, "verdict": verdict}
+#|    if sub is not None:
+#|        d["subtype"] = sub
+#|    if warn is not None:
+#|        d["warnings"] = warn
+#|    if cx is not None:
+#|        d["counterexample"] = cx
+#|    if value is not None:
+#|        d["value"] = value
+#|    if excluded is not None:
+#|        d["excluded"] = excluded
+#|    if notes is not None:
+#|        d["notes"] = notes
+#|    return d
+#|
+#|
+#|def CX(what, entry=None, members=None, **self_values):
+#|    d = {"what": what}
+#|    if entry is not None:
+#|        d["entry"] = entry
+#|    if members is not None:
+#|        d["members"] = members
+#|    if self_values:
+#|        d["self"] = {k.replace("_", ":", 1): v for k, v in self_values.items()}
+#|    return d
+#|
+#|
+#|F = "T:PAY=Y@DECIDE"          # 기본 지급 함수 이름
+#|FA = "T:AMT@PAY"              # 기본 금액 함수 이름
+#|CLOSED = "폐쇄 세계 전제"
+#|ORDER = "상태 이탈 순서 전제"
+#|MANUAL_W = "수동 상태 변경 경로 있음"
+#|JOINT = "결합 해석"
+#|HOLD = "통합 대기(효과 정렬 미완)"
+#|OPAQUE = "미분류 조건 의존"
+#|
+#|CASE_FNS: dict = {}
+#|
+#|
+#|def case(n):
+#|    def deco(f):
+#|        CASE_FNS[n] = f
+#|        return f
+#|    return deco
+#|
+#|
+#|# ================================================================ 사례
+#|
+#|@case(1)
+#|def c1():
+#|    """지침 65세 이상(이상), 코드 65세 초과 → 좁음, 반례 본인 65세."""
+#|    return (bundle([*G2("g", AGE65), C("c", P("T:AGE", ">", 65))]),
+#|            [E(F, "좁음", warn=[], cx=CX("좁음", T_AGE=65))])
+#|
+#|
+#|@case(2)
+#|def c2():
+#|    """지침 1인 기준액 820,556, 코드 820,000, 자격에 기댐(depends_on) → 값 불일치."""
+#|    dep = {"depends_on": {"term": "T:PAY", "kind": "ELIGIBILITY"}}
+#|    return (bundle([*G2("g", AGE65, stage="PAY"), GS("a", True, 820556, **dep),
+#|                    C("c", AGE65, stage="PAY"), CS("ca", AGE65, 820000)]),
+#|            [E("T:PAY=Y@PAY", "일치", warn=[]), E(FA, "값 불일치", value={"E1": "값 불일치"})])
+#|
+#|
+#|@case(3)
+#|def c3():
+#|    """지침은 2025·2026년 기준액, 코드 기준 표에 2026년 행이 없음 → 2026년 영역은 지침만 정함."""
+#|    dep = {"depends_on": {"term": "T:PAY", "kind": "ELIGIBILITY"}}
+#|    y25, y26 = P("T:YEAR", "=", 2025), P("T:YEAR", "=", 2026)
+#|    return (bundle([*G2("g", AGE65, stage="PAY"), GS("a25", y25, 800000, **dep), GS("a26", y26, 820556, **dep),
+#|                    C("c", AGE65, stage="PAY"), CS("ca", AND(AGE65, y25), 800000)]),
+#|            [E("T:PAY=Y@PAY", "일치", warn=[]), E(FA, "지침만 정함", cx=CX("지침만 정함", T_YEAR=2026))])
+#|
+#|
+#|@case(4)
+#|def c4():
+#|    """산식 순서·반올림: 지침 floor(기준액 × 0.3, 10원), 코드 floor(기준액, 10원) × 0.3 → 표본점에서 다름(값 불일치)."""
+#|    dep = {"depends_on": {"term": "T:PAY", "kind": "ELIGIBILITY"}}
+#|    g = {"op": "floor", "args": [{"op": "*", "args": ["T:BASE", 0.3]}, -1]}
+#|    c = {"op": "*", "args": [{"op": "floor", "args": ["T:BASE", -1]}, 0.3]}
+#|    return (bundle([*G2("g", AGE65, stage="PAY"), GS("a", True, expr=g, **dep),
+#|                    C("c", AGE65, stage="PAY"), CS("ca", AGE65, expr=c)]),
+#|            [E("T:PAY=Y@PAY", "일치"), E(FA, "값 불일치", value={"E1": "값 불일치"})])
+#|
+#|
+#|@case(5)
+#|def c5():
+#|    """지침 65세 이상 ∧ 소득 ≤ 100, 코드 65세 이상만(소득 조건 누락) → 넓음."""
+#|    return (bundle([*G2("g", AND(AGE65, INC100)), C("c", AGE65)]),
+#|            [E(F, "넓음", warn=[], cx=CX("넓음", entry="E1", T_INC=101))])
+#|
+#|
+#|@case(6)
+#|def c6():
+#|    """지침 65세 이상, 코드 65세 이상 ∧ 소득 ≤ 100(조건 추가) → 좁음."""
+#|    return (bundle([*G2("g", AGE65), C("c", AND(AGE65, INC100))]),
+#|            [E(F, "좁음", warn=[], cx=CX("좁음", T_INC=101))])
+#|
+#|
+#|@case(7)
+#|def c7():
+#|    """지침은 65세 이상에게 지급(Y), 코드는 같은 영역에 보류(H) → 효과 다름."""
+#|    return (bundle([*G2("g", AGE65), C("c", AGE65, then=eff("T:PAY", "H"))], pairs=[PAIR("T:PAY", "Y")]),
+#|            [E(F, "효과 다름", notes=["코드 효과: T:PAY=H@DECIDE"])])
+#|
+#|
+#|@case(8)
+#|def c8():
+#|    """코드 값 의미 다름: 공통코드 정렬 뒤 코드의 장애 코드 'M'(경증)이 지침의 중증만과 다른 값 집합 → 넓음."""
+#|    return (bundle([*G2("g", P("T:DIS", "=", "S")), C("c", P("T:DIS", "in", ["M", "S"]))]),
+#|            [E(F, "넓음", cx=CX("넓음", T_DIS="M"))])
+#|
+#|
+#|@case(9)
+#|def c9():
+#|    """지침 함수에 짝지어진 코드 효과가 없음 → 미구현 후보."""
+#|    return (bundle([*G2("g", AGE65), C("c", AGE65, then=eff("T:OTHER", "Y"))], pairs=[PAIR("T:OTHER", "Y")]),
+#|            [E(F, "미구현 후보", sub=[]), E("code:T:OTHER=Y@DECIDE", "코드 단독")])
+#|
+#|
+#|@case(10)
+#|def c10():
+#|    """지침 (기초 ∨ 차상위)에 지급, 코드는 기초만 구현 → 좁음."""
+#|    g = OR(P("T:BAS", "=", "Y"), P("T:NEAR", "=", "Y"))
+#|    return (bundle([*G2("g", g), C("c", P("T:BAS", "=", "Y"))]),
+#|            [E(F, "좁음", cx=CX("좁음", T_BAS="N", T_NEAR="Y"))])
+#|
+#|
+#|@case(11)
+#|def c11():
+#|    """배치만 다름: 불리언 효과는 배치가 좁으면 진입점 좁음, 넓으면 넓음, 값 효과는 배치 값만 다르면 배치의 값 불일치."""
+#|    narrow = bundle([*G2("g", AGE65), C("on", AGE65, "ONLINE"), C("bt", P("T:AGE", ">=", 70), "BATCH")])
+#|    wide = bundle([*G2("g", AGE65), C("on", AGE65, "ONLINE"), C("bt", P("T:AGE", ">=", 60), "BATCH")])
+#|    dep = {"depends_on": {"term": "T:PAY", "kind": "ELIGIBILITY"}}
+#|    value = bundle([*G2("g", True, stage="PAY"), GS("a", True, 820556, **dep),
+#|                    C("c", True, stage="PAY"), CS("on", True, 820556, entry="ONLINE"),
+#|                    CS("bt", True, 820000, entry="BATCH")])
+#|    return ([narrow, wide, value],
+#|            [[E(F, "진입점 좁음", cx=CX("진입점 좁음", entry="BATCH", T_AGE=65))],
+#|             [E(F, "넓음", cx=CX("넓음", entry="BATCH"))],
+#|             [E("T:PAY=Y@PAY", "일치"),
+#|              E(FA, "값 불일치", value={"ONLINE": "일치", "BATCH": "값 불일치"})]])
+#|
+#|
+#|@case(12)
+#|def c12():
+#|    """같은 조건이 지침 두 장에 되풀이됨(소득 ≤ 100 ∧ 65세 ↔ 65세 ∧ 소득 ≤ 100) → 지침 쪽 증명 동치 병합."""
+#|    return (bundle([G("g1", "GRANT", AND(AGE65, INC100)), G("g2", "GRANT", AND(INC100, AGE65)),
+#|                    C("c", AND(AGE65, INC100))], checks=["merge"]),
+#|            [E("병합:guide", "합침", notes=["g1,g2"])])
+#|
+#|
+#|@case(13)
+#|def c13():
+#|    """지침 모순: 같은 대상에 대해 한 장은 지급, 다른 장은 같은 영역을 지급 제외(우선 관계 없음).
+#|    허용과 제외가 겹치는 영역은 EXCLUDE가 이기므로(§10.0.2) 지침 하한이 비고, 코드가 그 영역에 지급하면 넓음이다."""
+#|    return (bundle([G("g", "GRANT", AGE65), G("x", "EXCLUDE", AGE65), C("c", AGE65)]),
+#|            [E(F, "넓음", cx=CX("넓음", entry="E1"))])
+#|
+#|
+#|@case(14)
+#|def c14():
+#|    """수작업 규칙(target = MANUAL)은 미구현이 아니라 적용 제외."""
+#|    return (bundle([G("m", "GRANT", AGE65, target={"value": "MANUAL", "reason": "담당자 판단"})], pairs=[]),
+#|            [E("rule:m", "적용 제외", sub=["MANUAL"])])
+#|
+#|
+#|@case(15)
+#|def c15():
+#|    """연계 규칙(타 시스템 몫, target = EXTERNAL)은 적용 제외."""
+#|    return (bundle([G("x", "GRANT", AGE65, target={"value": "EXTERNAL", "reason": "연계 기관 판정"})], pairs=[]),
+#|            [E("rule:x", "적용 제외", sub=["EXTERNAL"])])
+#|
+#|
+#|@case(19)
+#|def c19():
+#|    """지침 조건이 여러 장에 흩어져 있음(GRANT 65세, 다른 장 REQUIRE 소득 ≤ 100) → 한 함수로 모여 결합 해석 일치."""
+#|    return (bundle([G("g", "GRANT", AGE65), G("r1", "REQUIRE", AGE65), G("r2", "REQUIRE", INC100),
+#|                    C("c", AND(AGE65, INC100))]),
+#|            [E(F, "일치", warn=[JOINT])])
+#|
+#|
+#|@case(20)
+#|def c20():
+#|    """범위 밖 전제(처리 구분)가 경로마다 다름: 신규 경로는 65세, 변경 경로는 70세 → 전제별로 따로 판정."""
+#|    new = [{"term": "T:PRCS", "op": "=", "value": "NEW", "category": "procedure", "confirmed_by": "profile"}]
+#|    chg = [{"term": "T:PRCS", "op": "=", "value": "CHG", "category": "procedure", "confirmed_by": "profile"}]
+#|    return (bundle([*G2("g", AGE65), C("cn", AGE65, "NEW", premises=new),
+#|                    C("cc", P("T:AGE", ">=", 70), "CHG", premises=chg)]),
+#|            [E(F + "[T:PRCS = CHG]", "좁음"), E(F + "[T:PRCS = NEW]", "일치")])
+#|
+#|
+#|@case(23)
+#|def c23():
+#|    """고시 값 대체: 기본 기준액 800,000을 고시 820,556이 대체(overrides), 코드 820,556 → 일치."""
+#|    dep = {"depends_on": {"term": "T:PAY", "kind": "ELIGIBILITY"}}
+#|    return (bundle([*G2("g", True, stage="PAY"), GS("a", True, 800000, **dep),
+#|                    GS("n", True, 820556, **dep, overrides=["a"], specificity="special"),
+#|                    C("c", True, stage="PAY"), CS("ca", True, 820556)]),
+#|            [E("T:PAY=Y@PAY", "일치"), E(FA, "일치", value={"E1": "일치"})])
+#|
+#|
+#|@case(24)
+#|def c24():
+#|    """사업을 정하지 못한 코드 효과(같은 쓰기 대상의 다른 맥락 없음) → 맥락 미상 목록."""
+#|    return (bundle([*G2("g", AGE65), C("c", AGE65),
+#|                    C("u", AGE65, "BATCH", then=eff("T:STOP", "Y"), context={"stage": "DECIDE"})]),
+#|            [E(F, "일치"), E("code:T:STOP=Y@DECIDE", "판단 불가", sub=["맥락 미상"])])
+#|
+#|
+#|@case(26)
+#|def c26():
+#|    """정렬되지 못한 업무 조건(미분류 원자)이 코드에 더해짐 → 판단 불가(미분류 조건 의존)."""
+#|    flag = OPQ("unknown", "rs.getString(\"GBN\") == \"1\"", source="sql:x.sel#GBN")
+#|    return (bundle([*G2("g", AGE65), C("c", AND(AGE65, flag))]),
+#|            [E(F, "판단 불가", sub=[OPAQUE])])
+#|
+#|
+#|@case(27)
+#|def c27():
+#|    """적용 대상이 좁은 특칙(중증 장애)이 일반 문턱(소득 ≤ 100)을 150으로 대체, 코드가 같음 → 일치."""
+#|    s = dict(population=P("T:DIS", "=", "S"), overrides=["g"], specificity="special")
+#|    sr = dict(population=P("T:DIS", "=", "S"), overrides=["gr"], specificity="special")
+#|    code = OR(AND(P("T:DIS", "=", "S"), P("T:INC", "<=", 150)), AND(P("T:DIS", "!=", "S"), INC100))
+#|    return (bundle([G("g", "GRANT", INC100), G("gr", "REQUIRE", INC100),
+#|                    G("s", "GRANT", P("T:INC", "<=", 150), **s), G("sr", "REQUIRE", P("T:INC", "<=", 150), **sr),
+#|                    C("c", code)]),
+#|            [E(F, "일치", excluded=[])])
+#|
+#|
+#|@case(28)
+#|def c28():
+#|    """예외의 예외: 65세 이상 지급, 시설 입소자는 제외, 다만 중증 장애 시설 입소자는 지급 → 코드가 같으면 하한 준수(GRANT만)."""
+#|    code = AND(AGE65, OR(P("T:FAC", "=", "N"), P("T:DIS", "=", "S")))
+#|    return (bundle([G("g", "GRANT", AGE65), G("x", "EXCEPTION", P("T:FAC", "=", "Y"), exception_of=["g"]),
+#|                    G("xx", "EXCEPTION", P("T:DIS", "=", "S"), exception_of=["x"]), C("c", code)]),
+#|            [E(F, "하한 준수")])
+#|
+#|
+#|@case(29)
+#|def c29():
+#|    """사업 수준 제외(시설 입소자는 사업 전체에서 제외)가 지급 함수에 상속, 코드는 시설 입소자도 지급 → 넓음."""
+#|    lvl = ctx("DECIDE", program_level=True)
+#|    return (bundle([*G2("g", AGE65), G("x", "EXCLUDE", P("T:FAC", "=", "Y"), then=eff("T:OTHER", "Y"), context=lvl),
+#|                    C("c", AGE65)]),
+#|            [E(F, "넓음", cx=CX("넓음", T_FAC="Y")), E("T:OTHER=Y@DECIDE", "미구현 후보")])
+#|
+#|
+#|@case(30)
+#|def c30():
+#|    """지침 값 구간 충돌(65세 이상 100, 70세 이상 200, 우선 관계 없음) → 충돌 영역은 제외하고 비교."""
+#|    dep = {"depends_on": {"term": "T:PAY", "kind": "ELIGIBILITY"}}
+#|    return (bundle([*G2("g", True, stage="PAY"), GS("a", AGE65, 100, **dep),
+#|                    GS("b", P("T:AGE", ">=", 70), 200, **dep), C("c", True, stage="PAY"), CS("ca", AGE65, 100)]),
+#|            [E("T:PAY=Y@PAY", "일치"), E(FA, "일치", excluded=["지침 값 구간 충돌"])])
+#|
+#|
+#|@case(31)
+#|def c31():
+#|    """REQUIRE만 있는 지침(소득 ≤ 100이어야 함), 코드 65세 ∧ 소득 ≤ 100 → 상한 준수."""
+#|    return (bundle([G("r", "REQUIRE", INC100), C("c", AND(AGE65, INC100))]),
+#|            [E(F, "상한 준수")])
+#|
+#|
+#|# ---------------------------------------------------------------- 쓰기
+#|
+#|def build(n):
+#|    inp, exp = CASE_FNS[n]()
+#|    return inp, exp
+#|
+#|
+#|def write():
+#|    changed = []
+#|    for n in sorted(CASE_FNS):
+#|        p = CASES / f"{n:03d}.json"
+#|        d = json.loads(p.read_text(encoding="utf-8"))
+#|        inp, exp = build(n)
+#|        lay = d["layers"]["ir"]
+#|        if lay.get("input") != inp or lay.get("expect") != exp:
+#|            lay["input"], lay["expect"] = inp, exp
+#|            p.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+#|            changed.append(n)
+#|    return changed
+#|
+#|
+#|if __name__ == "__main__":
+#|    print("다시 쓴 사례:", write())
 #@FILE tests/corpus/progress.json 9606a883ecee34a23572a4828444df596deadb0a6353f141f5f772a104ae9952
 #|{
 #| "about": "끝난 단계 목록. 사례의 층 표지 단계가 여기에 들면 그 층 시험은 통과해야 하고, 아니면 엄격한 예상 실패다(설계도 §18 M0).",
@@ -20034,11 +25432,11 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_corpus.py b32139f54c0ef8a000a4b2de75f842047888ccc35daa15a7c4c49679dfab686c
+#@FILE tests/test_corpus.py 4f6dc94672e13532472155b496445c1c52e08e0d5ba7cf14b22df63c0e397a29
 #|"""코퍼스 사례 시험(설계도 §13.2, §18 M0).
 #|
-#|사례마다 층·통과 단계 표지가 있다. 끝난 단계의 층은 정답과 같아야 하고, 끝나지 않은 단계의 층은
-#|엄격한 예상 실패다(예상 밖 통과는 실패). 엔진은 `rulekit.engine.corpus_runner.run(layer, input)`로 부른다.
+#|사례마다 층·통과 단계 표지가 있다. 입력·정답을 채운 층과 끝난 단계의 층은 정답과 같아야 하고, 끝나지 않은 단계의
+#|빈 층은 엄격한 예상 실패다(예상 밖 통과는 실패). 엔진은 `rulekit.engine.corpus_runner.run(layer, input)`로 부른다.
 #|"""
 #|import json
 #|import re
@@ -20051,7 +25449,7 @@ if __name__ == "__main__":
 #|DESIGN = HERE.parent / "docs" / "design.md"
 #|LAYERS = ("ir", "code", "guideline", "align", "db", "e2e", "report")
 #|STAGES = ("M0", "M1", "M1.5a", "M3.5", "M2", "M3", "M4", "M4.5", "M5", "M6", "M7", "M8", "M9", "M10", "M11")
-#|EXPECT_KEYS = ("verdict", "subtype", "warnings", "counterexample", "value", "notes")
+#|EXPECT_KEYS = ("function", "verdict", "subtype", "warnings", "counterexample", "value", "excluded", "notes")
 #|
 #|
 #|def load_cases():
@@ -20065,29 +25463,84 @@ if __name__ == "__main__":
 #|    return set(json.loads(PROGRESS.read_text(encoding="utf-8"))["done"])
 #|
 #|
+#|def flat_expects(exp):
+#|    """정답 목록을 펼친다: 사례 하나(객체), 함수별 목록, 변형별 목록의 목록."""
+#|    if exp is None:
+#|        return []
+#|    if isinstance(exp, dict):
+#|        return [exp]
+#|    out = []
+#|    for e in exp:
+#|        out.extend(flat_expects(e))
+#|    return out
+#|
+#|
+#|def _cx_match(want: dict, cx: dict) -> bool:
+#|    if "what" in want and cx.get("what") != want["what"]:
+#|        return False
+#|    if "entry" in want and cx.get("entry") != want["entry"]:
+#|        return False
+#|    members = cx["household"]["members"]
+#|    if "members" in want and len(members) != want["members"]:
+#|        return False
+#|    for t, v in (want.get("self") or {}).items():
+#|        if members[0]["values"].get(t, "없음") != v:
+#|            return False
+#|    return True
+#|
+#|
 #|def check_result(test, expect, got):
-#|    """정답 대조: 판정·하위 유형은 같아야 하고, 경고는 집합으로 같아야 한다. 확정 판정의 반례는 엔진이 다시 평가해 맞아야 한다."""
-#|    test.assertEqual(got.get("verdict"), expect["verdict"])
+#|    """정답 대조: 판정은 같고, 하위 유형·제외 사유·근거 메모는 정답에 적은 것이 다 있어야 하고, 경고는 집합으로 같다.
+#|    확정 판정의 반례는 엔진이 구체 가구로 다시 평가해 맞아야 하고, 정답에 적은 반례 모양(무엇·진입점·가구원 수·본인 값)이
+#|    반례 중 하나와 맞아야 한다."""
+#|    name = got.get("function")
+#|    test.assertEqual(got.get("verdict"), expect["verdict"], name)
 #|    if "subtype" in expect:
-#|        test.assertEqual(got.get("subtype"), expect["subtype"])
-#|    test.assertEqual(sorted(got.get("warnings", [])), sorted(expect.get("warnings", [])))
+#|        want = expect["subtype"] if isinstance(expect["subtype"], list) else [expect["subtype"]]
+#|        for w in want:
+#|            test.assertIn(w, got.get("subtypes", []), name)
+#|    test.assertEqual(sorted(got.get("warnings", [])), sorted(expect.get("warnings", [])), name)
 #|    if "value" in expect:
-#|        test.assertEqual(got.get("value"), expect["value"])
-#|    if expect.get("counterexample") is not None:
-#|        test.assertTrue(got.get("counterexample_ok"), "반례 재평가 실패")
+#|        test.assertEqual(got.get("value"), expect["value"], name)
+#|    for x in expect.get("excluded", []):
+#|        test.assertIn(x, got.get("excluded", []), name)
+#|    for x in expect.get("notes", []):
+#|        test.assertTrue(any(x in n for n in got.get("notes", [])), f"{name}: 근거 메모 {x!r} 없음")
+#|    cx = expect.get("counterexample")
+#|    if cx is not None:
+#|        test.assertTrue(got.get("counterexample_ok"), f"{name}: 반례 재평가 실패")
+#|        if isinstance(cx, dict):
+#|            test.assertTrue(any(_cx_match(cx, g) for g in got.get("counterexamples", [])),
+#|                            f"{name}: 반례 모양 {cx} 없음")
+#|
+#|
+#|def compare(test, expect, got):
+#|    if isinstance(expect, list) and expect and isinstance(expect[0], list):      # 변형별
+#|        test.assertIsInstance(got, list)
+#|        test.assertEqual(len(got), len(expect))
+#|        for e, g in zip(expect, got):
+#|            compare(test, e, g)
+#|        return
+#|    expects = expect if isinstance(expect, list) else [expect]
+#|    gots = got if isinstance(got, list) else [got]
+#|    if all("function" in e for e in expects):
+#|        by = {g.get("function"): g for g in gots}
+#|        test.assertEqual(sorted(by), sorted(e["function"] for e in expects), "결정 함수 목록")
+#|        for e in expects:
+#|            check_result(test, e, by[e["function"]])
+#|        return
+#|    test.assertEqual(len(gots), len(expects))
+#|    for e, g in zip(expects, gots):
+#|        check_result(test, e, g)
 #|
 #|
 #|def run_layer(test, case, layer):
 #|    spec = case["layers"][layer]
 #|    test.assertIsNotNone(spec["input"], "입력이 없다")
 #|    test.assertIsNotNone(spec["expect"], "정답이 없다")
-#|    from rulekit.engine import corpus_runner  # M1에서 생긴다
+#|    from rulekit.engine import corpus_runner
 #|    got = corpus_runner.run(layer, spec["input"])
-#|    expects = spec["expect"] if isinstance(spec["expect"], list) else [spec["expect"]]
-#|    gots = got if isinstance(got, list) else [got]
-#|    test.assertEqual(len(gots), len(expects))
-#|    for e, g in zip(expects, gots):
-#|        check_result(test, e, g)
+#|    compare(test, spec["expect"], got)
 #|
 #|
 #|class CorpusFormatTest(unittest.TestCase):
@@ -20104,8 +25557,7 @@ if __name__ == "__main__":
 #|                self.assertIn(layer, LAYERS, c["id"])
 #|                self.assertIn(spec["stage"], STAGES, c["id"])
 #|                self.assertEqual(set(spec), {"stage", "input", "expect"}, c["id"])
-#|                exp = spec["expect"]
-#|                for e in (exp if isinstance(exp, list) else [exp] if exp else []):
+#|                for e in flat_expects(spec["expect"]):
 #|                    self.assertIn("verdict", e, c["id"])
 #|                    self.assertLessEqual(set(e), set(EXPECT_KEYS), c["id"])
 #|
@@ -20124,6 +25576,22 @@ if __name__ == "__main__":
 #|            self.assertEqual(cases[n], design[n], n)
 #|
 #|
+#|class CorpusBuilderTest(unittest.TestCase):
+#|    """사례 JSON의 IR층이 만드는 스크립트(corpus/ir_cases.py)의 결과와 같아야 한다(손으로 고친 JSON 방지)."""
+#|
+#|    def test_ir_cases_match_builder(self):
+#|        try:
+#|            from tests.corpus import ir_cases
+#|        except ImportError:
+#|            self.skipTest("만드는 스크립트가 없는 설치(반입본)")
+#|        cases = dict((c["id"], c) for _, c in load_cases())
+#|        for n in sorted(ir_cases.CASE_FNS):
+#|            inp, exp = ir_cases.build(n)
+#|            lay = cases[n]["layers"]["ir"]
+#|            self.assertEqual(lay["input"], inp, n)
+#|            self.assertEqual(lay["expect"], exp, n)
+#|
+#|
 #|class CorpusCaseTest(unittest.TestCase):
 #|    """사례·층마다 시험 하나. 이름: test_case_NNN_<layer>."""
 #|
@@ -20140,7 +25608,8 @@ if __name__ == "__main__":
 #|        for layer, spec in case["layers"].items():
 #|            fn = _make(case, layer)
 #|            fn.__doc__ = f"{case['id']} [{layer} {spec['stage']}] {case['spec'][:60]}"
-#|            if spec["stage"] not in done:
+#|            filled = spec["input"] is not None and spec["expect"] is not None
+#|            if spec["stage"] not in done and not filled:
 #|                fn = unittest.expectedFailure(fn)
 #|            setattr(CorpusCaseTest, f"test_case_{case['id']:03d}_{layer}", fn)
 #|

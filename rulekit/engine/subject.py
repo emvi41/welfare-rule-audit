@@ -87,6 +87,16 @@ class Household:
                 "house": {k: (None if v is BOTTOM else v) for k, v in self.house},
                 "atoms": dict(self.atoms)}
 
+    @classmethod
+    def from_json(cls, d) -> "Household":
+        """`to_json`의 역. None은 값 없음(⊥)이다(반례 재평가용)."""
+        def vals(m):
+            return tuple(sorted(((k, BOTTOM if v is None else v) for k, v in (m or {}).items()), key=lambda kv: kv[0]))
+        members = tuple(Member(m.get("rel"), vals(m.get("values"))) for m in d.get("members") or [])
+        if not members:
+            raise SubjectError("가구에 본인이 없음")
+        return cls(members, vals(d.get("house")), tuple(sorted((d.get("atoms") or {}).items())))
+
 
 def _member_pred(p: Pred, v, side, terms) -> bool:
     """한 사람의 값 v에 대해 술어(주체 무시)를 쪽의 의미로 평가한다. 코드는 참 집합(⊥은 is_null만 참)."""

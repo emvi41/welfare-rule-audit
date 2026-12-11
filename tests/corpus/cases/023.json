@@ -4,8 +4,174 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AMT",
+      "domain": "money"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": true,
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": true,
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "a",
+      "side": "guide",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": true,
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 800000
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "depends_on": {
+       "term": "T:PAY",
+       "kind": "ELIGIBILITY"
+      }
+     },
+     {
+      "id": "n",
+      "side": "guide",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": true,
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 820556
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "depends_on": {
+       "term": "T:PAY",
+       "kind": "ELIGIBILITY"
+      },
+      "overrides": [
+       "a"
+      ],
+      "specificity": "special"
+     },
+     {
+      "id": "c",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": true,
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     },
+     {
+      "id": "ca",
+      "side": "code",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": true,
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 820556
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@PAY",
+     "verdict": "일치"
+    },
+    {
+     "function": "T:AMT@PAY",
+     "verdict": "일치",
+     "value": {
+      "E1": "일치"
+     }
+    }
+   ]
   },
   "guideline": {
    "stage": "M6",
