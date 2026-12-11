@@ -1660,9 +1660,8 @@ class CodeSide:
                         mode, table = "row", r["table"]
                     k = canon_json([cond_to_json(p), keys, cur, of_path, mode])
                     g = groups.setdefault(k, {"pred": p, "keys": keys, "current": cur, "of_path": of_path, "mode": mode,
-                                              "column": self._col_of(p.term, table), "rules": []})
-                    if rid not in g["rules"]:
-                        g["rules"].append(rid)
+                                              "column": self._col_of(p.term, table), "rules": set()})
+                    g["rules"].add(rid)                      # 집합: 큰 묶음에서 목록 검사가 제곱 시간이 됨
         out = []
         for i, (_, g) in enumerate(sorted(groups.items()), 1):
             p = g["pred"]
