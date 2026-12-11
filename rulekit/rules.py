@@ -283,8 +283,10 @@ def check(rule: dict, *, dictionary: T.Dictionary, fragments: dict, atom_ids, cf
                 p.append(f"atoms[{i}].value_ref(db)에 table·column이 필요합니다")
             if ref.get("kind") == "item" and not ref.get("item"):
                 p.append(f"atoms[{i}].value_ref(item)에 item이 필요합니다")
-            if ref.get("kind") not in ("db", "item", "expr"):
-                p.append(f"atoms[{i}].value_ref.kind는 db·item·expr 중 하나입니다")
+            if ref.get("kind") not in ("db", "item", "expr", "table"):
+                p.append(f"atoms[{i}].value_ref.kind는 db·item·expr·table 중 하나입니다")
+            if ref.get("kind") == "table":
+                p += table_problems(ref, f"atoms[{i}].value_ref", dictionary)
             if "multiplier" in ref:
                 try:
                     if Fraction(str(ref["multiplier"])) <= 0:
@@ -319,6 +321,43 @@ def check(rule: dict, *, dictionary: T.Dictionary, fragments: dict, atom_ids, cf
             p.append("timing은 {basis(용어 ID), from, until, deadline}입니다")
         elif tm.get("basis") and not dictionary.known(str(tm["basis"])):
             p.append(f"timing.basis 용어 {tm['basis']}가 사전에 없습니다")
+    return p
+
+
+def table_problems(ref: dict, where: str, dictionary) -> list[str]:
+    """A guideline value table (re-review K2): one rule with its values by key, e.g. 선정기준액 by 가구원수 and
+    연도. {"kind": "table", "keys": [term IDs], "constants": {term ID: value for the whole table},
+    "rows": [{"key": {term ID: value}, "value": number}], "unit": "원"}. Each row names every key that is not a
+    constant, once."""
+    p = []
+    keys = ref.get("keys") or []
+    consts = ref.get("constants") or {}
+    rows = ref.get("rows") or []
+    if not isinstance(keys, list) or not keys:
+        p.append(f"{where}.keys(조회 키 용어 ID 목록)가 필요합니다")
+        return p
+    for k in list(keys) + list(consts):
+        if not dictionary.known(str(k)):
+            p.append(f"{where}의 키 용어 {k}가 사전에 없습니다")
+    if set(consts) - set(keys):
+        p.append(f"{where}.constants의 {sorted(set(consts) - set(keys))}는 keys에 없습니다")
+    need = set(keys) - set(consts)
+    if not rows:
+        p.append(f"{where}.rows가 없습니다")
+    seen = set()
+    for j, r in enumerate(rows):
+        key = (r or {}).get("key") or {}
+        if set(key) != need:
+            p.append(f"{where}.rows[{j}].key는 {sorted(need)}를 하나씩 가져야 합니다: {sorted(key)}")
+            continue
+        sig = tuple(sorted((k, str(v)) for k, v in key.items()))
+        if sig in seen:
+            p.append(f"{where}.rows[{j}]: 같은 키의 행이 둘입니다 {dict(sig)}")
+        seen.add(sig)
+        try:
+            Fraction(str(r.get("value")).replace(",", ""))
+        except (ValueError, ZeroDivisionError):
+            p.append(f"{where}.rows[{j}].value가 수가 아닙니다: {r.get('value')!r}")
     return p
 
 

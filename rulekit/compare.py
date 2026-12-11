@@ -193,6 +193,191 @@ def compare_atom(d, ga, ca, snap):
     return diffs, [], {"guideline": gprov, "code": cprov}
 
 
+# ----- value tables (re-review K2): one guideline rule, its values by key; two layers against the code
+_YEAR_NAME = re.compile(r"(?:^|_)(?:YR|YEAR|YY|YYYY|BSYR)(?:$|_)", re.I)
+_YEAR_WORD = re.compile(r"연도|년도")
+
+
+def year_evidence(d, column: str) -> dict | None:
+    """Whether a criteria-table column is its year, and why: a dictionary term or standard words naming
+    연도 are certain; a column-name pattern alone (…_YR) is a candidate a person confirms."""
+    r = d.resolve(column)
+    if r.get("id") and _YEAR_WORD.search(r.get("name") or ""):
+        return {"column": column, "by": "용어", "term": r["id"], "name": r.get("name"), "certain": True}
+    if r.get("composed_name") and _YEAR_WORD.search(r["composed_name"]):
+        return {"column": column, "by": "표준단어 조합", "name": r["composed_name"], "certain": True}
+    if _YEAR_NAME.search(column):
+        return {"column": column, "by": "컬럼명 패턴", "certain": False}
+    return None
+
+
+def _is_year_item(d, tid) -> bool:
+    t = d.terms.get(_canon(d, tid)) or {}
+    return bool(_YEAR_WORD.search(t.get("name") or ""))
+
+
+def _sig(key: dict) -> str:
+    return ", ".join(f"{k}={v}" for k, v in sorted((str(k), str(v)) for k, v in key.items()))
+
+
+def _table_rows(d, ref):
+    consts = {_canon(d, k): v for k, v in (ref.get("constants") or {}).items()}
+    rows = []
+    for r in ref.get("rows") or []:
+        key = {_canon(d, k): v for k, v in (r.get("key") or {}).items()}
+        rows.append({"key": key, "full": key | consts, "value": r.get("value")})
+    return rows, consts
+
+
+def compare_table(d, ga, ca, snap) -> dict:
+    """A guideline value-table atom against one code atom.
+
+    Code that reads the value from a criteria table (value_ref db; the query returns the amount for Java to
+    compare, or the WHERE compares it itself) is compared in two layers: the structure (item, operator, the
+    set of lookup keys) and the values (every table row against the read-only snapshot row with the same
+    key, with its query date). A hardcoded branch (a literal under context.when 가구원수=1) is compared with
+    the one row its when-values name."""
+    ref = ga["value_ref"]
+    unit = ref.get("unit") or ga.get("unit", "")
+    rows, consts = _table_rows(d, ref)
+    keys = {_canon(d, k) for k in ref.get("keys") or []}
+    out = {"layer": {}, "differences": [], "unresolved": [], "rows": [], "covered_rows": []}
+    cref = ca.get("value_ref") or {}
+    if cref.get("kind") != "db":
+        # hardcoded branch: the code's when-values pick the row
+        cw = _when(d, ca)
+        for k, v in consts.items():
+            if k in cw and str(cw[k]) != str(v):
+                out["excluded"] = f"코드 분기의 {k}={cw[k]}는 지침 표의 {k}={v}가 아닙니다"
+                return out
+        need = keys - set(consts)
+        if not need <= set(cw):
+            out["differences"].append({"field": "조회 키", "guideline": sorted(keys), "code": sorted(cw),
+                                       "note": "지침은 키별 값, 코드 분기는 그 키로 나뉘지 않습니다"})
+            return out
+        want = {k: cw[k] for k in need}
+        row = next((r for r in rows if all(str(r["key"][k]) == str(want[k]) for k in need)), None)
+        if row is None:
+            out["unresolved"].append({"side": "guideline", "reason": f"지침 표에 {_sig(want)} 행이 없습니다",
+                                      "ref": {"kind": "table"}})
+            return out
+        ga2 = {k: v for k, v in ga.items() if k != "value_ref"} | {"value": row["value"], "unit": unit}
+        ga2["context"] = {"when": [{"item": k, "value": v} for k, v in row["full"].items()]}
+        dd, un, prov = compare_atom(d, ga2, ca, snap)
+        out["differences"] += [x | {"table_row": _sig(row["full"])} for x in dd]
+        out["unresolved"] += un
+        out["rows"].append({"key": _sig(row["full"]), "guideline": str(row["value"]), "code": str(ca.get("value")),
+                            "same": not dd and not un})
+        if not un:
+            out["covered_rows"].append(_sig(row["key"]))
+        return out
+    # structure layer
+    table, column = cref.get("table", ""), cref.get("column", "")
+    code_items, code_lits = {}, {}
+    for col, v in (cref.get("key") or {}).items():
+        if isinstance(v, dict) and v.get("item"):
+            code_items[_canon(d, v["item"])] = col
+        else:
+            code_lits[col] = v
+    struct = {"item": [_canon(d, ga.get("item")), _canon(d, ca.get("item"))], "op": [ga.get("op"), ca.get("op")],
+              "guideline_keys": sorted(keys), "code_keys": code_items, "code_fixed_keys": code_lits}
+    snap_rows = [r for r in snap.rows if r.get("table", "").upper() == table.upper()
+                 and r.get("column", "").upper() == column.upper()]
+    snap_cols = sorted({k.upper() for r in snap_rows for k in (r.get("key") or {})})
+    years = [e for e in (year_evidence(d, c) for c in snap_cols) if e]
+    struct["year_columns"] = years
+    dropped = set()
+    for k in sorted(keys - set(code_items)):
+        if k in consts and _is_year_item(d, k):
+            fixed = [c for c in code_lits if any(e["column"] == c.upper() for e in years)]
+            if fixed:
+                if any(str(code_lits[c]) != str(consts[k]) for c in fixed):
+                    out["differences"].append({"field": "연도", "guideline": consts[k],
+                                               "code": {c: code_lits[c] for c in fixed}})
+                dropped.add(k)
+                continue
+            certain = [e for e in years if e["certain"]]
+            if certain:
+                out["differences"].append({"field": "조회 키", "item": k, "guideline": sorted(keys),
+                                           "code": sorted(code_items),
+                                           "note": f"기준 테이블에 연도 컬럼 {certain[0]['column']}이 있는데 코드 조회 키에 없습니다",
+                                           "evidence": certain})
+            elif years:
+                out["unresolved"].append({"side": "code", "reason": "연도 컬럼 후보가 이름 패턴뿐입니다(사람 확인)",
+                                          "ref": {"kind": "db", "table": table, "evidence": years}})
+            else:
+                struct["year_independent"] = {"item": k, "evidence": f"스냅샷 키 컬럼 {snap_cols}에 연도 컬럼 없음"}
+            dropped.add(k)
+            continue
+        out["differences"].append({"field": "조회 키", "item": k, "guideline": sorted(keys),
+                                   "code": sorted(code_items), "note": "지침 표의 키가 코드 조회 키에 없습니다"})
+        dropped.add(k)
+    for k in sorted(set(code_items) - keys):
+        out["differences"].append({"field": "조회 키", "item": k, "guideline": sorted(keys), "code": sorted(code_items),
+                                   "note": "코드가 지침 표에 없는 키로 값을 나눕니다"})
+    if _canon(d, ga.get("item")) != _canon(d, ca.get("item")):
+        out["differences"].append({"field": "항목", "guideline": ga.get("item"), "code": ca.get("item")})
+    out["layer"]["structure"] = struct
+    # value layer: every guideline row against the snapshot row with the same key
+    seen_keys = []
+    for r in rows:
+        keycols = {code_items[k]: v for k, v in r["full"].items() if k in code_items} | code_lits
+        seen_keys.append({c.upper(): str(v) for c, v in keycols.items()})
+        gv, gu = _num(r["value"], unit)
+        hits = snap.lookup(table, column, keycols)
+        if len(hits) != 1:
+            why = "스냅샷에 행이 없습니다" if not hits else f"행이 {len(hits)}개입니다"
+            out["unresolved"].append({"side": "code", "reason": why, "table_row": _sig(r["full"]),
+                                      "ref": {"kind": "db", "table": table, "column": column, "key": keycols}})
+            out["rows"].append({"key": _sig(r["full"]), "guideline": str(r["value"]), "code": None, "same": None})
+            continue
+        cv, cu = _num(hits[0].get("value"), cref.get("unit", unit))
+        row = {"key": _sig(r["full"]), "guideline": str(r["value"]), "code": str(hits[0].get("value")),
+               "queried_at": hits[0].get("queried_at")}
+        rows_b = boundary_test(ga.get("op"), gv, ca.get("op"), cv, gu or cu) if gv is not None and cv is not None else None
+        if rows_b is None:
+            same = ga.get("op") == ca.get("op") and gv == cv
+        else:
+            same = not rows_b
+        row["same"] = same
+        out["rows"].append(row)
+        if not same:
+            out["differences"].append({"field": "값" if gv != cv else "경계", "table_row": _sig(r["full"]),
+                                       "guideline": [ga.get("op"), str(gv)], "code": [ca.get("op"), str(cv)],
+                                       **({"sample": rows_b[0]} if rows_b else {})})
+        out["covered_rows"].append(_sig(r["key"]))
+    # rows the database holds for the same fixed keys (e.g. the same year) that the guideline table has not
+    fixed = {code_items[k].upper(): str(v) for k, v in consts.items() if k in code_items}
+    fixed |= {c.upper(): str(v) for c, v in code_lits.items()}
+    extra = []
+    for r in snap_rows:
+        rk = {k.upper(): str(v) for k, v in (r.get("key") or {}).items()}
+        if all(rk.get(c) == v for c, v in fixed.items()) and not any(
+                all(rk.get(c) == v for c, v in sk.items()) for sk in seen_keys):
+            extra.append({"key": r.get("key"), "value": r.get("value"), "queried_at": r.get("queried_at")})
+    out["layer"]["values"] = {"rows": len(rows), "compared": sum(1 for x in out["rows"] if x["same"] is not None),
+                              "differing": sum(1 for x in out["rows"] if x["same"] is False),
+                              "queried_at": sorted({x.get("queried_at") for x in out["rows"] if x.get("queried_at")}),
+                              "db_rows_not_in_guideline": extra}
+    return out
+
+
+def table_rows_missing(d, g, pairs) -> dict:
+    """Value-table rows that no code rule met (hardcoded branches for 1~6 of a 1~7 table): {atom: [rows]}."""
+    out = {}
+    for gi, ga in enumerate(g.get("atoms", []) or []):
+        if (ga.get("value_ref") or {}).get("kind") != "table":
+            continue
+        tables = [t for p in pairs for t in p.get("table", []) if t["guideline_atom"] == gi]
+        if not tables:
+            continue
+        covered = {r for t in tables for r in t["covered_rows"]}
+        left = [_sig(r["key"]) for r in _table_rows(d, ga["value_ref"])[0] if _sig(r["key"]) not in covered]
+        if left:
+            out[gi] = left
+    return out
+
+
 NEGATE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "=": "!=", "!=": "=", "in": "not_in", "not_in": "in",
           "exists": "not_exists", "not_exists": "exists"}
 
@@ -237,9 +422,18 @@ def compare_pair(d, g, c, snap) -> dict:
                                   "ref": {"kind": "effect"}})
         out["verdict"] = "판단 불가"
         return out
+    out["excluded_pairs"], out["table"] = [], []
     for gi, ga in enumerate(g.get("atoms", []) or []):
         for ci, ca in c_atoms:
             if _match_score(d, ga, ca) < 0:
+                continue
+            # the same when-key with another value (가구원수=1 against a 가구원수=2 branch) is another case of the
+            # rule, not a difference: the pair is left out (re-review K2)
+            gw, cw = _when(d, ga), _when(d, ca)
+            clash = sorted(k for k in gw if k in cw and str(gw[k]) != str(cw[k]))
+            if clash:
+                out["excluded_pairs"].append({"guideline_atom": gi, "code_atom": ci,
+                                              "when": {k: [gw[k], cw[k]] for k in clash}})
                 continue
             if rel == "opposite":
                 if ca.get("op") not in NEGATE:
@@ -247,6 +441,21 @@ def compare_pair(d, g, c, snap) -> dict:
                                               "ref": {"kind": "effect"}, "guideline_atom": gi, "code_atom": ci})
                     continue
                 ca = dict(ca, op=NEGATE[ca["op"]])
+            if (ga.get("value_ref") or {}).get("kind") == "table":
+                t = compare_table(d, ga, ca, snap)
+                if t.get("excluded"):
+                    out["excluded_pairs"].append({"guideline_atom": gi, "code_atom": ci, "reason": t["excluded"]})
+                    continue
+                out["table"].append({"guideline_atom": gi, "code_atom": ci, "layer": t["layer"], "rows": t["rows"],
+                                     "covered_rows": t["covered_rows"]})
+                out["values"].append({"guideline_atom": gi, "code_atom": ci, "values": {"kind": "table"},
+                                      "negated": rel == "opposite"})
+                out["differences"] += [x | {"guideline_atom": gi, "code_atom": ci, "code_rule": c["rule_id"]}
+                                       for x in t["differences"]]
+                out["unresolved"] += [u | {"guideline_atom": gi, "code_atom": ci} for u in t["unresolved"]]
+                if not t["differences"] and not t["unresolved"]:
+                    out["matched_atoms"].append(gi)
+                continue
             dd, un, prov = compare_atom(d, ga, ca, snap)
             out["values"].append({"guideline_atom": gi, "code_atom": ci, "values": prov, "negated": rel == "opposite"})
             if un:
@@ -325,13 +534,13 @@ def run(work, allow_incomplete: bool = False) -> dict:
                 verdicts[-1]["ocr_quality"] = held
             continue
         pairs = [compare_pair(d, g, c_by_id[cid], snap) for cid in cands]
-        if all(p["verdict"] == "다른 효과" for p in pairs):
+        if all(p["verdict"] in ("다른 효과", "대응 원자 없음") for p in pairs):
             impl = g.get("implementability")
             v = ("미구현 후보" if impl in ("SYSTEM", "PARTIAL_SYSTEM") and g.get("modality") != "PERMISSION"
                  else "판단 불가(구현 가능성 미확정)" if impl in ("UNKNOWN", None) else "적용 제외(재량·비시스템, 구현 없음)")
             verdicts.append(row | {"verdict": v, "code_rules": cands, "pairs": pairs,
                                    **({"scope_searched": searched} if v == "미구현 후보" else {}),
-                                   "note": "같은 항목을 쓰는 코드 규칙은 있으나 모두 다른 효과를 정합니다"}
+                                   "note": "같은 항목을 쓰는 코드 규칙은 있으나 모두 다른 효과를 정하거나 다른 조건 값(분기)입니다"}
                             | ({"ocr_quality": held} if held else {}))
             continue
         diffs = [x for p in pairs for x in p["differences"]]
@@ -340,14 +549,17 @@ def run(work, allow_incomplete: bool = False) -> dict:
         touched = {v["guideline_atom"] for p in pairs for v in p["values"]} | {
             u.get("guideline_atom") for p in pairs for u in p["unresolved"]}
         missing = [gi for gi in range(len(g.get("atoms", []) or [])) if gi not in touched]
+        missing_rows = table_rows_missing(d, g, pairs)
         if diffs:
             v = "불일치"  # one contradicting code rule is enough; another one agreeing does not hide it
         elif unresolved:
             v = "판단 불가(기준값 미확보)" if any(u["ref"].get("kind") == "db" for u in unresolved) else "판단 불가(값 미확정)"
-        elif missing:
+        elif missing or missing_rows:
             v = "부분 구현"
         else:
             v = "일치"
+        if missing_rows:
+            row["missing_table_rows"] = missing_rows
         if held and v in ("일치", "불일치", "부분 구현"):
             row["verdict_before_ocr_gate"] = v
             v = "판단 불가(OCR 품질 미달 " + ", ".join(f"p.{q['page']}" for q in held) + ")"
