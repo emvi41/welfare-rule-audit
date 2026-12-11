@@ -560,7 +560,10 @@
    "expect": [
     {
      "function": "T:INV=Y@INVESTIGATE",
-     "verdict": "일치"
+     "verdict": "판단 불가",
+     "subtype": [
+      "미분류 조건 의존"
+     ]
     },
     {
      "function": "T:PAY=Y@DECIDE",
@@ -568,6 +571,22 @@
      "subtype": [
       "단계 간 미해석"
      ]
+    },
+    {
+     "function": "code:T:STAT=01@INVESTIGATE",
+     "verdict": "코드 단독"
+    },
+    {
+     "function": "code:T:STAT=09@INVESTIGATE",
+     "verdict": "코드 단독"
+    },
+    {
+     "function": "code:T:STAT=N@INVESTIGATE",
+     "verdict": "코드 단독"
+    },
+    {
+     "function": "code:T:STAT=Y@INVESTIGATE",
+     "verdict": "코드 단독"
     }
    ]
   }

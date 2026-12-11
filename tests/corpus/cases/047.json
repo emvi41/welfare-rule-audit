@@ -152,8 +152,203 @@
   },
   "code": {
    "stage": "M4",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "code-1",
+    "glossary": [
+     {
+      "id": "T:AGE",
+      "domain": "int",
+      "physical": [
+       "AGE"
+      ]
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ],
+      "physical": [
+       "PAY_YN"
+      ],
+      "meanings": {
+       "Y": "지급",
+       "N": "미지급",
+       "H": "보류"
+      }
+     }
+    ],
+    "profile": {
+     "map_getters": [
+      "get",
+      "getString",
+      "getInt",
+      "getValue"
+     ],
+     "value_preserving_calls": [
+      "Integer.parseInt",
+      "String.valueOf",
+      "Double.parseDouble"
+     ],
+     "row_binding": {
+      "applicant_keys": [
+       "APPL_ID"
+      ],
+      "member_tables": [
+       {
+        "table": "HH_MEMBER",
+        "relation": "REL_CD",
+        "self_codes": [
+         "0"
+        ],
+        "membership": [
+         "DEL_YN = 'N'"
+        ],
+        "relations": {
+         "1": "spouse",
+         "3": "child"
+        },
+        "single": [
+         "spouse"
+        ]
+       }
+      ]
+     },
+     "menu": {
+      "ui/PayA.clx": {
+       "stage": "DECIDE",
+       "program": "T:PRG"
+      },
+      "ui/PayB.clx": {
+       "stage": "DECIDE",
+       "program": "T:PRG"
+      }
+     },
+     "mybatis": {
+      "dao_methods": [
+       {
+        "type": "CommonDao",
+        "method": "selectOne",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "selectList",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "insert",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "update",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "delete",
+        "arg": 0
+       }
+      ]
+     }
+    },
+    "code": {
+     "files": {
+      "ui/PayA.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/pay0.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+      "ui/PayA.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+      "server/PayACtr.java": "public class PayACtr {\n    private final PayAService service;\n\n    public PayACtr(PayAService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/pay0.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+      "server/PayAService.java": "public class PayAService {\n    private final CommonDao commonDao;\n\n    public PayAService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"PayA.decide\", param);\n    }\n}\n",
+      "mappers/PayA.xml": "<mapper namespace=\"PayA\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND AGE &gt;= 65 AND EXISTS (SELECT 1 FROM GBN_A G WHERE G.APPL_ID = ELDER_APPL.APPL_ID AND G.GBN = '1')\n  </update>\n</mapper>\n",
+      "ui/PayB.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/pay1.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+      "ui/PayB.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+      "server/PayBCtr.java": "public class PayBCtr {\n    private final PayBService service;\n\n    public PayBCtr(PayBService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/pay1.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+      "server/PayBService.java": "public class PayBService {\n    private final CommonDao commonDao;\n\n    public PayBService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"PayB.decide\", param);\n    }\n}\n",
+      "mappers/PayB.xml": "<mapper namespace=\"PayB\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND AGE &gt;= 65 AND EXISTS (SELECT 1 FROM GBN_B G WHERE G.APPL_ID = ELDER_APPL.APPL_ID AND G.GBN = '1')\n  </update>\n</mapper>\n"
+     }
+    },
+    "guide": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     }
+    ],
+    "alignment": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y"
+      }
+     }
+    ],
+    "checks": [
+     "merge"
+    ],
+    "db": {
+     "tables": [
+      {
+       "table": "GBN_A",
+       "keys": [
+        "APPL_ID"
+       ],
+       "columns": [
+        {
+         "name": "APPL_ID"
+        },
+        {
+         "name": "GBN"
+        }
+       ]
+      },
+      {
+       "table": "GBN_B",
+       "keys": [
+        "APPL_ID"
+       ],
+       "columns": [
+        {
+         "name": "APPL_ID"
+        },
+        {
+         "name": "GBN"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "function": "병합:code",
+     "verdict": "합치지 않음"
+    }
+   ]
   }
  }
 }

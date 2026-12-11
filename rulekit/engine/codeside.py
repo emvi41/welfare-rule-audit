@@ -738,7 +738,8 @@ class CodeSide:
             mt = self.members[info["table"]]
             single = role is not None and (role[0] == "self" or (role[1].split(":", 1)[-1] in
                                                                 {str(x) for x in mt.get("single") or ()}))
-            return Atom("unknown", col, self._row_origin(stmt, [col], role[1] if role else "member", sel), side="code",
+            org = self._row_origin(info["table"], [col], role[1] if role else "member", sel)
+            return Atom("unknown", col, org, side="code",
                         reason=None if single and not info["rownum"] and self._member_def_ok(info) else "행 미결정")
         return self._lookup_atom(info, stmt, col, [col], sel)
 
@@ -816,7 +817,8 @@ class CodeSide:
         m = re.fullmatch(r"\s*[#$]\{\s*([\w.]+)[^}]*\}\s*", text)
         return m.group(1) if m else None
 
-    def _resolver(self, trail, site, rowsel_keys):
+    def _resolver(self, trail, site, rowsel_keys, table=None, select=()):
+        """table을 주면 용어가 아닌 열의 원자는 그 테이블의 신청자 행(행 선택 select) 출처로 만든다(§6)."""
         cs = self
 
         class R(sql3.Resolver):
@@ -830,6 +832,12 @@ class CodeSide:
 
             def exists(self, body, neg):
                 return cs._exists(trail, site, body)
+
+            def origin(self, text):
+                cols = cs._cols(text)
+                if table is None or not cols:
+                    return None
+                return cs._row_origin(table, cols, "self", select)
         return R(site=site)
 
     # ---------------------------------------------------------------- 하위 질의·가구원 주체(§9.6)
@@ -918,9 +926,9 @@ class CodeSide:
                 return None
         return R(site=site)
 
-    def _row_origin(self, site, cols, role, select=()):
-        src = site if site.startswith("sql:") else f"sql:{site}"
-        return Origin(f"{src}#{','.join(sorted(set(cols))) or '*'}", RowBinding(role, tuple(select)))
+    def _row_origin(self, table, cols, role, select=()):
+        """출처 = 테이블 열 + 행 결속(행 역할·행 선택 술어, §6). 같은 열·같은 행이면 문장이 달라도 같은 원자다."""
+        return Origin(f"table:{table}.{','.join(sorted(set(cols))) or '*'}", RowBinding(role, tuple(select)))
 
     @staticmethod
     def _cols(text):
@@ -942,15 +950,16 @@ class CodeSide:
         rest = " AND ".join(info["rest"])
         text = "EXISTS(" + (rest or "*") + ")"
         if not self._member_def_ok(info):
-            return Atom("unknown", text, self._row_origin(site, self._cols(rest), rrole, info["member"]), side="code",
-                        reason="구성원 정의 다름")
+            return Atom("unknown", text, self._row_origin(info["table"], self._cols(rest), rrole, info["member"]),
+                        side="code", reason="구성원 정의 다름")
         if not info["rest"]:
             return TRUE if subj in ("self", "any") else Exists(rrole)
-        res = self._member_resolver(trail, site, subj, lambda t: self._row_origin(site, self._cols(t), rrole))
+        res = self._member_resolver(trail, site, subj,
+                                    lambda t: self._row_origin(info["table"], self._cols(t), rrole))
         c = sql3.filter_cond(rest, res)
         if subj == "self" or (isinstance(c, Pred) and c.subject == subj):
             return c
-        return Atom("unknown", text, self._row_origin(site, self._cols(rest), rrole), side="code")
+        return Atom("unknown", text, self._row_origin(info["table"], self._cols(rest), rrole), side="code")
 
     def _exists_own(self, trail, site, info):
         """EXISTS(신청자 행 ∧ φ)(가구원 테이블 아님, §9.6): 키가 모두 정해지면 그 행의 술어(row), 키가 빠지면 신청자의 여러
@@ -972,10 +981,11 @@ class CodeSide:
                                                            if self.gloss.term_of(c) in keys)]
         rest = " AND ".join(info["rest"])
         mode = "row" if all(v is not None for v in keys.values()) else "exists"
-        c = sql3.filter_cond(rest, self._resolver(trail, site, self.keys)) if rest else TRUE
+        sel = [f"{c} = {info['keys'][c]}" for c in sorted(info["keys"]) if self.gloss.term_of(c) in keys]
+        c = sql3.filter_cond(rest, self._resolver(trail, site, self.keys, table, sel)) if rest else TRUE
         preds = list(_walk_preds(c))
         if mode == "exists" and (list(_walk_atoms(c)) or any(self._domain(p.term) not in DECIDE_DOMAINS for p in preds)):
-            return Atom("unknown", f"EXISTS({rest})", self._row_origin(site, self._cols(rest), "self",
+            return Atom("unknown", f"EXISTS({rest})", self._row_origin(info["table"], self._cols(rest), "self",
                                                                      [f"{k} 조건 없음" for k, v in keys.items() if v is None]),
                         side="code", reason="행 미결정")
         if self._meta_sink is not None:
@@ -1000,14 +1010,15 @@ class CodeSide:
                 return None
             subj, rrole = role
             if not self._member_def_ok(info):
-                return Atom("unknown", text, self._row_origin(site, [col], rrole, info["member"]), side="code",
+                return Atom("unknown", text, self._row_origin(info["table"], [col], rrole, info["member"]), side="code",
                             reason="구성원 정의 다름")
             mt = self.members[info["table"]]
             single = subj == "self" or rrole.split(":", 1)[1] in {str(x) for x in mt.get("single") or ()}
             if single and not info["rest"]:
-                res = self._member_resolver(trail, site, subj, lambda t: self._row_origin(site, self._cols(t), rrole))
+                res = self._member_resolver(trail, site, subj,
+                                            lambda t: self._row_origin(info["table"], self._cols(t), rrole))
                 return sql3.filter_cond(f"{col} {op} {rhs}", res)
-            return Atom("unknown", text, self._row_origin(site, [col], rrole, sel), side="code", reason="행 미결정")
+            return Atom("unknown", text, self._row_origin(info["table"], [col], rrole, sel), side="code", reason="행 미결정")
         return self._lookup_atom(info, site, text, [col], sel)
 
     def _lookup_atom(self, info, site, text, cols, sel):
@@ -1016,7 +1027,7 @@ class CodeSide:
         keys = [k for k in spec.get("keys") or () if norm_name(k) not in self.keys or not info["bound"]]
         pinned = bool(spec.get("keys")) and not info["rownum"] and all(k in info["keys"] for k in keys)
         select = sel + [f"{k} = {v}" for k, v in sorted(info["keys"].items())]
-        return Atom("unknown", text, self._row_origin(site, cols, "self" if info["bound"] else "lookup", select),
+        return Atom("unknown", text, self._row_origin(info["table"], cols, "self" if info["bound"] else "lookup", select),
                     side="code", reason=None if pinned else "행 미결정")
 
     def _test_cond(self, trail, test, polarity, where) -> Cond:
@@ -1071,7 +1082,11 @@ class CodeSide:
                     if o:
                         korig[tid] = o
                     continue
-                vals.append((c, tid, self._sql_value(trail, val, spec.get("columns", {}).get(c)), "set"))
+                v = self._sql_value(trail, val, spec.get("columns", {}).get(c))
+                bk = self._bind_key(val)
+                # 같은 용어의 입력 값을 그대로 옮겨 적는 것(나이 → AGE)은 결정·계산 효과가 아니다(상태 열이면 경로로만 본다)
+                copy = v.kind == "unknown" and bk is not None and self.gloss.term_of(bk.split(".")[-1]) == tid
+                vals.append((c, tid, v, "copy" if copy else "set"))
             if kind == "insert":
                 named = {c.split(".")[-1].upper() for c, _ in sets}
                 for c, cs in sorted((spec.get("columns") or {}).items()):
@@ -1143,8 +1158,13 @@ class CodeSide:
     def _where(self, trail, where, site, table=None):
         """WHERE → (조각 [(열 용어 또는 None, 조건)], 키 {용어: 값 목록|None}, 키 출처, 현재 행 방식, 현재 행 조건)."""
         parts, keys, korig, cur, cfilter = [], {}, {}, None, None
-        res = self._resolver(trail, site, self.keys)
         kterms = self._key_terms(table) if table else set()
+        sel = []
+        for part in _split_and(where):
+            m = re.fullmatch(r"([\w.]+)\s*=\s*(.+)", part.strip(), re.S)
+            if m and self.gloss.term_of(m.group(1).split(".")[-1]) in kterms:
+                sel.append(f"{m.group(1).split('.')[-1].upper()} = {m.group(2).strip()}")
+        res = self._resolver(trail, site, self.keys, table, sel)
         for part in _split_and(where):
             sq = re.fullmatch(r"\(\s*(SELECT\b.+)\)\s*(=|<>|!=|<=|>=|<|>)\s*(.+)", part.strip(), re.S | re.I)
             if sq:
@@ -1467,22 +1487,33 @@ class CodeSide:
         base_cond = conj(*r["conds"], *(c for _, c in r["parts"]))
         if v.kind == "lit" and v.value is None:
             return []                                        # NULL 쓰기는 결정 값이 아니다(상태 경로로만)
-        if v.kind == "read" and dom not in DECIDE_DOMAINS:
-            eff = {"type": "assign", "term": tid, "value": cond_to_json(v.value)}
-            when, prem = self._split_premises(base_cond)
-            rule = {"side": "code", "kind": "CALCULATION", "role": "SET", "when": cond_to_json(when), "then": [eff],
-                    "context": dict(r["ctx"]), "entry": r["entry"]}
-            if prem:
-                rule["premises"] = prem
-            self.stats["effects"] += 1
-            return [rule]
+        if dom in DECIDE_DOMAINS and v.kind == "expr":
+            v = Val("unknown", reason="코드 열에 식 값")
+        outs = []
         if v.kind in ("unknown", "read"):
+            # 값을 풀지 못한 쓰기도 버리지 않는다(§9.6): 코드 값마다 "그 값을 씀" 원자를 단 결정, 그 밖은 opaque 값 효과
             self.stats["unresolved_writes"] += 1
             self.ledger.append({"kind": "unresolved_value", "entry": r["entry"], "stmt": r["stmt"],
                                 "column": r["col"], "reason": v.reason or "DB 읽기 값"})
-            return []
-        outs = []
-        if v.kind == "choice":
+            site = f"{r['stmt']}#{r['col']}"
+            codes = (self.gloss.entries.get(tid) or {}).get("codes") or ()
+            if dom in DECIDE_DOMAINS and codes:
+                for code in codes:
+                    atom = Atom("unknown", f"{r['col']} 값 = {code}", None, site=site, side="code")
+                    outs.append((conj(base_cond, atom), _lit(code)))
+            elif dom not in DECIDE_DOMAINS:
+                atom = v.value if v.kind == "read" else Atom("unknown", f"{r['col']} 값", None, site=site, side="code")
+                eff = {"type": "assign", "term": tid, "value": cond_to_json(atom)}
+                when, prem = self._split_premises(base_cond)
+                rule = {"side": "code", "kind": "CALCULATION", "role": "SET", "when": cond_to_json(when), "then": [eff],
+                        "context": dict(r["ctx"]), "entry": r["entry"]}
+                if prem:
+                    rule["premises"] = prem
+                self.stats["effects"] += 1
+                return [rule]
+            else:
+                return []
+        elif v.kind == "choice":
             for item in v.items:
                 lab = v.labels.get(item) or item
                 atom = Atom("choice", f"{lab} 선택", Origin(v.origin, RowBinding("self")), side="code")

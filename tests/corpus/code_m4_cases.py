@@ -481,10 +481,15 @@ def c60():
 
 
 def c61():
-    """61: 60과 같지만 콤보 항목이 화면에 없고(서버에서 채움) 값 집합을 구할 수 없음 → 결정 함수 단계 간 미해석."""
+    """61: 60과 같지만 콤보 항목이 화면에 없고(서버에서 채움) 값 집합을 구할 수 없음 → 결정 함수 단계 간 미해석.
+    IR층과 다른 점: 값을 풀지 못한 쓰기도 버리지 않으므로(§9.6) 그 화면은 STAT의 코드 값마다 "그 값을 씀" 원자를 단 효과를
+    낸다. '03'을 쓸 수도 있으므로 조사 함수는 판단 불가(IR층은 이 화면을 상태 경로로만 두어 일치)이고, 다른 코드 값은
+    짝 없는 코드 단독 효과다."""
     ir, exp = irc.c61()
     d, names = two_stage(st="03", guide=guide_of(ir), extra=[manual_inv([])])
-    return d, rename(exp, {"E0": names[0], "E1": names[1]})
+    exp = [irc.E(FI, "판단 불가", sub=[irc.OPAQUE]) if e["function"] == FI else e for e in exp]
+    return d, rename(exp, {"E0": names[0], "E1": names[1]}) + [
+        irc.E(f"code:T:STAT={v}@INVESTIGATE", "코드 단독") for v in ("01", "09", "N", "Y")]
 
 
 def c67():
@@ -800,10 +805,77 @@ def c116():
     return d, rename(exp, {"B": names[3]}) + [irc.E("code:T:STAT=03@INVESTIGATE", "코드 단독")]
 
 
+# ---------------------------------------------------------------- 4단계: 증명 동치 병합(§9.8)
+
+def merge_case(ir, exp, wheres, terms=("T:AGE", "T:PAY"), tables=()):
+    """결정 화면 여러 개(PayA, PayB, …), 각자 `UPDATE … SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND where`, 병합 검사만."""
+    parts = [screen_app(f"Pay{chr(65 + i)}", f"/elder/pay{i}.do", "decide", jcall(f"Pay{chr(65 + i)}.decide"), "DECIDE",
+                        f"Pay{chr(65 + i)}", [("update", "decide", f"{PAY_Y} AND {w}")]) for i, w in enumerate(wheres)]
+    files, menu, names = merge(*parts)
+    extra = {k: ir[k] for k in ("config", "checks") if k in ir}
+    if tables:
+        extra["db"] = {"tables": list(tables)}
+    d = case(list(terms), guide_of(ir), files, menu, [PAYPAIR], extra)
+    d["profile"]["row_binding"]["member_tables"] = [MEMBERS]
+    # 규칙 ID: 코드 규칙은 진입점 이름 순서로 code.1, code.2, …
+    ids = {f"c{i + 1}": f"code.{i + 1}" for i in range(len(wheres))}
+    return d, [dict(e, notes=[",".join(ids.get(x, x) for x in n.split(",")) for n in e["notes"]]) if e.get("notes")
+               else e for e in exp]
+
+
+def c47():
+    """두 화면이 같은 글자 조건 `GBN = '1'`을 서로 다른 테이블(GBN_A·GBN_B)의 신청자 행에서 읽음 → 출처(테이블 열)가 달라
+    다른 원자, 합치지 않음."""
+    ir, exp = irc.c47()
+    return merge_case(ir, exp, [f"AGE &gt;= 65 AND EXISTS (SELECT 1 FROM {t} G WHERE G.APPL_ID = {OUTER} AND G.GBN = '1')"
+                                for t in ("GBN_A", "GBN_B")],
+                      tables=[table("GBN_A", ("APPL_ID", "GBN")), table("GBN_B", ("APPL_ID", "GBN"))])
+
+
+def c70():
+    """두 화면이 같은 테이블 신청자 행의 용어 아닌 열 `FLAG = 'Y'`를 다른 문장·다른 순서로 검사 → 출처와 행 결속이 같아
+    같은 원자, 합침."""
+    ir, exp = irc.c70()
+    return merge_case(ir, exp, ["AGE &gt;= 65 AND FLAG = 'Y'", "FLAG = 'Y' AND AGE &gt;= 65"],
+                      tables=[table(cols=APPL_COLS + ("FLAG",))])
+
+
+def c85():
+    """두 화면이 가구원 테이블의 같은 열 FLAG를 읽되 한쪽은 본인 행, 다른 쪽은 배우자 행 → 행 결속이 달라 합치지 않음."""
+    ir, exp = irc.c85()
+    return merge_case(ir, exp, [f"AGE &gt;= 65 AND {mem([c, 'FLAG = ' + chr(39) + 'Y' + chr(39)])}"
+                                for c in ("REL_CD = '0'", "REL_CD = '1'")])
+
+
+def c108m():
+    """108의 병합 변형: `EXISTS(배우자 ∧ 나이 < 65)`와 `NOT EXISTS(배우자 ∧ 나이 ≥ 65)`는 다른 식(배우자 없는 가구) → 합치지 않음."""
+    irs, exps = irc.c108()
+    return merge_case(irs[2], exps[2], [mem(["REL_CD = '1'", "AGE &lt; 65"]), mem(["REL_CD = '1'", "AGE &gt;= 65"], neg=True)])
+
+
+def c112m():
+    """112의 병합 변형: 구성원 정의 없는 EXISTS(구성원 정의 다름 원자)와 구성원 정의 있는 EXISTS(any 술어) → 합치지 않음."""
+    irs, exps = irc.c112()
+    return merge_case(irs[1], exps[1], [mem(["AGE &gt;= 65"], live=False), mem(["AGE &gt;= 65"])])
+
+
+def c108_all():
+    ds, es = c108()
+    d, e = c108m()
+    return ds + [d], es + [e]
+
+
+def c112_all():
+    d0, e0 = c112()
+    d1, e1 = c112m()
+    return [d0, d1], [e0, e1]
+
+
 CASE_FNS = {1: c1, 4: c4, 11: c11, 18: c18, 20: c20, 24: c24, 79: c79, 80: c80,
             32: c32, 33: c33, 46: c46, 60: c60, 61: c61, 67: c67, 89: c89, 118: c118, 128: c128, 130: c130,
             94: c94, 105: c105, 124: c124, 132: c132,
-            81: c81, 84: c84, 100: c100, 101: c101, 108: c108, 112: c112, 114: c114, 127: c127, 116: c116}
+            81: c81, 84: c84, 100: c100, 101: c101, 108: c108_all, 112: c112_all, 114: c114, 127: c127, 116: c116,
+            47: c47, 70: c70, 85: c85}
 
 
 def build(n):
