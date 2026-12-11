@@ -1583,7 +1583,7 @@ class AtomIndex:
         self.path = store.path(work, "code_atoms").with_suffix(".sqlite")
         src = store.path(work, "code_atoms")
         if not self.path.exists() or (src.exists() and src.stat().st_mtime > self.path.stat().st_mtime):
-            AtomIndex.build(work, store.read_jsonl(src))
+            AtomIndex.build(work, store.iter_jsonl(src))
         self.db = sqlite3.connect(str(self.path))
 
     @staticmethod

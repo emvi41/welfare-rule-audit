@@ -149,3 +149,28 @@ class WhenTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScopeStreamTest(unittest.TestCase):
+    def test_scope_does_not_load_the_atom_ledger(self):
+        """M5 (rest): scope counts atoms by streaming the ledger, never as one list."""
+        import tempfile, shutil
+        from unittest import mock
+        from rulekit import api, store
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "src").mkdir()
+            (tmp / "src" / "A.java").write_text("class A { int f(int x) { if (x > 7) { return 1; } return 0; } }",
+                                                encoding="utf-8")
+            api.code_scan(tmp / "w", str(tmp / "src"))
+            real = store.read_jsonl
+
+            def guard(p):
+                if str(p).endswith("atoms.jsonl"):
+                    raise AssertionError("atom ledger loaded whole")
+                return real(p)
+            with mock.patch.object(store, "read_jsonl", guard):
+                res = api.code_scope(tmp / "w", all_code=True)
+            self.assertEqual(res["atoms"]["business_in_scope"], 1)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

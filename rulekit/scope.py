@@ -170,7 +170,7 @@ def build(work, designated=(), term_ids=(), columns=(), tables=(), use_all_terms
     graph = store.read_json(store.path(work, "code_graph"))
     if graph is None:
         raise FileNotFoundError("code/graph.json이 없습니다. 먼저 code scan을 실행하세요")
-    atoms = store.read_jsonl(store.path(work, "code_atoms"))
+    atoms_path = store.path(work, "code_atoms")  # streamed, never held as a list (re-review M5)
     d = T.Dictionary.load(work)
     if use_all_terms:
         term_ids = list(term_ids) + [tid for tid, t in d.terms.items() if not t.get("merged_into") and t.get("physical")]
@@ -179,7 +179,7 @@ def build(work, designated=(), term_ids=(), columns=(), tables=(), use_all_terms
     targets = data_targets(d, term_ids, columns, tables)
     adj = _adj(graph)
     des_nodes, des_missing = match_designated(graph, designated)
-    tr = trace(graph, atoms, targets, adj) if (targets["columns"] or targets["tables"]) else {
+    tr = trace(graph, store.iter_jsonl(atoms_path), targets, adj) if (targets["columns"] or targets["tables"]) else {
         "touching": [], "why": {}, "entries": [], "paths": {}, "column_share": {}, "wide_columns": []}
     traced = set(tr["entries"])
     touching = set(tr["touching"])
@@ -188,9 +188,17 @@ def build(work, designated=(), term_ids=(), columns=(), tables=(), use_all_terms
     scope_nodes = set(graph["nodes"]) if all_code else reached | _walk(adj[0], touching)
     # nodes from which some touching node can be reached: one reverse walk instead of one walk per designation
     leads_to_data = _walk(adj[1], touching)
-    business = [a for a in atoms if not a.get("technical")]
-    in_scope = [a["id"] for a in business if a["owner"] in scope_nodes]
-    out_scope = [a["id"] for a in business if a["owner"] not in scope_nodes]
+    total = technical = out_scope = 0
+    in_scope, out_owners = [], set()
+    for a in store.iter_jsonl(atoms_path):
+        total += 1
+        if a.get("technical"):
+            technical += 1
+        elif a["owner"] in scope_nodes:
+            in_scope.append(a["id"])
+        else:
+            out_scope += 1
+            out_owners.add(a["owner"])
     all_entries = sorted(n for n, v in graph["nodes"].items() if v.get("entry"))
     result = {
         "targets": targets,
@@ -203,11 +211,11 @@ def build(work, designated=(), term_ids=(), columns=(), tables=(), use_all_terms
         "rule_terms": rule_term_ids(work, d) if rule_terms else None,
         "column_share": tr["column_share"], "wide_columns": tr["wide_columns"],
         "scope_nodes": len(scope_nodes),
-        "atoms": {"total": len(atoms), "technical": len(atoms) - len(business), "business": len(business),
-                  "business_in_scope": len(in_scope), "business_out_of_scope": len(out_scope)},
+        "atoms": {"total": total, "technical": technical, "business": total - technical,
+                  "business_in_scope": len(in_scope), "business_out_of_scope": out_scope},
         "entries_in_source": len(all_entries),
         "entries_reached": sorted(set(all_entries) & scope_nodes),
-        "out_of_scope_programs": len({a["owner"] for a in business if a["owner"] not in scope_nodes}),
+        "out_of_scope_programs": len(out_owners),
         "mode": "all_code" if all_code else "entries",
         "in_scope_atoms": in_scope,
     }

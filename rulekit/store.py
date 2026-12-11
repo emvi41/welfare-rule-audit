@@ -144,6 +144,22 @@ def write_json(p: str | os.PathLike, obj) -> bool:
     return write_if_changed(p, dumps(obj))
 
 
+def iter_jsonl(p: str | os.PathLike):
+    """One row at a time: the atom ledger of a 100,000-file source does not fit in memory as a list."""
+    p = Path(p)
+    if not p.exists():
+        return
+    with open(p, encoding="utf-8-sig") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError as e:
+                raise ValueError(f"{p}:{n}: JSON 한 줄이 깨졌습니다: {e.msg}") from None
+
+
 def read_jsonl(p: str | os.PathLike) -> list[dict]:
     p = Path(p)
     if not p.exists():
