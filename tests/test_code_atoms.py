@@ -154,5 +154,91 @@ class CodeAtomTest(unittest.TestCase):
         self.assertIn(lonely["id"], scope["in_scope_atoms"])
 
 
+COMMON = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+  "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="c.Common">
+  <sql id="yearCond">AND BASE_YEAR = #{year}</sql>
+  <sql id="sizeCond">AND HOUSEHOLD_SIZE = #{${sizeParam}} <include refid="yearCond"/></sql>
+  <sql id="loopA"><include refid="loopB"/></sql>
+  <sql id="loopB"><include refid="loopA"/></sql>
+</mapper>
+"""
+INC = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+  "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="a.Inc">
+  <sql id="cols">LIMIT_WON</sql>
+  <sql id="alias">${t}.LIMIT_WON &lt;= #{income}</sql>
+  <select id="local" resultType="long">
+    SELECT <include refid="cols"/> FROM INCOME_LIMIT L WHERE 1 = 1
+    AND <include refid="alias"><property name="t" value="L"/></include>
+  </select>
+  <select id="cross" resultType="long">
+    SELECT LIMIT_WON FROM INCOME_LIMIT WHERE LIMIT_WON &gt; 0
+    <include refid="c.Common.sizeCond"><property name="sizeParam" value="hhSize"/></include>
+  </select>
+  <select id="missing">SELECT A FROM T WHERE A = 1 <include refid="z.Nowhere.cond"/></select>
+  <select id="cycle">SELECT A FROM T WHERE A = 2 <include refid="c.Common.loopA"/></select>
+</mapper>
+"""
+
+
+class IncludeTest(unittest.TestCase):
+    """Re-review K4: <sql>+<include refid> inline, across namespaces, nested, with <property> values."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="rki-"))
+        src = cls.tmp / "src"
+        for rel, data in {"m/Inc.xml": INC, "m/Common.xml": COMMON}.items():
+            p = src / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(data, encoding="utf-8")
+        cls.work = cls.tmp / "work"
+        cls.work.mkdir()
+        cls.scan = api.code_scan(cls.work, src)
+        cls.atoms = store.read_jsonl(store.path(cls.work, "code_atoms"))
+        cls.graph = store.read_json(store.path(cls.work, "code_graph"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def texts(self, owner):
+        return sorted(a["text"] for a in self.atoms if a["owner"] == owner)
+
+    def test_local_include_with_property(self):
+        self.assertIn("L.LIMIT_WON <= #{income}", self.texts("sql:a.Inc.local"))
+        self.assertIn("LIMIT_WON", self.graph["nodes"]["sql:a.Inc.local"]["columns"])
+
+    def test_other_namespace_and_nested_include(self):
+        t = self.texts("sql:a.Inc.cross")
+        self.assertIn("HOUSEHOLD_SIZE = #{hhSize}", t)  # ${sizeParam} from the include's <property>
+        self.assertIn("BASE_YEAR = #{year}", t)  # yearCond inside sizeCond, resolved in its own namespace
+
+    def test_include_edges_and_unresolved(self):
+        inc = {(e["from"], e["to"]) for e in self.graph["edges"] if e["via"] == "include"}
+        self.assertLessEqual({("sql:a.Inc.cross", "sql:c.Common.sizeCond"),
+                              ("sql:a.Inc.cross", "sql:c.Common.yearCond"),
+                              ("sql:a.Inc.local", "sql:a.Inc.alias")}, inc)
+        self.assertIn("z.Nowhere.cond", self.scan["unresolved_includes"])
+        self.assertIn("c.Common.loopA", self.scan["unresolved_includes"])  # a cycle stops, listed
+        self.assertEqual(self.texts("sql:a.Inc.cycle"), ["A = 2"])
+        cyc = [a for a in self.atoms if a["owner"] == "sql:a.Inc.cycle"][0]
+        self.assertEqual(cyc["unresolved_includes"], ["c.Common.loopA"])
+
+    def test_fragment_is_not_an_atom_owner_and_ids_are_stable(self):
+        self.assertFalse([a for a in self.atoms if a["owner"].startswith("sql:c.Common.")])
+        again = self.tmp / "work2"
+        again.mkdir()
+        api.code_scan(again, self.tmp / "src")
+        self.assertEqual(sorted(a["id"] for a in self.atoms),
+                         sorted(a["id"] for a in store.read_jsonl(store.path(again, "code_atoms"))))
+
+    def test_doctype_keeps_line_numbers(self):
+        self.assertEqual(self.graph["nodes"]["sql:a.Inc.local"]["line"], 7)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-5"
+PARSER_VERSION = "atoms-6"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -631,21 +631,55 @@ def _strip_overrides(text: str, overrides: str | None, at_start: bool) -> str:
     return t
 
 
-def _mybatis_sql(el) -> tuple[str, list[str]]:
+_PROP = re.compile(r"\$\{\s*([\w.]+)\s*\}")
+
+
+def _fragment(xml_text: str, props: dict):
+    """A <sql> fragment parsed again with the include's <property> values put in for ${name}."""
+    if props:
+        xml_text = _PROP.sub(lambda m: props.get(m.group(1), m.group(0)), xml_text)
+    return ET.fromstring(xml_text)
+
+
+def _mybatis_sql(el, frags=None, ns="", props=None, trail=None, found=None) -> tuple[str, list[str]]:
     """SQL text of a statement with dynamic tags expanded the way MyBatis renders them (every branch kept):
     <where> adds WHERE and drops a leading AND/OR, <set> adds SET and drops a trailing comma, <trim> applies
-    prefix/suffix and their overrides, <foreach> keeps open/close; the test expressions separately."""
+    prefix/suffix and their overrides, <foreach> keeps open/close; the test expressions separately.
+    <include refid> puts the <sql> fragment in place (re-review K4): frags maps 'ns.id' to the fragment's XML
+    text (this file's, or every mapper's once linked), a refid without a namespace is this namespace's, the
+    include's <property> values replace ${name}, nested includes expand in turn (a cycle stops). found
+    collects {'refid', 'resolved'} for every include met."""
     tests = []
+    frags, props, trail = frags or {}, props or {}, trail or ()
+    found = found if found is not None else []
     parts = [el.text or ""]
     for c in el:
         tag = c.tag.split("}")[-1] if isinstance(c.tag, str) else ""
         if tag in ("if", "when") and c.get("test"):
             tests.append(c.get("test"))
-        inner, t2 = _mybatis_sql(c)
-        tests += t2
         if tag == "include":
-            inner = f" /*include {c.get('refid')}*/ "
-        elif tag == "where":
+            refid = _PROP.sub(lambda m: props.get(m.group(1), m.group(0)), c.get("refid") or "")
+            # MyBatis: a refid with a dot is already qualified, one without is this namespace's
+            full = refid if "." in refid or not ns else f"{ns}.{refid}"
+            sub_props = dict(props)
+            for pr in c:
+                if (pr.tag.split("}")[-1] if isinstance(pr.tag, str) else "") == "property" and pr.get("name"):
+                    sub_props[pr.get("name")] = _PROP.sub(lambda m: props.get(m.group(1), m.group(0)), pr.get("value") or "")
+            if full in frags and full not in trail:
+                fns = full.rsplit(".", 1)[0] if "." in full else ns
+                inner, t2 = _mybatis_sql(_fragment(frags[full], sub_props), frags, fns, sub_props, trail + (full,), found)
+                tests += t2
+                found.append({"refid": full, "resolved": True})
+                inner = f" {inner} "
+            else:
+                found.append({"refid": full, "resolved": False, "cycle": full in trail})
+                inner = f" /*include {full}*/ "
+            parts.append(inner)
+            parts.append(c.tail or "")
+            continue
+        inner, t2 = _mybatis_sql(c, frags, ns, props, trail, found)
+        tests += t2
+        if tag == "where":
             inner = " WHERE " + _strip_overrides(inner, "AND |OR |AND\n|OR\n|AND\t|OR\t", True) + " "
         elif tag == "set":
             inner = " SET " + _strip_overrides(inner, ",", False) + " "
@@ -788,43 +822,99 @@ def sql_facts(sql: str) -> dict:
     return {"tables": tables, "columns": sorted(cols), "binds": binds}
 
 
+_MAPPER_STATEMENTS = ("select", "insert", "update", "delete")
+
+
+def mapper_statement(out, el, ns, rel, ln, frags, kind=None) -> dict:
+    """One mapper statement: its SQL with includes expanded, its facts and its atoms (appended to out)."""
+    st = kind or (el.tag.split("}")[-1] if isinstance(el.tag, str) else "")
+    sid = el.get("id", "")
+    node = f"sql:{ns}.{sid}" if ns else f"sql:{sid}"
+    found: list = []
+    sql, tests = _mybatis_sql(el, frags, ns, found=found)
+    facts = sql_facts(sql)
+    writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INTO|MERGE\s+INTO)\s+([A-Za-z_][\w$#]*)", sql, re.I)})
+    row = {"id": node, "kind": st, "file": rel, "line": ln, "tables": facts["tables"], "writes": writes,
+           "columns": facts["columns"], "binds": facts["binds"],
+           "includes": [f["refid"] for f in found if f["resolved"]],
+           "unresolved_includes": [f["refid"] for f in found if not f["resolved"]],
+           "calls": [c.upper() for c in re.findall(r"\bcall\s+([\w$#.]+)", sql, re.I)]
+           + [c.upper() for c in _sql_function_calls(sql)]}
+    out["statements"].append(row)
+    if st == "sql":
+        return row  # a fragment's conditions are read where it is included, inside its statement's clauses
+    for i, (p, has_or) in enumerate(_clause_items(sql)):
+        _sql_atom(out, rel, ln, node, "sql_predicate", p, i, or_joined=has_or)
+    for i, m in enumerate(re.finditer(r"\bCASE\b.*?\bEND\b|\b(?:DECODE|NVL2?|COALESCE)\s*\([^()]*(?:\([^()]*\)[^()]*)*\)", sql, re.I | re.S)):
+        _sql_atom(out, rel, ln, node, "sql_case", m.group(0), 100 + i)
+    for i, t in enumerate(tests):
+        parts = _logic_parts(t)  # 'age != null and age >= 65': one atom per part (review M3)
+        ors = bool(re.search(r"\|\||\sor\s", t, re.I))
+        for k, part in enumerate(parts):
+            _sql_atom(out, rel, ln, node, "dynamic_condition", part, 200 + 10 * i + k,
+                      or_joined=ors and len(parts) > 1, test=t)
+    return row
+
+
+_SQL_BUILTIN = {"NVL", "NVL2", "DECODE", "COALESCE", "TO_CHAR", "TO_DATE", "TO_NUMBER", "SUBSTR", "TRIM", "COUNT", "SUM",
+                "MAX", "MIN", "AVG", "ROUND", "TRUNC", "FLOOR", "CEIL", "ABS", "MOD", "LENGTH", "UPPER", "LOWER", "INSTR",
+                "REPLACE", "ADD_MONTHS", "MONTHS_BETWEEN", "LAST_DAY", "LPAD", "RPAD", "ROW_NUMBER", "RANK", "DENSE_RANK",
+                "LISTAGG", "CAST", "EXISTS", "IN", "NOT", "AND", "OR", "VALUES", "OVER", "PARTITION", "SYSDATE", "GREATEST",
+                "LEAST", "EXTRACT", "REGEXP_LIKE", "REGEXP_SUBSTR", "REGEXP_REPLACE", "NULLIF", "LTRIM", "RTRIM", "CONCAT",
+                "WHEN", "THEN", "ELSE", "CASE", "ON", "USING", "INTO", "FROM", "WHERE", "SELECT", "KEEP", "WITHIN", "ANY",
+                "ALL", "SOME", "CHR", "ASCII", "NVL", "SIGN", "POWER", "SQRT", "TO_TIMESTAMP", "SYSTIMESTAMP", "NEXT_DAY",
+                "COUNT", "XMLAGG", "XMLELEMENT", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "STDDEV", "VARIANCE", "MEDIAN"}
+
+
+def _sql_function_calls(sql: str) -> list[str]:
+    """Names called like functions in SQL that are not Oracle built-ins: user functions/procedures, whose
+    source is in the database (fetched read-only through the Oracle MCP when no .sql file holds them)."""
+    code = _sql_code_only(sql)
+    out = []
+    for m in re.finditer(r"(?<![\w$#.])([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*){0,2})\s*\(", code):
+        name = m.group(1).upper()
+        if name.split(".")[-1] in _SQL_BUILTIN or name in _SQL_KEYWORDS:
+            continue
+        out.append(name)
+    return sorted(set(out))
+
+
+def _blank_doctype(text: str) -> str:
+    """<!DOCTYPE ...> replaced by spaces of the same length, newlines kept, so line numbers stay true."""
+    return re.sub(r"<!DOCTYPE[^>]*>", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, count=1)
+
+
 def scan_xml(src: bytes, rel: str) -> dict | None:
     out = {"methods": [], "atoms": [], "calls": [], "strings": [], "submissions": [], "statements": [], "screen": None}
-    text = src.decode("utf-8", "replace")
-    text = re.sub(r"<!DOCTYPE[^>]*>", "", text, count=1)
+    text = _blank_doctype(src.decode("utf-8", "replace"))
     try:
         root = ET.fromstring(text)
     except ET.ParseError as e:
         return {"error": f"XML 해석 실패: {e}"} | out
     tag = root.tag.split("}")[-1]
     line_of = _lines(src)
+    if tag == "sqlMap":
+        # iBATIS 2 sqlMap: not read (re-review M1); counted and listed so nobody takes its absence for coverage
+        return {"skipped": "iBATIS sqlMap(읽지 않음)", "ibatis_sqlmap": True}
     if tag == "mapper":
         ns = root.get("namespace", "")
+        frags = {}
+        for el in root:
+            if isinstance(el.tag, str) and el.tag.split("}")[-1] == "sql" and el.get("id"):
+                frags[f"{ns}.{el.get('id')}" if ns else el.get("id")] = ET.tostring(el, encoding="unicode")
+        out["sql_fragments"] = frags
+        out["mapper_xml"] = {}
         for el in root:
             st = el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
-            if st not in ("select", "insert", "update", "delete", "sql"):
+            if st not in _MAPPER_STATEMENTS + ("sql",):
                 continue
             sid = el.get("id", "")
-            node = f"sql:{ns}.{sid}" if ns else f"sql:{sid}"
-            sql, tests = _mybatis_sql(el)
-            facts = sql_facts(sql)
-            pos = text.find(f'id="{sid}"')
-            ln = line_of(len(text[:pos].encode("utf-8"))) if pos >= 0 else 1
-            writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INTO|MERGE\s+INTO)\s+([A-Za-z_][\w$#]*)", sql, re.I)})
-            out["statements"].append({"id": node, "kind": st, "file": rel, "line": ln, "tables": facts["tables"],
-                                      "writes": writes, "columns": facts["columns"], "binds": facts["binds"],
-                                      "includes": re.findall(r"/\*include ([\w.]+)\*/", sql),
-                                      "calls": [c.upper() for c in re.findall(r"\bcall\s+([\w$#.]+)", sql, re.I)]})
-            for i, (p, has_or) in enumerate(_clause_items(sql)):
-                _sql_atom(out, rel, ln, node, "sql_predicate", p, i, or_joined=has_or)
-            for i, m in enumerate(re.finditer(r"\bCASE\b.*?\bEND\b|\b(?:DECODE|NVL2?|COALESCE)\s*\([^()]*(?:\([^()]*\)[^()]*)*\)", sql, re.I | re.S)):
-                _sql_atom(out, rel, ln, node, "sql_case", m.group(0), 100 + i)
-            for i, t in enumerate(tests):
-                parts = _logic_parts(t)  # 'age != null and age >= 65': one atom per part (review M3)
-                ors = bool(re.search(r"\|\||\sor\s", t, re.I))
-                for k, part in enumerate(parts):
-                    _sql_atom(out, rel, ln, node, "dynamic_condition", part, 200 + 10 * i + k,
-                              or_joined=ors and len(parts) > 1, test=t)
+            m = re.search(rf'<{st}\b[^>]*\bid\s*=\s*["\']{re.escape(sid)}["\']', text)
+            ln = line_of(len(text[:m.start()].encode("utf-8"))) if m else 1
+            row = mapper_statement(out, el, ns, rel, ln, frags, st)
+            if row["unresolved_includes"]:
+                out["mapper_xml"][row["id"]] = {"xml": ET.tostring(el, encoding="unicode"), "line": ln, "ns": ns,
+                                                "kind": st}
         return out
     if tag == "screen" or rel.lower().endswith(".clx"):
         out["screen"] = f"screen:{rel}"
@@ -998,8 +1088,14 @@ def _top_op(t: str):
     return None
 
 
+_INCLUDE_MARK = re.compile(r"/\*include ([\w.$#{}]+)\*/")
+
+
 def _sql_atom(out, rel, ln, node, kind, text, n, or_joined=False, has_else=False, test=None):
-    t = re.sub(r"\s+", " ", text).strip()
+    pending = _INCLUDE_MARK.findall(text)  # an include not resolved: kept on the atom, not in its text
+    t = re.sub(r"\s+", " ", _INCLUDE_MARK.sub(" ", text)).strip()
+    if not t:
+        return
     m = _top_op(t)
     facts = sql_facts(t)
     op = re.sub(r"\s+", " ", m.group(1).upper()) if m else ""
@@ -1018,6 +1114,8 @@ def _sql_atom(out, rel, ln, node, kind, text, n, or_joined=False, has_else=False
                         "logic": ["||"] if or_joined else []}
     if test is not None:
         atom["test"] = test
+    if pending:
+        atom["unresolved_includes"] = pending
     why = technical_reason(t) if kind == "dynamic_condition" else _sql_key_reason(t)
     if why:
         atom["technical"], atom["technical_reason"] = True, why
@@ -1182,6 +1280,9 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
         "edges_by_name": sum(1 for e in graph["edges"] if e.get("by_name")),
         "calls_to_library_types": graph["link_stats"]["library_calls"],
         "calls_ambiguous_unlinked": graph["link_stats"]["ambiguous_calls"],
+        "include_edges": sum(1 for e in graph["edges"] if e["via"] == "include"),
+        "unresolved_includes": dict(list(graph["link_stats"]["unresolved_includes"].items())[:100]),
+        "ibatis_sqlmap_files": sum(1 for r in results.values() if r.get("ibatis_sqlmap")),
         "entries": {k: sum(1 for n in graph["nodes"].values() if n.get("entry") == k)
                     for k in ("screen", "batch", "url_unreferenced", "trigger", "db_job", "batch_job")},
     }
@@ -1244,7 +1345,38 @@ class AtomIndex:
         return json.loads(row[0]) if row else None
 
 
+def expand_includes(results: dict) -> dict:
+    """Second pass for <include refid> that its own file could not resolve (re-review K4): every mapper's
+    <sql> fragments together, the statements that waited on one are read again, their atoms replaced in place
+    (IDs recomputed for the file, so the rest keep theirs). Returns the refids still unresolved."""
+    frags = {}
+    for r in results.values():
+        frags.update(r.get("sql_fragments") or {})
+    unresolved = {}
+    for rel, r in list(results.items()):
+        waiting = r.get("mapper_xml") or {}
+        if not waiting:
+            continue
+        r = dict(r, statements=list(r["statements"]), atoms=list(r["atoms"]))
+        for sid, w in waiting.items():
+            out = {"atoms": [], "statements": []}
+            row = mapper_statement(out, ET.fromstring(w["xml"]), w["ns"], rel, w["line"], frags, w["kind"])
+            r["statements"] = [row if s_["id"] == sid else s_ for s_ in r["statements"]]
+            old = [i for i, a in enumerate(r["atoms"]) if a["owner"] == sid]
+            at = old[0] if old else len(r["atoms"])
+            rest = [a for a in r["atoms"] if a["owner"] != sid]
+            at = sum(1 for i, a in enumerate(r["atoms"]) if i < at and a["owner"] != sid)
+            r["atoms"] = rest[:at] + out["atoms"] + rest[at:]
+            for ref in row["unresolved_includes"]:
+                unresolved.setdefault(ref, []).append(sid)
+        stable_ids(r, rel)
+        results[rel] = r
+    return unresolved
+
+
 def link(results: dict) -> tuple[dict, list]:
+    results = dict(results)
+    unresolved_includes = expand_includes(results)
     nodes, edges, atoms = {}, [], []
     methods_by_name, methods_by_class = {}, {}
     implementors, supers_of = {}, {}
@@ -1360,6 +1492,13 @@ def link(results: dict) -> tuple[dict, list]:
                 edges.append({"from": s["from"], "to": f"sub:{v}", "via": "submission_id", "line": s["line"]})
             elif _URL.match(v) and f"url:{v}" in nodes:
                 edges.append({"from": s["from"], "to": f"url:{v}", "via": "url", "line": s["line"]})
+    # <include refid>: the statement reads the fragment's SQL (K4)
+    for rel, r in results.items():
+        for s_ in r.get("statements", []):
+            for ref in s_.get("includes", []):
+                if f"sql:{ref}" in nodes:
+                    edges.append({"from": s_["id"], "to": f"sql:{ref}", "via": "include"})
+    stats["unresolved_includes"] = {k: sorted(set(v)) for k, v in sorted(unresolved_includes.items())}
     # MyBatis mapper interface: IncomeMapper.findInputs() runs <mapper namespace="...IncomeMapper"> id="findInputs"
     for full, sid in stmts_full.items():
         if "." in full:
