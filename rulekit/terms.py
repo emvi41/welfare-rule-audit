@@ -39,6 +39,13 @@ GUESS = {
         "name": ["stndWrdNm", "wrdNm", "wordName", "name", "단어명", "표준단어명"],
         "physical": ["wrdEngAbrvNm", "engAbrvNm", "abbreviation", "영문약어명"],
     },
+    # common codes (ssis-api = WiseMeta): group = the code column / code group, code = the stored value,
+    # name = what it means. Field names are guesses as above ([미확인]); --map overrides.
+    "code": {
+        "group": ["cdGrpId", "cmmnCdGrpId", "grpCd", "cdId", "codeGroup", "group", "코드그룹", "코드그룹ID", "코드ID"],
+        "code": ["cdVal", "cmmnCd", "cd", "code", "dtlCd", "코드값", "상세코드"],
+        "name": ["cdValNm", "cmmnCdNm", "cdNm", "codeName", "dtlCdNm", "name", "코드값명", "코드명", "상세코드명"],
+    },
 }
 
 
@@ -87,6 +94,8 @@ class Dictionary:
         self.terms: dict[str, dict] = data.get("terms", {})
         self.words: dict[str, str] = data.get("words", {})
         self.next_seq: int = data.get("next_seq", 1)
+        # common codes: {GROUP: {"codes": {value: meaning}, "imported_at": iso, "source": "ssis-api"}}
+        self.codes: dict[str, dict] = data.get("codes", {})
         self.auto_promoted: list[dict] = []
         self._index()
 
@@ -97,7 +106,8 @@ class Dictionary:
 
     def save(self, work) -> bool:
         return store.write_json(store.path(work, "terms"),
-                                {"version": 1, "next_seq": self.next_seq, "terms": self.terms, "words": self.words})
+                                {"version": 1, "next_seq": self.next_seq, "terms": self.terms, "words": self.words,
+                                 "codes": self.codes})
 
     # ----- index
     def _index(self) -> None:
@@ -133,6 +143,26 @@ class Dictionary:
 
     def known(self, tid: str) -> bool:
         return tid in self.terms
+
+    # ----- common codes (ssis-api)
+    def code_group(self, tid, explicit: str | None = None) -> str | None:
+        """The code group whose meanings a term's values use: the atom's own code_group, else the term's
+        physical name or domain when a group by that name was imported (BSC_SPRT_GBN_CD or BSC_SPRT_GBN)."""
+        cands = [explicit] if explicit else []
+        t = self.terms.get(self.canonical(tid)) if isinstance(tid, str) else None
+        if t:
+            cands += list(t.get("physical", [])) + [t.get("domain") or ""]
+        for c in cands:
+            k = physical_key(c or "")
+            for g in (k, re.sub(r"_CD$", "", k), k + "_CD"):
+                if g and g in self.codes:
+                    return g
+        return physical_key(explicit) if explicit else None
+
+    def code_meaning(self, group: str | None, value) -> str | None:
+        if not group or group not in self.codes:
+            return None
+        return self.codes[group]["codes"].get(str(value).strip())
 
     # ----- lookup
     def compose(self, identifier: str) -> str | None:
@@ -297,8 +327,11 @@ class Dictionary:
         self._absorb(prj_id, std_id)
 
     # ----- WiseMeta import
-    def import_records(self, records: list[dict], kind: str = "term", mapping: dict | None = None) -> dict:
+    def import_records(self, records: list[dict], kind: str = "term", mapping: dict | None = None,
+                       imported_at: str | None = None) -> dict:
         mapping = mapping or {}
+        if kind not in GUESS:
+            raise TermError(f"kind는 {sorted(GUESS)} 중 하나입니다: {kind}")
         if not records:
             return {"imported": 0, "skipped": 0}
         keys = set().union(*(r.keys() for r in records if isinstance(r, dict)))
@@ -308,7 +341,10 @@ class Dictionary:
                 return mapping[role]
             return next((k for k in GUESS[kind][role] if k in keys), None)
 
-        name_f, phys_f = field("name"), field("physical")
+        name_f, phys_f = field("name"), (field("physical") if "physical" in GUESS[kind] else None)
+        if kind == "code" and not (field("group") and field("code")):
+            raise TermError("공통코드는 그룹과 코드값 필드가 필요합니다. --map group=<필드> code=<필드>로 지정하세요. "
+                            f"있는 필드: {sorted(keys)}")
         if not name_f:
             raise TermError(f"이름 필드를 찾지 못했습니다. --map name=<필드>로 지정하세요. 있는 필드: {sorted(keys)}")
         imported = skipped = 0
@@ -318,6 +354,17 @@ class Dictionary:
             phys = str(r.get(phys_f) or "").strip() if phys_f else ""
             if not name:
                 skipped += 1
+                continue
+            if kind == "code":
+                grp = physical_key(str(r.get(field("group")) or "")) if field("group") else ""
+                val = str(r.get(field("code")) or "").strip() if field("code") else ""
+                if not grp or not val:
+                    skipped += 1
+                    continue
+                g = self.codes.setdefault(grp, {"codes": {}, "source": "ssis-api"})
+                g["codes"][val] = name
+                g["imported_at"] = imported_at
+                imported += 1
                 continue
             if kind == "word":
                 if phys:
@@ -335,7 +382,8 @@ class Dictionary:
             except TermError as e:
                 conflicts.append(str(e))
         return {"imported": imported, "skipped": skipped, "conflicts": conflicts, "auto_promoted": self.auto_promoted,
-                "fields": {"name": name_f, "physical": phys_f, "id": field("id") if kind == "term" else None}}
+                "fields": {"name": name_f, "physical": phys_f, "id": field("id") if kind == "term" else None,
+                           **({"group": field("group"), "code": field("code")} if kind == "code" else {})}}
 
 
 def records_from_file(p: str | Path) -> list[dict]:

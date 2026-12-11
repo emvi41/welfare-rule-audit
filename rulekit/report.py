@@ -503,7 +503,7 @@ function detail(r,bd){
   if(vr.length)bd.append(el('h3',null,'기준값 (oracle19c-mcp 조회)'),table(['테이블.컬럼','키','값','조회 시각'],vr));
   for(const t of r.tables){bd.append(el('h3',null,'표 행 대조 · '+(t.cr||'')));if(t.excluded){bd.append(el('div',{cls:'muted'},t.excluded));continue}
    if(t.struct)bd.append(el('div',{cls:'mono muted'},'조회 키 지침 '+num(t.struct.guideline_keys)+' / 코드 '+num(Object.keys(t.struct.code_keys||{}))+(t.struct.year_columns&&t.struct.year_columns.length?' · 연도 컬럼 '+t.struct.year_columns.map(y=>y.column+(y.certain?'(확정)':'(이름만)')).join(', '):'')+(t.struct.year_independent?' · 연도 무관':'')));
-   bd.append(table(['행','지침 값','DB 값','같음','조회 시각'],t.rows.map(x=>[x.key,num(x.guideline),x.code==null?{v:'없음',cls:'bad'}:num(x.code),x.same===null?{v:'판단 불가',cls:'bad'}:x.same?{v:'같음',cls:'good'}:{v:'다름',cls:'bad'},x.queried_at||''])));
+   bd.append(table(['행','지침 값','DB 값','같음','조회 시각'],t.rows.map(x=>[x.key+(x.derived?' (산식)':''),x.derived?{v:num(x.guideline)+' = '+x.derived,cls:''}:num(x.guideline),x.code==null?{v:'없음',cls:'bad'}:num(x.code),x.same===null?{v:'판단 불가',cls:'bad'}:x.same?{v:'같음',cls:'good'}:{v:'다름',cls:'bad'},x.queried_at||''])));
    if(t.extra.length)bd.append(el('div',{cls:'muted'},'DB에만 있는 행: '+t.extra.map(e=>num(e.key)+' → '+num(e.value)).join(' · ')))}
   if(r.missing_rows)bd.append(el('h3',null,'코드가 다루지 않는 표 행'),el('div',{cls:'mono'},num(r.missing_rows)));
   if(r.unres.length)bd.append(el('h3',null,'판단하지 못한 이유'),table(['쪽','사유','표 행'],r.unres.map(u=>[u.side==='code'?'코드':'지침',u.why,u.row||''])));

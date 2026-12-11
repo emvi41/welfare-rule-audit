@@ -40,10 +40,13 @@ def _rows(args, key):
 
 
 TOOLS = [
-    _tool("terms_import", "와이즈메타 검색 결과(JSON/JSONL 파일)를 공통 용어 사전에 넣는다. kind=term(표준용어) 또는 word(표준단어). "
+    _tool("terms_import", "ssis-api(와이즈메타) 검색 결과(JSON/JSONL 파일)를 공통 용어 사전에 넣는다. kind=term(표준용어), "
+          "word(표준단어) 또는 code(공통코드: 그룹·코드값·뜻; 코드값을 뜻으로 바꿔 지침 말과 비교한다). "
           "필드를 못 찾으면 map으로 지정(예: [\"name=stndTrmNm\"]).",
-          {"file": S, "kind": {"type": "string", "enum": ["term", "word"]}, "map": SL}, ["file"],
+          {"file": S, "kind": {"type": "string", "enum": ["term", "word", "code"]}, "map": SL}, ["file"],
           lambda w, a: api.terms_import(w, a["file"], a.get("kind", "term"), a.get("map"))),
+    _tool("codes_list", "가져온 공통코드(그룹별 코드값→뜻, 가져온 때)를 본다.", {"group": S}, [],
+          lambda w, a: api.codes_list(w, a.get("group"))),
     _tool("terms_resolve", "말·컬럼명·변수명을 용어 ID로 바꾼다. match가 none이면 candidates를 보고 고르거나 terms_add로 임시 용어를 만든다.",
           {"words": SL}, ["words"], lambda w, a: api.terms_resolve(w, a["words"])),
     _tool("terms_add", "표준에 없는 개념을 임시 용어(PRJ-0001)로 등록한다. 이미 해석되는 말이면 만들지 않고 그 ID를 돌려준다.",

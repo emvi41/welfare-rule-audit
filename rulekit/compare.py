@@ -19,6 +19,7 @@ import re
 from fractions import Fraction
 
 from . import boundary as B, store, terms as T
+from .rules import expand_formula
 
 UNIT_FACTOR = {"원": 1, "천원": 1000, "만원": 10000, "%": Fraction(1, 100), "비율": 1}
 STEP = {"원": Fraction(1), "비율": Fraction(1, 10000)}
@@ -187,10 +188,76 @@ def compare_atom(d, ga, ca, snap):
             return diffs, [{"side": "both", "reason": "산식이 글자로 달라 같은 계산인지 사람이 확인합니다",
                             "ref": {"kind": "expr", "guideline": gprov.get("expr"), "code": cprov.get("expr")}}], \
                 {"guideline": gprov, "code": cprov}
-    else:
-        if ga.get("op") != ca.get("op") or str(gv) != str(cv):
+    elif isinstance(gv, tuple) or isinstance(cv, tuple):
+        # an item times a factor ('기준중위소득의 30%'): equal only when the item and the factor are
+        if ga.get("op") != ca.get("op") or gv != cv:
             diffs.append({"field": "값", "guideline": [ga.get("op"), str(gv)], "code": [ca.get("op"), str(cv)]})
+    else:
+        # a literal is compared as written: the code '01' must not become the number 1
+        gv = ga.get("value") if ga.get("value_ref") is None else gv
+        cv = ca.get("value") if ca.get("value_ref") is None else cv
+        res = compare_values(d, ga, ca, gv, cv)
+        if res["status"] == "unresolved":
+            return diffs, [{"side": res["side"], "reason": res["reason"], "ref": res["ref"]}], \
+                {"guideline": gprov, "code": cprov}
+        if res.get("codes"):
+            cprov = cprov | {"codes": res["codes"]}
+        if ga.get("op") != ca.get("op") or res["status"] == "differ":
+            diffs.append({"field": "값", "guideline": [ga.get("op"), _show(gv)], "code": [ca.get("op"), _show(cv)]}
+                         | ({"meaning": res["meaning"]} if res.get("meaning") else {}))
     return diffs, [], {"guideline": gprov, "code": cprov}
+
+
+_CODE_LIKE = re.compile(r"^[A-Za-z0-9_\-]{1,10}$")
+_HANGUL = re.compile(r"[가-힣]")
+
+
+def _show(v):
+    return "[" + ", ".join(str(x) for x in v) + "]" if isinstance(v, list) else str(v)
+
+
+def compare_values(d, ga, ca, gv, cv) -> dict:
+    """Non-numeric values. Lists are sets (review M4: order and repeats do not matter); a list against one
+    value is a different kind of condition, which a person decides. A code value ('01') is read through the
+    common codes imported from ssis-api (WiseMeta) for the item's code group and compared by meaning
+    ('생계급여'); a code with no imported meaning is not guessed: 판단 불가(공통코드 뜻 미확보)."""
+    gl, cl = isinstance(gv, list), isinstance(cv, list)
+    gs = list(gv) if gl else [gv]
+    cs = list(cv) if cl else [cv]
+    if gl != cl and (len(gs) != 1 or len(cs) != 1):
+        return {"status": "unresolved", "side": "both", "reason": "한쪽은 값 목록, 다른 쪽은 값 하나라 같은 조건인지 사람이 확인합니다",
+                "ref": {"kind": "values", "guideline": _show(gv), "code": _show(cv)}}
+    group = d.code_group(ca.get("item") or ga.get("item"), ca.get("code_group") or ga.get("code_group")) \
+        if hasattr(d, "code_group") else None
+    used, missing = {}, []
+
+    def read(v, side):
+        s = str(v).strip()
+        m = d.code_meaning(group, s) if group else None
+        if m is not None:
+            used[s] = m
+            return T.korean_key(m)
+        if _CODE_LIKE.match(s) and not _HANGUL.search(s):
+            missing.append((side, s))
+        return T.korean_key(s)
+
+    g_set = {read(x, "guideline") for x in gs}
+    c_set = {read(x, "code") for x in cs}
+    codes = {"group": group, "meanings": used} if used else None
+    if g_set == c_set:
+        return {"status": "equal", "codes": codes}
+    # still different: if one side is codes and the other words, and a code's meaning is unknown, do not
+    # call it a mismatch -- the meaning is missing, not the rule
+    other_words = any(_HANGUL.search(str(x)) for x in gs + cs)
+    if missing and other_words:
+        side = "code" if all(s == "code" for s, _ in missing) else "both"
+        vals = sorted({v for _, v in missing})
+        where = f"공통코드 그룹 {group}" if group else "공통코드 그룹 미확인"
+        return {"status": "unresolved", "side": side,
+                "reason": f"공통코드 뜻 미확보: {where}의 {', '.join(vals)} (ssis-api에서 조회해 terms import --kind code)",
+                "ref": {"kind": "code", "group": group, "values": vals}}
+    return {"status": "differ", "codes": codes,
+            "meaning": {k: v for k, v in used.items()} or None}
 
 
 # ----- value tables (re-review K2): one guideline rule, its values by key; two layers against the code
@@ -223,9 +290,11 @@ def _sig(key: dict) -> str:
 def _table_rows(d, ref):
     consts = {_canon(d, k): v for k, v in (ref.get("constants") or {}).items()}
     rows = []
-    for r in ref.get("rows") or []:
+    derived = expand_formula(ref)[0] if ref.get("formula") else []
+    for r in list(ref.get("rows") or []) + derived:
         key = {_canon(d, k): v for k, v in (r.get("key") or {}).items()}
-        rows.append({"key": key, "full": key | consts, "value": r.get("value")})
+        rows.append({"key": key, "full": key | consts, "value": r.get("value")}
+                    | ({"derived": r["derived"]} if r.get("derived") else {}))
     return rows, consts
 
 
@@ -329,11 +398,12 @@ def compare_table(d, ga, ca, snap) -> dict:
             why = "스냅샷에 행이 없습니다" if not hits else f"행이 {len(hits)}개입니다"
             out["unresolved"].append({"side": "code", "reason": why, "table_row": _sig(r["full"]),
                                       "ref": {"kind": "db", "table": table, "column": column, "key": keycols}})
-            out["rows"].append({"key": _sig(r["full"]), "guideline": str(r["value"]), "code": None, "same": None})
+            out["rows"].append({"key": _sig(r["full"]), "guideline": str(r["value"]), "code": None, "same": None}
+                               | ({"derived": r["derived"]} if r.get("derived") else {}))
             continue
         cv, cu = _num(hits[0].get("value"), cref.get("unit", unit))
         row = {"key": _sig(r["full"]), "guideline": str(r["value"]), "code": str(hits[0].get("value")),
-               "queried_at": hits[0].get("queried_at")}
+               "queried_at": hits[0].get("queried_at")} | ({"derived": r["derived"]} if r.get("derived") else {})
         rows_b = boundary_test(ga.get("op"), gv, ca.get("op"), cv, gu or cu) if gv is not None and cv is not None else None
         if rows_b is None:
             same = ga.get("op") == ca.get("op") and gv == cv

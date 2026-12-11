@@ -23,11 +23,21 @@ def _list(x):
 def terms_import(work, file, kind="term", map=None):
     d = T.Dictionary.load(work)
     mapping = dict(m.split("=", 1) for m in _list(map)) if map and not isinstance(map, dict) else (map or {})
-    res = d.import_records(T.records_from_file(file), kind=kind, mapping=mapping)
+    import datetime as _dt
+    res = d.import_records(T.records_from_file(file), kind=kind, mapping=mapping,
+                           imported_at=_dt.datetime.now().astimezone().isoformat(timespec="seconds"))
     d.save(work)
     if res.get("auto_promoted"):
         res["rules_rewritten"] = _rewrite_rules(work, d)
     return res | {"terms": sum(1 for t in d.terms.values() if t["status"] == "standard"), "words": len(d.words)}
+
+
+def codes_list(work, group=None):
+    d = T.Dictionary.load(work)
+    if group:
+        g = d.codes.get(T.physical_key(group))
+        return {"group": T.physical_key(group), "found": bool(g)} | (g or {})
+    return {"groups": {k: {"codes": len(v["codes"]), "imported_at": v.get("imported_at")} for k, v in sorted(d.codes.items())}}
 
 
 def terms_resolve(work, words):

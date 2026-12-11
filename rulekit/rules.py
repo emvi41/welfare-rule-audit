@@ -358,7 +358,127 @@ def table_problems(ref: dict, where: str, dictionary) -> list[str]:
             Fraction(str(r.get("value")).replace(",", ""))
         except (ValueError, ZeroDivisionError):
             p.append(f"{where}.rows[{j}].value가 수가 아닙니다: {r.get('value')!r}")
+    if ref.get("formula") is not None:
+        p += expand_formula(ref, where)[1]
     return p
+
+
+# ----- rows the guideline gives by a formula ('8인 이상 가구: 7인 기준에 7인과 6인의 차이를 더한다')
+_FTOK = re.compile(r"\s*(?:(\d[\d,]*(?:\.\d+)?)|(v\(\s*\d+\s*\))|(k)|([()+\-*/]))")
+ROUNDING = ("floor", "half_up", "none")
+
+
+def _feval(expr: str, k: int, v):
+    """Arithmetic over numbers, k (the key) and v(n) (the explicit row whose key is n), with Fractions."""
+    toks, pos = [], 0
+    expr = expr.strip()
+    while pos < len(expr):
+        m = _FTOK.match(expr, pos)
+        if not m or m.end() == pos:
+            raise ValueError(f"산식에 쓸 수 없는 글자: '{expr[pos:pos + 10]}'")
+        toks.append(m.group(0).strip())
+        pos = m.end()
+    i = 0
+
+    def atom():
+        nonlocal i
+        t = toks[i] if i < len(toks) else None
+        if t is None:
+            raise ValueError("산식이 끝나지 않았습니다")
+        i += 1
+        if t == "(":
+            x = add()
+            if i >= len(toks) or toks[i] != ")":
+                raise ValueError("괄호가 닫히지 않았습니다")
+            i += 1
+            return x
+        if t == "-":
+            return -atom()
+        if t == "k":
+            return Fraction(k)
+        if t.startswith("v("):
+            return v(int(t[2:-1]))
+        if t[0].isdigit():
+            return Fraction(t.replace(",", ""))
+        raise ValueError(f"산식 문법 오류: '{t}'")
+
+    def mul():
+        nonlocal i
+        x = atom()
+        while i < len(toks) and toks[i] in "*/":
+            op = toks[i]
+            i += 1
+            y = atom()
+            x = x * y if op == "*" else x / y
+        return x
+
+    def add():
+        nonlocal i
+        x = mul()
+        while i < len(toks) and toks[i] in "+-":
+            op = toks[i]
+            i += 1
+            y = mul()
+            x = x + y if op == "+" else x - y
+        return x
+
+    x = add()
+    if i != len(toks):
+        raise ValueError(f"산식 문법 오류: '{' '.join(toks[i:])}'")
+    return x
+
+
+def expand_formula(ref: dict, where: str = "value_ref") -> tuple[list[dict], list[str]]:
+    """Rows a value table gets from its formula: {"formula": {"key": <term ID>, "from": 8, "to": 10,
+    "expr": "v(7) + (k - 7) * (v(7) - v(6))", "round": "floor"|"half_up"|"none"}}. The formula is the
+    guideline's own sentence written as arithmetic; the tool computes each row, so the code's rows for
+    8인 이상 are compared with numbers, not with a model's arithmetic. Only for a table whose one varying key
+    is the formula key."""
+    f = ref.get("formula") or {}
+    p, out = [], []
+    keys = ref.get("keys") or []
+    consts = ref.get("constants") or {}
+    vary = [k for k in keys if k not in consts]
+    fk = f.get("key")
+    if fk not in keys:
+        return [], [f"{where}.formula.key는 keys의 용어 ID여야 합니다: {fk}"]
+    if vary != [fk]:
+        return [], [f"{where}.formula는 상수가 아닌 키가 {fk} 하나인 표에만 씁니다: {vary}"]
+    if f.get("round") not in ROUNDING:
+        return [], [f"{where}.formula.round는 {ROUNDING} 중 하나입니다(지침의 끝수 처리: 원 미만 절사면 floor)"]
+    try:
+        lo, hi = int(f.get("from")), int(f.get("to"))
+    except (TypeError, ValueError):
+        return [], [f"{where}.formula.from·to는 정수입니다(지침이 정한 최대 가구원 수까지; 없으면 코드 표의 마지막 키)"]
+    if not (lo <= hi <= lo + 50):
+        return [], [f"{where}.formula.from~to가 올바르지 않습니다(최대 51행): {lo}~{hi}"]
+    explicit = {}
+    for r in ref.get("rows") or []:
+        kv = (r.get("key") or {}).get(fk)
+        try:
+            explicit[int(str(kv))] = Fraction(str(r.get("value")).replace(",", ""))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+    clash = sorted(set(explicit) & set(range(lo, hi + 1)))
+    if clash:
+        return [], [f"{where}.formula의 범위가 명시한 행과 겹칩니다: {clash}"]
+
+    def v(n):
+        if n not in explicit:
+            raise ValueError(f"v({n})의 행이 rows에 없습니다")
+        return explicit[n]
+    for kk in range(lo, hi + 1):
+        try:
+            x = _feval(str(f.get("expr") or ""), kk, v)
+        except (ValueError, ZeroDivisionError) as e:
+            return [], [f"{where}.formula.expr: {e}"]
+        if f["round"] == "floor":
+            x = Fraction(x.numerator // x.denominator)
+        elif f["round"] == "half_up":
+            x = Fraction((x + Fraction(1, 2)).numerator // (x + Fraction(1, 2)).denominator)
+        val = str(x.numerator) if x.denominator == 1 else str(float(x))
+        out.append({"key": {fk: kk}, "value": val, "derived": f"산식 {f.get('expr')} (k={kk}, {f['round']})"})
+    return out, p
 
 
 def check_all(work) -> dict:

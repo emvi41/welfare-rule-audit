@@ -34,10 +34,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="group", required=True)
 
     t = sub.add_parser("terms", help="공통 용어 사전").add_subparsers(dest="cmd", required=True)
-    x = t.add_parser("import", help="와이즈메타 조회 결과(JSON/JSONL) 가져오기")
+    x = t.add_parser("import", help="와이즈메타(ssis-api) 조회 결과(JSON/JSONL) 가져오기")
     x.add_argument("--file", required=True)
-    x.add_argument("--kind", choices=["term", "word"], default="term")
+    x.add_argument("--kind", choices=["term", "word", "code"], default="term", help="code=공통코드(그룹·코드값·뜻)")
     x.add_argument("--map", action="append", help="필드 지정, 예: name=stndTrmNm (여러 번)")
+    x = t.add_parser("codes", help="가져온 공통코드 보기")
+    x.add_argument("--group")
     x = t.add_parser("resolve", help="말·식별자를 용어 ID로")
     x.add_argument("words", nargs="+")
     x = t.add_parser("add", help="임시 용어(PRJ-) 등록")
@@ -157,6 +159,7 @@ def dispatch(ns) -> dict:
     w, g, c = ns.work, ns.group, getattr(ns, "cmd", None)
     if g == "terms":
         return {"import": lambda: api.terms_import(w, ns.file, ns.kind, ns.map),
+                "codes": lambda: api.codes_list(w, ns.group),
                 "resolve": lambda: api.terms_resolve(w, ns.words),
                 "add": lambda: api.terms_add(w, ns.name, ns.synonym, ns.physical, ns.note),
                 "alias": lambda: api.terms_alias(w, ns.id, ns.alias, ns.kind),

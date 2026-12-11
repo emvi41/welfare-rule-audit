@@ -63,6 +63,10 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - `none`이면 `candidates`를 본다. 같은 개념이면 `RK terms alias --id <ID> --alias <말>`, 정말 새 개념이면 `RK terms add --name <이름> [--synonym ..] [--physical ..]`로 임시 용어를 만든다.
 4. 와이즈메타에 나중에 같은 이름의 표준 용어가 생기면 import가 임시 용어를 자동으로 흡수하고 규칙의 ID를 바꾼다. 이름이 다르면 `RK terms promote --provisional PRJ-0001 --standard STD:...`.
 5. `RK terms check`: 모두 등록 ID인지, 한쪽 단계에서만 쓰인 용어(`used_on_one_side_only`)는 무엇인지. 한쪽에만 있는 용어는 같은 개념을 다른 ID로 쓴 것인지 먼저 의심한다.
+6. **공통코드**: 코드가 코드 컬럼을 리터럴과 비교하면(`"01".equals(gbn)`, `WHERE BSC_SPRT_GBN_CD IN ('01','02')`) 그 코드의 뜻을 `ssis-api`에서 조회한다(코드 그룹 하나씩). 결과를 파일로 저장해 `RK terms import --kind code --file <파일>`. 그룹·코드값·뜻 필드를 못 찾으면 `--map group=<필드> --map code=<필드> --map name=<필드>`. `RK terms codes [--group <그룹>]`로 확인한다.
+   - 규칙에는 지침의 말(`"생계급여"`)과 코드의 값(`"01"`)을 **있는 그대로** 쓴다. 바꾸지 않는다. 대조할 때 도구가 코드값을 뜻으로 읽어 비교한다.
+   - 그룹은 그 용어의 물리명(`BSC_SPRT_GBN_CD` 또는 `_CD`를 뗀 이름)으로 찾는다. 그룹 이름이 다르면 코드 규칙 조건에 `"code_group": "<그룹>"`을 쓴다.
+   - 뜻을 가져오지 않은 코드는 도구가 추측하지 않는다: '판단 불가(공통코드 뜻 미확보: 그룹·코드값)'. 그 그룹을 조회해 import하고 다시 대조한다.
 
 ## 2. 1단계: 지침 규칙
 
@@ -72,6 +76,10 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 2. `RK guideline next --limit 20`으로 조각을 받는다. 조각마다 표지(`markers`: 수량·비교어·예외어·양태·참조)와 경계 단서(`boundary_hints`)가 붙어 있다.
 3. 조각마다 하나를 정한다: `rule` | `definition` | `reference` | `non_rule`(사유 필수).
 4. 규칙을 쓴다(아래 형식). 조건 하나는 원자 하나다. 표의 한 행이 기준값이면 그 행 조각도 `source.fragments`에 넣는다.
+   - **값 표**: 가구원수·연도별 금액처럼 키별 값이 있는 조건은 규칙 하나에 표로 쓴다(행마다 규칙을 나누지 않는다).
+     `"value_ref": {"kind": "table", "keys": ["STD:가구원수", "STD:기준연도"], "constants": {"STD:기준연도": 2026}, "unit": "원", "rows": [{"key": {"STD:가구원수": 1}, "value": 820556}, ...]}`
+     - 연도가 해마다 바뀌는 기준은 `constants`에 연도를 둔다. 코드 쪽 기준 테이블에 연도 컬럼이 있으면 도구가 조회 키에 연도가 있는지 본다(근거가 이름 패턴뿐이면 사람 확인).
+     - 지침이 산식으로 정한 행(예: "8인 이상 가구는 7인 가구 기준에 7인과 6인 가구 기준의 차이를 더하여 산정" 같은 문장; 실제 문구는 지침에서 읽는다)은 금액을 네가 계산하지 않는다. `"formula": {"key": "STD:가구원수", "from": 8, "to": <지침이나 코드 표의 마지막 가구원 수>, "expr": "v(7) + (k - 7) * (v(7) - v(6))", "round": "floor"}`로 쓰면 도구가 행을 계산한다. `v(n)`은 키가 n인 행의 값, `k`는 키, 쓸 수 있는 것은 수·`+ - * / ( )`뿐이다. `round`는 지침의 끝수 처리(원 미만 절사 `floor`, 반올림 `half_up`, 없음 `none`). 끝수 처리가 지침에 없으면 사람에게 묻는다.
 5. **경계(system_boundary)를 반드시 정한다.**
    - `TARGET`: 사회보장정보시스템·사회서비스정보시스템이 하는 일. 연계 자료를 요청·수신·반영하는 일도 TARGET이다.
    - `EXTERNAL`: 연계하는 다른 기관 시스템 안에서 하는 일(그 기관의 산정·판정). `system`에 그 시스템 이름, `reason`, 근거 인용을 쓴다. `implementability`는 `EXTERNAL_SYSTEM`.
@@ -80,6 +88,17 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - `EXTERNAL`의 `system`은 `config/boundary.json`의 `external_systems`(이름·별칭)에 있어야 한다. 없으면 사람에게 그 시스템을 목록에 넣을지 묻는다. 목록을 네가 늘리지 않는다.
    - 한 문장에 두 몫이 섞이면 규칙을 나눈다: 요청·수신·반영은 TARGET 규칙, 상대 기관의 산정은 EXTERNAL 규칙.
    - `boundary_hints`는 단서일 뿐이다. 판단은 문장을 읽고 한다.
+   - 연계 시스템은 종류가 많아 목록으로 정하지 않는다. 문장마다 **그 계산·판정을 누가 하는가**로 정한다:
+
+     | 문장 | 경계 |
+     |---|---|
+     | "~(기관)에서 산정·결정·판정한 ~", "~로부터 통보받은 금액" 의 **산정 자체** | EXTERNAL(그 기관) |
+     | 그 값을 요청·조회·수신·저장·반영하는 일, 받은 값으로 하는 비교·선정 | TARGET |
+     | "공적자료로 확인", "연계 자료를 활용하여 ~" | TARGET(연계 자료 반영) |
+     | 담당 공무원이 조사·상담·판단하고 결과를 입력 | 판단은 MANUAL, 입력값으로 시스템이 하는 판정은 TARGET |
+     | 주체가 문장에 없음 | UNKNOWN(후보를 쓴다) |
+
+   - 2단계에서 확인한다: EXTERNAL로 둔 산정을 소스가 직접 계산하고 있거나, TARGET로 둔 값이 연계 수신 테이블(수신 배치·인터페이스가 쓰는 테이블)에서만 온다면 사람에게 알린다. 경계를 네가 바꾸지 않는다.
 6. `RK rules put --from <규칙파일>` → 문제를 고친다.
 7. `RK guideline assign --from <배정파일>`. 표지는 규칙의 필드에 연결한다: `"markers": {"m2": "G-0001:atoms[0].value", "m1": "G-0001:atoms[0].context.when[0].value"}`.
    - 수량 표지: 연결한 필드의 값·단위가 표지와 같아야 한다.
@@ -110,7 +129,10 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 
 ## 3. 2단계: 소스 규칙
 
+0. 소스가 어디 있는지: 작업 공간에 내려받은 소스가 있으면 그 폴더를 쓴다. 없거나 사람이 특정 커밋을 지정하면 `gitlab` MCP의 **읽기 도구만**으로 파일을 읽어(저장소 `git.ssis.or.kr/sys/ssis`, `source.json`) `{"path", "content"}` 행으로 저장하고 `RK code source-put --from <파일> --repo sys/ssis --commit <읽은 커밋 SHA> --fetched-at <시각>`. 결과의 `root`가 그 커밋의 소스 폴더다. 커밋을 섞지 않는다.
 1. 전체 소스 원자 장부: `RK job start -- code scan --root <소스 최상위>` (바뀐 파일만 다시 읽는다). 결과의 `errors`가 0이 아니면 그 파일을 보고한다.
+   - `db_objects_without_source`: SQL이 부르는데 소스 파일이 없는 FUNCTION·PROCEDURE·PACKAGE. `oracle19c-mcp`로 `ALL_SOURCE`를 조회해(`check-sql` 통과한 SELECT, `ORDER BY LINE`) `RK code db-source --from <행 파일> --queried-at <시각> --query "<조회문>"`으로 저장하고 scan을 다시 돌린다. 그 함수 안의 조건도 원자가 된다.
+   - `unresolved_includes`(`<include refid>`를 못 찾음), `dao_calls_unresolved`(commonDao 문자열 ID를 못 읽음), `dao_calls_statement_not_found`(그 ID의 SQL 문이 없음), `actions_to_mappings.unmatched`(화면 action에 맞는 컨트롤러가 없음): 마지막 매퍼 쿼리까지 이어지지 않는 경로다. 보고한다.
 2. 범위: `RK code scope --all-terms` (사전에 물리명이 있는 모든 용어의 컬럼을 읽고 쓰는 코드에서 진입점을 역추적). 사람이 진입점 목록을 줬으면 `--entries-file <파일>`도 함께 준다.
    - `designated_not_found`: 지정했지만 소스에 없음 → 사람에게 알린다.
    - `traced_not_designated`: 데이터로는 닿는데 지정하지 않은 진입점 → 사람에게 알린다(지정 누락 후보).
@@ -126,7 +148,9 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    `"value_ref": {"kind": "db", "table": "INCOME_LIMIT", "column": "LIMIT_WON", "key": {"HOUSEHOLD_SIZE": {"item": "STD:T002"}}}`
    키 값을 지침 조건(`context.when`)에서 받는다는 뜻이다.
    기준값의 배수면 `"multiplier": 0.3`(기준중위소득의 30%), 다른 용어의 배수면 `{"kind": "item", "item": "STD:...", "multiplier": 0.3}`, 산식이면 `{"kind": "expr", "expr": "STD:A * 0.3 + 1000"}`(용어 ID·숫자·`+ - * / ( )`만). 산식은 글자가 다르면 같은 계산인지 사람이 본다.
-6. 기준값 조회: `oracle19c-mcp`로 `check-sql`을 통과한 SELECT만 실행한다(0.1). 결과를 `{"table","column","key","value","queried_at","sql"}` 행으로 파일에 쓰고 `RK db put --from <파일>`. 지침의 적용 시점(기준일)에 맞는 행을 고른다.
+   지침 규칙이 값 표(`kind: table`)면 코드 쪽은 기준 테이블을 읽는 원자 하나에 `value_ref(kind: db)`로 쓰고 `key`에 표의 키를 모두 잇는다(연도 컬럼 포함). 도구가 두 층으로 본다: 구조(항목·연산자·조회 키), 값(지침 표의 행마다 DB 행).
+   코드가 가구원수별 값을 `if`·`case`로 박아 두었으면(하드코딩) 분기마다 코드 규칙을 쓰고 `context.when`에 그 키를 쓴다. 도구가 지침 표의 행과 짝짓는다.
+6. 기준값 조회: `oracle19c-mcp`로 `check-sql`을 통과한 SELECT만 실행한다(0.1). 결과를 `{"table","column","key","value","queried_at","sql"}` 행으로 파일에 쓰고 `RK db put --from <파일>`. 지침의 적용 시점(기준일)에 맞는 행을 고른다. 값 표면 그 연도의 **모든 행**을 조회한다(지침에 없는 DB 행도 보고서에 나온다). 테이블 명세(컬럼·주석)가 필요하면 `oracle19c-mcp`의 명세 도구를 쓴다.
 7. `RK code coverage`가 `complete: true`가 될 때까지 3~6.
 
 ## 4. 3단계: 대조·보고
@@ -138,6 +162,9 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - 불일치: `differences`의 `sample`이 두 규칙이 다르게 답하는 입력이다(예: 3,044,848원에서 지침은 충족, 코드는 미충족). 한 지침 규칙에 코드 규칙이 여럿이면 모든 짝을 보고 가장 나쁜 판정을 낸다(`pairs`).
    - 미구현 후보: 시스템 의무 규칙인데 같은 용어의 코드 규칙이 없다. 용어 ID가 달라서일 수 있으니 `terms check`부터 본다.
    - 판단 불가(기준값 미확보): 스냅샷에 그 키의 행이 없다. 오라클을 다시 조회한다.
+   - 판단 불가(공통코드 뜻 미확보): 코드값의 뜻을 아직 가져오지 않았다. `ssis-api`로 그 그룹을 조회해 import한다.
+   - 판단 불가(값 목록과 값 하나): 지침은 목록(`in`), 코드는 값 하나(또는 반대)라 같은 조건인지 사람이 본다. 목록끼리는 순서·중복과 상관없이 집합으로 비교한다.
+   - 표의 행에 '(산식)'이 붙은 것은 지침 산식으로 도구가 계산한 값이다.
    - 적용 제외(연계 시스템: …)·(수작업): 분모에서 빠지고 보고서에 따로 나온다.
    - 지침 근거 없음 후보(코드→지침): 코드에만 있는 조건.
 5. 보고할 때 "후보"라고 쓴다. 확정은 사람이 한다. 가상 예제나 일부 범위의 결과를 전체 정확도로 표현하지 않는다.
