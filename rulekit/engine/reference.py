@@ -7,6 +7,8 @@
   코드 ∀는 NOT EXISTS(가구원 ∧ 거짓 집합)이므로 ⊥ 가구원은 걸리지 않는다(§10.0.6).
 - opaque: 점마다 원자에 참·거짓을 모두 넣어 lo(모든 조합에서 참)·hi(어느 조합에서든 참)를 계산한다.
 - 판정표 11줄(§10.0.7)과 값 효과(§10.0.5)를 점 집합으로 계산한다.
+- 상태 치환: §9.7 치환 식을 쓰지 않고, 치환 전 쓰기·이탈 경로를 정상 상태 순서로 실행해 마지막 값으로 읽는 술어를
+  평가한다(`state_bounds`).
 
 엔진(`verdict`)의 함수를 부르지 않는다(판정 이름 상수와 Bound 자료형만 같이 쓴다).
 """
@@ -572,6 +574,122 @@ def _complete(hh: Household, terms: dict) -> Household:
             add.append((t, td.codes[0] if td.codes else (False if td.domain == "bool" else 0)))
         return tuple(values) + tuple(add)
     return Household(tuple(Member(m.rel, fill(m.values)) for m in hh.members), hh.house, hh.atoms)
+
+
+# ---------------------------------------------------------------- 상태 치환 기준(§13.5): 경로를 정상 상태 순서로 실행
+
+NOROW = "<행 없음>"
+NON_BUSINESS_CATEGORIES = ("procedure", "technical", "permission")
+
+
+class RefCycle(Exception):
+    """전이 경로가 되풀이되어 고정점이 없음(기준 구현이 판정하지 않음)."""
+
+
+def state_sigma(op: str, value, V) -> frozenset:
+    """읽기 값 집합. SQL 3값 논리: ⊥은 IS NULL에만 든다."""
+    if op == "=":
+        return frozenset({value})
+    if op == "in":
+        return frozenset(v for v in value if v is not BOTTOM)
+    if op == "!=":
+        return frozenset(v for v in V if v != value)
+    if op == "not_in":
+        return frozenset(v for v in V if v not in value)
+    if op == "is_null":
+        return frozenset({BOTTOM})
+    if op == "not_null":
+        return frozenset(V)
+    raise ValueError(op)
+
+
+def _has_business(c, terms: dict) -> bool:
+    for x in walk(c):
+        if isinstance(x, Atom) and x.kind != "choice":
+            return True
+        if isinstance(x, Pred):
+            t = terms.get(x.term)
+            if t is None or t.category not in NON_BUSINESS_CATEGORIES:
+                return True
+        if isinstance(x, (Exists, Count)):
+            return True
+    return False
+
+
+def state_outcomes(op: str, value, paths, hh: Household, terms: dict, V, choice: dict) -> set:
+    """한 가구·한 선택 배정에서 읽는 술어가 낼 수 있는 값들(실행 순서마다).
+
+    - 조건(SQL 3값 논리로 참)이 맞는 경로만 실행한다. 쓰기는 행이 없으면 만든다(MERGE), 삭제는 행을 없앤다.
+      행을 새로 만드는 INSERT(`inserts`)는 그 행의 첫 값이므로 다른 경로보다 먼저, 행이 없을 때만 실행된다.
+    - 원래 상태를 보지 않는 경로는 서로 모든 순서로 실행한다(순서 미정). 그 다음 원래 상태를 보는 경로를
+      조건이 맞는 동안 고정점까지 실행한다(갈래가 여럿이면 모두).
+    - 수동 이탈은 이탈로 실행하지 않는다: Σ 밖의 값(또는 삭제)을 쓰고 값이 사람의 선택이거나 업무 조건이 없는 경로는
+      그 행이 Σ 안에 있을 때 건너뛴다. Σ 밖의 행에서는 실행한다(그때는 다른 상태로 가는 쓰기일 뿐이다).
+    """
+    sigma = state_sigma(op, value, V)
+    acts = []
+    for p in paths:
+        if not holds(p.cond, hh, "code", terms, {}):
+            continue
+        if p.action == "delete":
+            v = NOROW
+        elif p.via == "choice":
+            v = choice[p.id]
+        else:
+            v = p.values[0]
+        leaves = v is NOROW or v not in sigma
+        manual = leaves and (p.via == "choice" or not _has_business(p.cond, terms))
+        acts.append((p, v, manual))
+    plain = [a for a in acts if a[0].source_state is None]
+    trans = [a for a in acts if a[0].source_state is not None]
+
+    def inside(st):
+        return st is not NOROW and st in sigma
+
+    def run(st, seen):
+        nxt = [(p, v) for p, v, man in trans
+               if st is not NOROW and st in p.source_state and v != st and not (man and inside(st))]
+        if not nxt:
+            return {st}
+        out = set()
+        for p, v in nxt:
+            if v in seen:
+                raise RefCycle(p.id)
+            out |= run(v, seen | {v})
+        return out
+
+    firsts = [a for a in plain if a[0].inserts]
+    others = [a for a in plain if not a[0].inserts]
+    orders = [f + o for f in itertools.permutations(firsts) for o in itertools.permutations(others)]
+    finals = set()
+    for perm in orders:
+        st = NOROW
+        for p, v, man in perm:
+            if p.inserts and st is not NOROW:
+                continue
+            if not (man and inside(st)):
+                st = v
+        finals |= run(st, frozenset({st}))
+    res = set()
+    for f in finals:
+        if f is NOROW:
+            res.add(False)
+        elif op == "is_null":
+            res.add(f is BOTTOM)
+        else:
+            res.add(f in sigma)
+    return res
+
+
+def state_bounds(op: str, value, paths, hh: Household, terms: dict, V) -> tuple:
+    """(lo, hi, 순서 의존). lo·hi는 선택 배정과 실행 순서를 모두 본 결과다."""
+    chs = [p for p in paths if p.via == "choice" and p.action == "write"]
+    outs, order_dep = set(), False
+    for combo in itertools.product(*(tuple(p.values) for p in chs)):
+        o = state_outcomes(op, value, paths, hh, terms, V, {p.id: v for p, v in zip(chs, combo)})
+        order_dep = order_dep or len(o) > 1
+        outs |= o
+    return (False not in outs, True in outs, order_dep)
 
 
 def household_from_json(d: dict) -> Household:

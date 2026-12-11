@@ -357,8 +357,16 @@ def exists_member(chi: Cond, rel, read: StateRead, paths_key: str, terms: dict, 
 
 # ---------------------------------------------------------------- 치환
 
-def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = None) -> Substitution:
+def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = None, pre_state=None,
+               competing=(), inner: bool = False) -> Substitution:
+    """pre_state(경로, 값들, 읽기): 그 경로가 실행되기 직전 상태가 값들 중 하나라는 조건. 기본은 상태 술어로 남긴다
+    (다음 깊이에서 다시 치환). 못 만들면 None(단계 간 미해석).
+    competing: 전이 이탈이어도 순서 미정으로 볼 경로(읽기가 다른 전이 경로의 실행 직전 상태일 때, 같은 상태에서
+    출발하는 다른 전이와는 어느 쪽이 먼저인지 정해지지 않는다).
+    inner: 다른 경로의 실행 직전 상태를 읽는 안쪽 치환. 수동 이탈을 빼지 않고 순서 미정 이탈로 둔다(사람이 그 상태를
+    바꾸는 것이 그 경로보다 먼저인지 정해지지 않는다. 바깥 읽기에서는 쓰기 경로일 수도 있다)."""
     cfg = cfg or SubstConfig()
+    pre_state = pre_state or (lambda p, vals, r: _state_pred(r, p, vals))
     paths = [p for p in paths if p.column == read.column]
     V = universe(read, paths, terms, cfg)
     sigma = read_sigma(read, V)
@@ -374,6 +382,7 @@ def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = No
     unresolved = []
     for row in rows:
         W, O_tr, O_ou = [], [], []
+        Q_ins = []                       # Σ 밖의 값을 넣는 INSERT(Σ 안의 값을 넣는 INSERT와 경쟁)
         for p in paths:
             ok, katoms = key_compat(p, row, cfg)
             if not ok:
@@ -401,19 +410,24 @@ def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = No
                 mixed = bool(vin) and bool(vout)
                 vatom = _value_atom(p, read, sigma, True) if mixed else None
                 if vin:
-                    sp_ = _state_pred(read, p, p.source_state) if p.source_state is not None else None
+                    sp_ = pre_state(p, p.source_state, read) if p.source_state is not None else None
                     if p.source_state is not None and sp_ is None:
                         unresolved.append(f"{p.id}: 원래 상태 조건을 남길 상태 용어 없음")
                         res.roles.append(PathRole(p.id, row, "unresolved"))
                         continue
                     if sp_ is not None:
                         nested.append((p.id, tuple(p.source_state)))
-                    W.append(conj(p.cond, sp_, vatom, *extra))
+                    first = p.inserts and p.current != "new_latest"
+                    W.append(_Writer(p.id, conj(p.cond, sp_, vatom, *extra), frozenset(vin),
+                                     None if p.source_state is None else frozenset(p.source_state), first))
                     writes.add(p.id)
                     res.roles.append(PathRole(p.id, row, "write", kinds + (("value",) if vatom else ())))
                 if vout:
                     if p.inserts and p.current != "new_latest":
-                        res.roles.append(PathRole(p.id, row, "not_exit"))   # 행을 새로 만드는 INSERT(첫 값)
+                        # 행을 새로 만드는 INSERT(첫 값)는 뒤의 쓰기보다 앞선다. 다만 Σ 안의 값을 넣는 다른 INSERT와는
+                        # 어느 쪽이 먼저 행을 만드는지 정해지지 않는다(나중 것은 같은 키로 실패).
+                        Q_ins.append(conj(p.cond, neg(vatom) if vatom else None, *extra, _timing_atom(p, read)))
+                        res.roles.append(PathRole(p.id, row, "not_exit"))
                         continue
                     if read.current is None and p.current == "new_latest":
                         res.roles.append(PathRole(p.id, row, "not_exit"))   # 옛 행이 남는다(현재 행을 읽지 않음)
@@ -423,7 +437,14 @@ def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = No
                         continue
                     ocond = conj(p.cond, neg(vatom) if vatom else None, *extra)
                     kind = _exit_kind(p, ocond, src_overlap, terms, chosen=(p.via == "choice"))
-                    _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds)
+                    if kind == "transition" and p.id in competing:
+                        kind = "order"
+                    guard, bad = _guard_transition(kind, p, read, sigma, pre_state, nested)
+                    if bad:
+                        unresolved.append(bad)
+                        res.roles.append(PathRole(p.id, row, "unresolved"))
+                        continue
+                    _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds, inner, guard)
                     res.roles.append(PathRole(p.id, row, "exit_" + kind, kinds))
             else:
                 if src_outside:
@@ -434,9 +455,18 @@ def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = No
                     continue
                 ocond = conj(p.cond, *extra)
                 kind = _exit_kind(p, ocond, src_overlap, terms, chosen=False)
-                _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds)
+                if kind == "transition" and p.id in competing:
+                    kind = "order"
+                guard, bad = _guard_transition(kind, p, read, sigma, pre_state, nested)
+                if bad:
+                    unresolved.append(bad)
+                    res.roles.append(PathRole(p.id, row, "unresolved"))
+                    continue
+                _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds, inner, guard)
                 res.roles.append(PathRole(p.id, row, "exit_" + kind, kinds))
-        per_row.append((row, W, O_tr, O_ou))
+        if Q_ins and any(w.first for w in W):
+            exit_kinds.add("order")
+        per_row.append((row, _writers_formula(W, O_tr, Q_ins, read), O_ou))
 
     # 같은 경로가 다른 값을 쓰는 것은 자기 이탈로 세지 않는다: 쓰기 경로가 자기 하나뿐인 선택 경로는 수동 이탈 아님
     if manual and manual <= writes and len(writes) == len(manual) == 1:
@@ -453,10 +483,10 @@ def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = No
 
     paths_key = ",".join(sorted(p.id for p in paths))
     parts = []
-    for row, W, O_tr, O_ou in per_row:
-        if not W:
+    for row, Wf, O_ou in per_row:
+        if Wf is None:
             continue
-        chi = conj(disj(*W), *(neg(o) for o in O_tr), *(neg(o) for o in O_ou))
+        chi = conj(Wf, *(neg(o) for o in O_ou))
         if read.mode == "row" or not read.members:
             parts.append(chi)
         else:
@@ -502,12 +532,147 @@ def _exit_kind(p: StatePath, ocond: Cond, src_overlap: bool, terms: dict, chosen
     return "order"
 
 
-def _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds):
+def _guard_transition(kind, p: StatePath, read: StateRead, sigma, pre_state, nested):
+    """전이 이탈은 그 행의 상태가 원래 상태 조건에 들 때만 실행된다. Σ의 일부 값만 원래 상태 조건에 들면
+    (Σ = {03, 04}, 원래 상태 03) 04를 쓴 행은 이 경로로 빠지지 않으므로, 실행 직전 상태 조건(guard)을 만든다.
+    쓰기 경로가 닿는 값이 모두 원래 상태에 들면 guard 없이 쓴다(`_writers_formula`)."""
+    if kind != "transition":
+        return None, None
+    src = set(p.source_state)
+    if set(sigma) <= src:
+        return None, None
+    vals = tuple(sorted(src & set(sigma), key=_vk))
+    sp_ = pre_state(p, vals, read)
+    if sp_ is None:
+        return None, f"{p.id}: 원래 상태 조건을 남길 상태 용어 없음"
+    nested.append((p.id, vals))
+    return sp_, None
+
+
+@dataclass(frozen=True)
+class _Writer:
+    id: str
+    cond: Cond
+    vals: frozenset                  # 쓰는 값 중 Σ 안의 것
+    src: frozenset | None            # 원래 상태 조건(None = 보지 않음)
+    first: bool                      # 행을 새로 만드는 INSERT
+
+
+def _writers_formula(W, O_tr, Q_ins, read: StateRead):
+    """마지막으로 Σ 안의 값을 쓴 경로 w마다: w의 조건 ∧ w 뒤에 실행될 수 있는 전이 이탈이 없음.
+
+    - w 뒤의 전이 이탈: w가 쓴 값에서 Σ 안의 전이 쓰기로 닿는 값 R과 원래 상태가 겹치는 것만(R ⊆ 원래 상태면 guard 없이).
+    - 실행 순서: INSERT(첫 값) < 원래 상태를 보지 않는 쓰기 < 전이 쓰기. 같은 층에서 뒤의 이탈이 다른 쓰기 w'는 w보다 뒤일
+      수 있으므로 `¬(w' ∧ τ)`, 확실히 뒤인 층의 w'(INSERT 뒤의 쓰기)는 `¬w'`. 전이 쓰기끼리는 원래 상태가 겹칠 때만 경쟁.
+      원래 상태를 보지 않는 쓰기 뒤의 전이 쓰기는 R로 이미 셈한다.
+    """
+    if not W:
+        return None
+    moves = [(w.src, w.vals) for w in W if w.src is not None]
+
+    def reach(vs):
+        R = set(vs)
+        grew = True
+        while grew:
+            grew = False
+            for src, vals in moves:
+                if src & R and not vals <= R:
+                    R |= vals
+                    grew = True
+        return frozenset(R)
+
+    exits = {}
+    for w in W:
+        R = reach(w.vals)
+        ex = []
+        for oc, osrc, guard in O_tr:
+            if osrc & R:
+                ex.append(oc if guard is None or R <= osrc else conj(oc, guard))
+        exits[w.id] = tuple(ex)
+
+    def tier(w):
+        return 2 if w.src is not None else (0 if w.first else 1)
+
+    terms = []
+    for w in W:
+        later = []
+        for w2 in W:
+            if w2.id == w.id or set(exits[w2.id]) == set(exits[w.id]):
+                continue
+            t, t2 = tier(w), tier(w2)
+            if t == t2 and (t != 2 or (w.src & w2.src)):
+                later.append(conj(w2.cond, Atom("timing", f"τ({w2.id}>{w.id}→{read.id})",
+                                                Origin(f"timing:{w2.id}>{w.id}|{read.id}", RowBinding("state")),
+                                                side="code")))
+            elif t == 0 and t2 == 1:
+                later.append(w2.cond)
+        guard_ins = tuple(neg(q) for q in Q_ins) if w.first else ()
+        terms.append(conj(w.cond, *guard_ins, *(neg(e) for e in exits[w.id]), *(neg(x) for x in later)))
+    return disj(*terms)
+
+
+class _DeepStop(Exception):
+    pass
+
+
+def substitute_deep(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = None,
+                    depth: int = 4) -> Substitution:
+    """원래 상태 조건(실행 직전 상태)까지 깊이 depth만큼 다시 치환한다(§9.7 "한 번에 한 단계씩, 최대 깊이").
+    경로 p의 실행 직전 상태는 p를 뺀 나머지 경로로 치환한다(p 자신은 그 상태를 바꾸는 쪽이다).
+    안쪽 읽기에 작성자가 없거나 깊이를 넘으면 그 직전 상태는 opaque 원자(`kind: unknown`)로 둔다(실행 여부를 모름).
+    그 밖의 이유로 안쪽이 미해석이면 전체를 미해석으로 돌려준다."""
+    paths = list(paths)
+    collected: list = []
+
+    def run(rd, ps, d, competing=(), inner_read=False):
+        def pre(p, vals, r):
+            if not r.term:
+                return None
+            vals = tuple(vals)
+            if d <= 0:
+                return _prestate_atom(p, vals, r, "치환 깊이 상한")
+            sub = StateRead(f"{r.id}<{p.id}", r.column, "is_null" if vals == (BOTTOM,) else "in",
+                            None if vals == (BOTTOM,) else vals, term=r.term, mode="row", keys=dict(r.keys),
+                            current=r.current, row_subject=r.row_subject if r.mode == "row" else "self")
+            rest = [q for q in ps if q.id != p.id]
+            rival = tuple(q.id for q in rest if q.source_state is not None and set(q.source_state) & set(vals))
+            inner = run(sub, rest, d - 1, rival, True)
+            if not inner.ok and inner.reasons == [R_NO_WRITER]:
+                return _prestate_atom(p, vals, r, R_NO_WRITER)
+            if not inner.ok:
+                raise _DeepStop("; ".join(inner.reasons) or R_UNRESOLVED)
+            collected.append(inner)
+            return inner.cond
+        return substitute(rd, ps, terms, cfg, pre_state=pre, competing=competing, inner=inner_read)
+
+    try:
+        res = run(read, paths, depth)
+    except _DeepStop as e:
+        res = Substitution(read.id, "unresolved", reasons=[R_UNRESOLVED, str(e)])
+        return res
+    for inner in collected:                  # 안쪽 치환의 경고·경로도 판정에 남긴다
+        for w in inner.warnings:
+            if w not in res.warnings:
+                res.warnings.append(w)
+        res.manual_paths = tuple(sorted(set(res.manual_paths) | set(inner.manual_paths)))
+        res.exit_kinds = tuple(sorted(set(res.exit_kinds) | set(inner.exit_kinds)))
+    res.nested_reads = ()
+    return res
+
+
+def _prestate_atom(p: StatePath, vals, read: StateRead, why: str) -> Atom:
+    text = f"{p.id} 실행 직전 {read.column}∈{canon_json(sorted(('⊥' if v is BOTTOM else v) for v in vals))}({why})"
+    return Atom("unknown", text, Origin(f"prestate:{p.id}|{read.column}", RowBinding("state")), side="code")
+
+
+def _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds, inner=False, guard=None):
+    if kind == "manual" and inner:
+        kind = "order"
     exit_kinds.add(kind)
     if kind == "manual":
         manual.add(p.id)
     elif kind == "transition":
-        O_tr.append(ocond)
+        O_tr.append((ocond, frozenset(p.source_state), guard))
     else:
         O_ou.append(conj(ocond, _timing_atom(p, read)))
 
@@ -516,6 +681,6 @@ def substitute_all(reads, paths, terms: dict, cfg: SubstConfig | None = None) ->
     return {r.id: substitute(r, paths, terms, cfg) for r in reads}
 
 
-__all__ = ["StateRead", "SubstConfig", "Substitution", "PathRole", "substitute", "substitute_all", "read_sigma",
+__all__ = ["StateRead", "SubstConfig", "Substitution", "PathRole", "substitute", "substitute_deep", "substitute_all", "read_sigma",
            "universe", "key_compat", "current_compat", "is_business", "exists_member", "conj", "disj", "neg",
            "W_CLOSED", "W_ORDER", "W_MANUAL", "W_TIME", "R_UNRESOLVED", "R_NO_WRITER", "R_TOO_LARGE"]

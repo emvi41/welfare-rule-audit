@@ -7,6 +7,7 @@ from rulekit.engine import box as bx
 from rulekit.engine import normal
 from rulekit.engine import subject as sj
 from rulekit.engine import substitute as su
+from rulekit.engine import verdict as vd
 from rulekit.engine.ir import BOTTOM, TRUE, And, Atom, Not, Or, Origin, Pred, RowBinding, StatePath, TermDef, walk
 
 X = 100
@@ -220,6 +221,84 @@ class StateCases(unittest.TestCase):
         cfg = su.SubstConfig(volatile_terms=("T:INC",))
         s = su.substitute(R("=", "Y"), [W("W", ("Y",), INCX)], TERMS, cfg)
         self.assertIn(su.W_TIME, s.warnings)
+
+    def test_transition_exit_partial_source(self):
+        """Σ = {03, 04}, 전이 Z는 03에서만 09로: 04를 쓴 행은 Z로 빠지지 않는다(M1-g2 차등 시험이 찾음)."""
+        paths = [W("A", ("03",), AGE65), W("B", ("04",), AGE18), W("Z", ("09",), INCX, source_state=("03",))]
+        s = su.substitute(R("in", ("03", "04")), paths, TERMS, CFG)
+        self.assertEqual(s.nested_reads, (("Z", ("03",)),))      # 이탈 조건에 실행 직전 상태가 붙는다
+        d = su.substitute_deep(R("in", ("03", "04")), paths, TERMS, CFG)
+        self.assertTrue(d.ok)
+        # 18세 이상이면 04를 쓰는 B가 있으므로, 소득 > X여도 B가 쓴 뒤에는 빠지지 않을 수 있다(순서 미정)
+        self.assertFalse(same(d.cond, And((AGE18, Not(INCX)))))
+        whole = su.substitute_deep(R("=", "03"), paths[:1] + paths[2:], TERMS, CFG)
+        self.assertTrue(same(whole.cond, And((AGE65, Not(INCX)))))   # Σ ⊆ 원래 상태면 그대로
+
+    def test_deep_competing_transitions(self):
+        """같은 상태에서 갈리는 두 전이는 어느 쪽이 먼저인지 정해지지 않는다."""
+        paths = [W("I", ("01",), AGE65), W("T", ("04",), P("T:DIS", "=", True), source_state=("01",)),
+                 StatePath("D", "STAT", "delete", cond=INCX, source_state=("01",))]
+        d = su.substitute_deep(R("=", "04"), paths, TERMS, CFG)
+        self.assertTrue(d.ok)
+        kinds = {a.kind for a in walk(d.cond) if isinstance(a, Atom)}
+        self.assertEqual(kinds, {"timing"})
+
+    def test_deep_inner_manual_is_order(self):
+        """안쪽 읽기(전이 직전 상태)에서는 사람이 바꾸는 경로를 빼지 않는다."""
+        paths = [W("I", ("03",), AGE65), W("M", ("01",), PICK, via="choice"),
+                 W("T", ("04",), P("T:DIS", "=", True), source_state=("03",))]
+        d = su.substitute_deep(R("=", "04"), paths, TERMS, CFG)
+        self.assertTrue(d.ok)
+        self.assertIn("timing", {a.kind for a in walk(d.cond) if isinstance(a, Atom)})
+
+    def test_deep_prestate_without_writer_is_opaque(self):
+        paths = [W("I", ("03",), AGE65, source_state=("01",))]
+        d = su.substitute_deep(R("=", "03"), paths, TERMS, CFG)
+        self.assertTrue(d.ok)
+        self.assertEqual({a.kind for a in walk(d.cond) if isinstance(a, Atom)}, {"unknown"})
+        self.assertEqual(d.nested_reads, ())
+
+    def test_deep_chain(self):
+        """01 → 03 → 04 사슬: 04를 읽으면 세 경로의 조건이 모두 붙는다."""
+        paths = [W("A", ("01",), AGE18, inserts=True), W("B", ("03",), AGE65, source_state=("01",)),
+                 W("C", ("04",), P("T:DIS", "=", True), source_state=("03",))]
+        d = su.substitute_deep(R("=", "04"), paths, TERMS, CFG)
+        self.assertTrue(d.ok)
+        self.assertTrue(same(d.cond, And((AGE18, AGE65, P("T:DIS", "=", True)))))
+        short = su.substitute_deep(R("=", "04"), paths, TERMS, CFG, depth=1)   # 깊이를 넘은 직전 상태는 opaque
+        self.assertEqual({a.kind for a in walk(short.cond) if isinstance(a, Atom)}, {"unknown"})
+
+    def test_competing_inserts(self):
+        """Σ 밖의 값을 넣는 INSERT는 뒤의 쓰기에 대해 이탈이 아니지만, Σ 안의 값을 넣는 INSERT와는 먼저 행을 만드는
+        쪽이 정해지지 않는다."""
+        paths = [W("A", ("03",), AGE65, inserts=True), W("B", ("01",), AGE18, inserts=True)]
+        s = su.substitute(R("=", "03"), paths, TERMS, CFG)
+        self.assertTrue(s.ok)
+        self.assertEqual({a.kind for a in walk(s.cond) if isinstance(a, Atom)}, {"timing"})
+        paths = [W("A", ("03",), AGE65, inserts=True), W("U", ("01",), AGE18)]       # UPDATE 쪽은 순서 미정 이탈
+        self.assertEqual(su.substitute(R("=", "03"), paths, TERMS, CFG).exit_kinds, ("order",))
+        paths = [W("A", ("01",), AGE18, inserts=True), W("U", ("03",), AGE65)]       # 첫 값 01 뒤에 03을 씀
+        self.assertTrue(same(su.substitute(R("=", "03"), paths, TERMS, CFG).cond, AGE65))
+
+    def test_exit_then_rewrite(self):
+        """04를 쓰고 Z가 04→03, 다시 선택 경로가 03→01: 01은 Z 뒤에 써지므로 Z로 빠지지 않는다(차등 시험 1341)."""
+        HH2 = P("T:HH", ">=", 2, "household")
+        paths = [W("A", ("04",), TRUE), W("Z", ("03",), HH2, source_state=("04",)),
+                 W("B", ("01", "03"), AGE65, via="choice", value_origin=Origin("ui:b"), source_state=("03",))]
+        d = su.substitute_deep(R("not_in", ("03", "09")), paths, TERMS, CFG)
+        self.assertTrue(d.ok)
+        j = vd.Judge(TERMS, vd.JudgeConfig())
+        hh = sj.Household((sj.Member(None, (("T:AGE", 65),)),), (("T:HH", 2),))
+        self.assertTrue(j.eval(vd.Bound.of("code", d.cond), "hi", hh))     # 01을 고르면 Σ 안
+
+    def test_plain_writers_with_different_exits_race(self):
+        """01을 쓰는 W1(이탈 없음)과 04를 쓰는 W2(04→03 이탈)는 어느 쪽이 마지막인지 정해지지 않는다."""
+        paths = [W("W1", ("01",), AGE18), W("W2", ("04",), AGE65), W("Z", ("03",), INCX, source_state=("04",))]
+        d = su.substitute(R("in", ("01", "04")), paths, TERMS, CFG)
+        self.assertTrue(d.ok)
+        self.assertIn("timing", {a.kind for a in walk(d.cond) if isinstance(a, Atom)})
+        one = su.substitute(R("in", ("01", "04")), paths[1:], TERMS, CFG)     # 쓰기 경로 하나면 순서 원자 없음
+        self.assertTrue(same(one.cond, And((AGE65, Not(INCX)))))
 
     def test_deterministic(self):
         paths = [W("W", ("Y",), AGE65, row_subject="member"),
