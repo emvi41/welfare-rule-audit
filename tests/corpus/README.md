@@ -8,10 +8,11 @@
   - `align`: 용어·효과 정렬(M5)
   - `db`: 스냅샷·중계(M2)
   - `e2e`: 지침 → 코드 → 판정 끝까지(M3.5 수직 조각)
-  - `report`: 보고서 표시(M7)
+  - `report`: 대조 결과 정리·보고서(M7): 판정마다 보고서 판정 이름·구분, 끝에 보고서 줄(구분별 수, 일치로 세는 수, HTML 확인)
 - 층마다 `input`(그 층의 입력)과 `expect`(정답: 판정, 하위 유형, 경고, 반례)를 그 층의 단계에서 채운다. 비어 있는 층은 그 단계가 오기 전까지 예상 실패이고, 단계가 끝났는데 비어 있으면 시험 실패다.
 - `../progress.json`의 `done`이 끝난 단계다. 끝난 단계의 층은 통과해야 하고, 끝나지 않은 단계의 층은 엄격한 예상 실패다(예상 밖 통과도 실패).
 - 사례를 더하면 §13.2에도 같은 번호로 더한다. 검토가 찾은 반례는 사례로 고정한다(§18).
 - IR층의 `input`·`expect`는 `ir_cases.py`가 만든다(사례마다 만드는 함수와 그 사례 문장을 옮긴 설명). JSON을 손으로 고치지 않는다: `python3 -m tests.corpus.ir_cases`로 다시 쓰고, `tests/test_corpus.py`가 JSON과 만드는 함수의 결과가 같은지 본다. IR 묶음 형식은 `contracts/ir-1.schema.json`이다.
 - 한 사례의 IR층은 묶음 하나이거나 변형 목록이다(변형마다 정답 목록). 반례는 모양(무엇, 진입점, 가구원 수, 본인 값)만 대조한다. 엔진은 가장 작은 반례 가구를 낸다.
 - db층의 `input`·`expect`는 `db_cases.py`가 만든다. 입력은 도구가 낸 조회문마다 오라클 MCP가 돌려줄 결과를 차례로 적은 기록(`db-case-1`)이고, 그 결과는 `db_cases.FakeOracle`(도구의 `rulekit.dbsnap`을 쓰지 않는 따로 만든 계산)가 만들며 중계 오류를 고쳐 넣는다. GitLab 중계는 `gitlab-relay-1`이다. 다시 쓰기: `python3 -m tests.corpus.db_cases`.
+- 보고서층의 `input`·`expect`는 `report_cases.py`가 만든다. 입력은 `stage3-1`(IR층 묶음을 감싼 것)이고, 정답은 사례 문장에서 정한 보고서 구분이다(경고가 붙은 일치·제외 영역 있는 일치는 일치로 세지 않음). 다시 쓰기: `python3 -m tests.corpus.report_cases`.

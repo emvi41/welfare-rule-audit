@@ -39,7 +39,7 @@ class AssembleMixin:
                 for w in effs:
                     for col, tid, v, how in w["vals"]:
                         raw.append(dict(w, entry=entry, ctx=ctx, col=col, term=tid, val=v, how=how, stmt=tr.stmt,
-                                        approx=tr.approx))
+                                        approx=tr.approx, hops=tr.hops))
         raw = self._contexts(raw)
         self.raw = raw
         state = self._state_terms(raw)
@@ -55,10 +55,31 @@ class AssembleMixin:
                     seen[k] = rule["id"]
                     rules.append(rule)
                 ids.append(seen[k])
+            for rid in ids:
+                self._evidence(rid, r)
             rule_of.append((r, ids))
         paths = self._paths(raw, state) + self.extra_paths
         reads = self._reads(rule_of, rules, state, paths)
         return rules, paths, reads
+
+    def _evidence(self, rid, r) -> None:
+        """규칙 근거(§10.5): 진입점 → 효과 경로의 걸음마다 (노드, 파일:줄, 호출 방식)과 끝 문장. 규칙마다 상한까지만
+        (설정 `evidence_trails`), 같은 경로는 한 번. 규칙 자체에는 넣지 않는다(규칙 바이트·중복 제거가 그대로)."""
+        lst = self.evidence.setdefault(rid, [])
+        cap = self.cfg.get("evidence_trails", 3)
+        if len(lst) >= cap:
+            return
+        steps = []
+        for h in r.get("hops") or ():
+            n = self.g.node(h.src) or {}
+            where = f"{n.get('system') or ''}:{n.get('file') or ''}".strip(":")
+            steps.append({"node": h.src, "via": h.via, "at": f"{where}:{h.line}" if h.line is not None else where})
+        n = self.g.node(r["stmt"]) or {}
+        where = f"{n.get('system') or ''}:{n.get('file') or ''}".strip(":")
+        ev = {"entry": r["entry"], "statement": r["stmt"], "statement_at": f"{where}:{n['line']}" if n.get("line") else where,
+              "steps": steps}
+        if ev not in lst:
+            lst.append(ev)
 
     # ---------------------------------------------------------------- 맥락(§9.7)
     def _contexts(self, raw) -> list:

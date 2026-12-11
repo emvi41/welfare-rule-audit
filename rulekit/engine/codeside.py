@@ -47,7 +47,8 @@ class CodeSide(SourceMixin, PathsMixin, MyBatisMixin, ValuesMixin, RowCheckMixin
         platform: 플랫폼 프로필(이름 → 값), db: 테이블 명세(§9.9), cfg: 경로 수·깊이·변형 수 상한."""
         self.g, self.read, self.gloss, self.profile, self.plat = graph, read, gloss, profile, platform
         self.db = db or {}
-        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64, "source_cache": 512}, **(cfg or {}))
+        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64, "source_cache": 512,
+                         "evidence_trails": 3}, **(cfg or {}))
         rb = profile.get("row_binding") or {}
         self.keys = {norm_name(k) for k in rb.get("applicant_keys", ())}
         # 가구원 테이블(§9.6 술어 주체): 관계 코드 열·본인 관계 코드·구성원 정의 술어·관계 이름·1인 관계는 프로필 값
@@ -67,6 +68,7 @@ class CodeSide(SourceMixin, PathsMixin, MyBatisMixin, ValuesMixin, RowCheckMixin
         self.points: set = set()          # 용어집에 없는 열 쓰기(사업, 단계, 테이블, 열): 정렬 층의 코드 효과 지점
         self._unglossed: list = []
         self.ledger: list = []                     # 미해석·근사(장부, §9.10)
+        self.evidence: dict = {}                   # 규칙 ID → 진입점 → 효과 경로(파일:줄) 몇 개(보고서 근거, §10.5)
         self.stats = {"entries": 0, "trails": 0, "effects": 0, "variants": 0, "unresolved_writes": 0,
                       "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
 
@@ -136,7 +138,7 @@ def build(data: dict) -> tuple[dict, dict]:
     points = [{"term": f"C:{col}", "column": col, "table": table,
                "context": {k: v for k, v in (("program", prg), ("stage", stage)) if v is not None}}
               for prg, stage, table, col in sorted(cs.points, key=lambda x: tuple(str(v) for v in x))]
-    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points}
+    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points, "evidence": cs.evidence}
 
 
 def run(data):

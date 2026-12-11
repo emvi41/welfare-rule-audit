@@ -451,8 +451,502 @@
   },
   "report": {
    "stage": "M7",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "stage3-1",
+     "bundle": {
+      "format": "ir-case-1",
+      "terms": [
+       {
+        "id": "T:AGE",
+        "domain": "int"
+       },
+       {
+        "id": "T:PAY",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       },
+       {
+        "id": "T:STAT",
+        "domain": "code",
+        "codes": [
+         "01",
+         "03",
+         "09",
+         "Y",
+         "N"
+        ],
+        "null": {
+         "nullable": true
+        }
+       }
+      ],
+      "rules": [
+       {
+        "id": "g",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        }
+       },
+       {
+        "id": "g_r",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "REQUIRE",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        }
+       },
+       {
+        "id": "p",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:STAT",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        },
+        "entry": "E1"
+       },
+       {
+        "id": "m",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "opaque": true,
+         "kind": "choice",
+         "text": "지급 선택",
+         "origin": {
+          "source": "ui:dec#cmb_pay",
+          "row": {
+           "role": "self",
+           "select": []
+          }
+         }
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:STAT",
+          "value": "09"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "SUSPEND"
+        },
+        "entry": "M"
+       }
+      ],
+      "paths": [
+       {
+        "id": "W",
+        "column": "STAT",
+        "values": [
+         "Y"
+        ],
+        "cond": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "M",
+        "column": "STAT",
+        "values": [
+         "09"
+        ],
+        "cond": {
+         "opaque": true,
+         "kind": "choice",
+         "text": "지급 선택",
+         "origin": {
+          "source": "ui:dec#cmb_pay",
+          "row": {
+           "role": "self",
+           "select": []
+          }
+         }
+        },
+        "context": {
+         "program": "T:PRG",
+         "stage": "SUSPEND"
+        }
+       }
+      ],
+      "reads": [
+       {
+        "id": "R",
+        "column": "STAT",
+        "op": "=",
+        "term": "T:STAT",
+        "pred": {
+         "term": "T:STAT",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        "value": "Y"
+       }
+      ],
+      "pairs": [
+       {
+        "guide": {
+         "term": "T:PAY",
+         "value": "Y"
+        },
+        "code": {
+         "term": "T:PAY",
+         "value": "Y",
+         "paths": []
+        }
+       }
+      ]
+     },
+     "config": {
+      "title": "보고서층 사례"
+     }
+    },
+    {
+     "format": "stage3-1",
+     "bundle": {
+      "format": "ir-case-1",
+      "terms": [
+       {
+        "id": "T:AGE",
+        "domain": "int"
+       },
+       {
+        "id": "T:PAY",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       },
+       {
+        "id": "T:STAT",
+        "domain": "code",
+        "codes": [
+         "01",
+         "03",
+         "09",
+         "Y",
+         "N"
+        ],
+        "null": {
+         "nullable": true
+        }
+       }
+      ],
+      "rules": [
+       {
+        "id": "g",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        }
+       },
+       {
+        "id": "g_r",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "REQUIRE",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        }
+       },
+       {
+        "id": "p",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:STAT",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "PAY"
+        },
+        "entry": "E1"
+       },
+       {
+        "id": "m",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "opaque": true,
+         "kind": "choice",
+         "text": "지급 선택",
+         "origin": {
+          "source": "ui:dec#cmb_pay",
+          "row": {
+           "role": "self",
+           "select": []
+          }
+         }
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:STAT",
+          "value": "09"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "SUSPEND"
+        },
+        "entry": "M"
+       }
+      ],
+      "paths": [
+       {
+        "id": "W",
+        "column": "STAT",
+        "values": [
+         "Y"
+        ],
+        "cond": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 60
+        },
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "M",
+        "column": "STAT",
+        "values": [
+         "09"
+        ],
+        "cond": {
+         "opaque": true,
+         "kind": "choice",
+         "text": "지급 선택",
+         "origin": {
+          "source": "ui:dec#cmb_pay",
+          "row": {
+           "role": "self",
+           "select": []
+          }
+         }
+        },
+        "context": {
+         "program": "T:PRG",
+         "stage": "SUSPEND"
+        }
+       }
+      ],
+      "reads": [
+       {
+        "id": "R",
+        "column": "STAT",
+        "op": "=",
+        "term": "T:STAT",
+        "pred": {
+         "term": "T:STAT",
+         "subject": "self",
+         "op": "=",
+         "value": "Y"
+        },
+        "value": "Y"
+       }
+      ],
+      "pairs": [
+       {
+        "guide": {
+         "term": "T:PAY",
+         "value": "Y"
+        },
+        "code": {
+         "term": "T:PAY",
+         "value": "Y",
+         "paths": []
+        }
+       }
+      ]
+     },
+     "config": {
+      "title": "보고서층 사례"
+     }
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "T:PAY=Y@PAY",
+      "verdict": "일치",
+      "value": {
+       "보고서 판정": "일치",
+       "구분": "일치(경고)"
+      },
+      "warnings": [
+       "수동 상태 변경 경로 있음",
+       "폐쇄 세계 전제"
+      ]
+     },
+     {
+      "function": "code:T:STAT=09@SUSPEND",
+      "verdict": "코드 단독",
+      "value": {
+       "보고서 판정": "코드 단독",
+       "구분": "코드 단독"
+      }
+     },
+     {
+      "function": "보고서",
+      "verdict": "작성",
+      "value": {
+       "구분별": {
+        "일치(경고)": 1,
+        "코드 단독": 1
+       },
+       "일치로 셈": 0,
+       "HTML 확인": "통과"
+      }
+     }
+    ],
+    [
+     {
+      "function": "T:PAY=Y@PAY",
+      "verdict": "넓음",
+      "value": {
+       "보고서 판정": "넓음",
+       "구분": "불일치"
+      },
+      "warnings": [
+       "수동 상태 변경 경로 있음",
+       "폐쇄 세계 전제"
+      ],
+      "counterexample": {
+       "what": "넓음",
+       "entry": "E1"
+      }
+     },
+     {
+      "function": "code:T:STAT=09@SUSPEND",
+      "verdict": "코드 단독",
+      "value": {
+       "보고서 판정": "코드 단독",
+       "구분": "코드 단독"
+      }
+     },
+     {
+      "function": "보고서",
+      "verdict": "작성",
+      "value": {
+       "구분별": {
+        "불일치": 1,
+        "코드 단독": 1
+       },
+       "일치로 셈": 0,
+       "HTML 확인": "통과"
+      }
+     }
+    ]
+   ]
   }
  }
 }

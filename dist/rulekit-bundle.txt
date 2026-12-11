@@ -57,7 +57,7 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 
-#@FILE README.md 4e2010ce74077db9a3602554512b49ea947a61f10f490e34f301ab730ddabd84
+#@FILE README.md d76d3c7330458a068c8b97fef8cda516423b8c11af80130078420340eaca5353
 #|# welfare-rule-audit: 지침·소스 규칙 대조 도구(rulekit)
 #|
 #|사업안내(지침)와 업무 시스템 소스를 **같은 용어 ID·같은 규칙 형식**으로 만들어 대조하고, 미구현·오구현 **후보**를 찾는 도구와 Qwen Code 스킬이다.
@@ -88,7 +88,7 @@ if __name__ == "__main__":
 #|| `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 #|| `docs/design.md` | 설계(현재 판) |
 #|| `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
-#|| `rulekit/engine/` | 판정 엔진(구현 중): IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 측정 틀(`metrics.py`) |
+#|| `rulekit/engine/` | 판정 엔진(구현 중): IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개), 측정 틀(`metrics.py`) |
 #|
 #|## 2. 설치
 #|
@@ -17356,7 +17356,7 @@ if __name__ == "__main__":
 #|단계별로 채운다: M0 측정 틀(`metrics`), M1 IR·정규형·상자 대수·SQL 참·거짓 쌍·주체·상태 치환·판정·기준 구현.
 #|코퍼스 시험은 `corpus_runner.run(layer, input)`을 부른다(M1에서 생김). 그 전에는 코퍼스 사례가 예상 실패다.
 #|"""
-#@FILE rulekit/engine/align/__init__.py 6f9c1535b642d42970bd532d0839b61a72f8f8c42a80c5f3a56f11b9a754941c
+#@FILE rulekit/engine/align/__init__.py a18599c61bd88f7d83647e4338d3d04487ddb96a3fd58dbf24f31e18b69096a1
 #|"""용어·효과 정렬(설계도 §7, M5). 모듈:
 #|
 #|- `base`: 자료형(항목·후보·결정), 형식 이름, 상태
@@ -17370,9 +17370,9 @@ if __name__ == "__main__":
 #|- `run`: `align-1` 입력 → 정렬 기록·판정
 #|"""
 #|from .base import FORMAT, AlignError
-#|from .run import build, run
+#|from .run import build, finish, run
 #|
-#|__all__ = ["FORMAT", "AlignError", "build", "run"]
+#|__all__ = ["FORMAT", "AlignError", "build", "finish", "run"]
 #@FILE rulekit/engine/align/base.py d92e2e29b08721b83adc53dd655b69c9866a4944362cef19438a7cb4c362b520
 #|"""정렬 공통 자료형(설계도 §7.2).
 #|
@@ -18215,7 +18215,7 @@ if __name__ == "__main__":
 #|
 #|def canon(x) -> str:
 #|    return canon_json(x)
-#@FILE rulekit/engine/align/run.py 7201668aff2b26ab10c6299e7ca5bc1024c51e01def1be69eca22bafef58c5d1
+#@FILE rulekit/engine/align/run.py 2726f30df7988eb711a34031210aac5e3eec791fce6d6041cbb7939729457676
 #|"""정렬 층 실행(설계도 §7.2·§7.3·§10.2 3-0~3-2·3-8). 입력 `align-1`:
 #|
 #|- `bundle`: 정렬 전 IR 묶음(`ir-case-1`, `pairs`·`align` 없음). 지침 임시 용어·코드 미정 식별자를 용어 ID로 쓴다.
@@ -18326,11 +18326,9 @@ if __name__ == "__main__":
 #|    return walk(c)
 #|
 #|
-#|def run(data):
-#|    if isinstance(data, list):
-#|        return [run(x) for x in data]
-#|    rec = build(data)
-#|    got = pipeline.run(rec["bundle"])
+#|def finish(rec: dict, got: list) -> list:
+#|    """정렬 기록과 그 묶음의 판정(`pipeline` 출력)에 정의 비교(3-8)를 더한다: 정의가 다른 용어를 쓰는 판정에 경고,
+#|    끝에 정의 비교 판정."""
 #|    if rec["definition_warnings"]:
 #|        terms = _fn_terms(rec["bundle"])
 #|        for r in got:
@@ -18345,7 +18343,14 @@ if __name__ == "__main__":
 #|    return got + rec["definitions"]
 #|
 #|
-#|__all__ = ["build", "run", "AlignError", "FORMAT"]
+#|def run(data):
+#|    if isinstance(data, list):
+#|        return [run(x) for x in data]
+#|    rec = build(data)
+#|    return finish(rec, pipeline.run(rec["bundle"]))
+#|
+#|
+#|__all__ = ["build", "finish", "run", "AlignError", "FORMAT"]
 #@FILE rulekit/engine/box.py 878f778e699b468062e7739e3eff9ed05cd88ead72101dc80f11ac22a58f3747
 #|"""상자 대수(설계도 4.8판 §6 정규형 6, §10.0.6).
 #|
@@ -19001,7 +19006,7 @@ if __name__ == "__main__":
 #|    return s
 #@FILE rulekit/engine/codepath/__init__.py f144a5f48b1d42488fed85ef1db1efd329fd54a88e658253adad1617a1eec513
 #|"""코드 쪽 규칙화(`codeside`)의 역할별 모듈. 바깥에서는 `rulekit.engine.codeside`로 쓴다."""
-#@FILE rulekit/engine/codepath/assemble.py fc5e16f24d903b749ce54450d52ac5e2b27498f42220dd3fec42da57480de1ea
+#@FILE rulekit/engine/codepath/assemble.py 4c62079c2aaf2f9de40407161ce441aeb3ef3550ddd2fdc96fa53c6d450c42ec
 #|"""규칙 조립: 맥락 원자, 상태 열, 쓰기 경로·읽기, 효과 → IR 규칙(§9.7~§9.8)."""
 #|from __future__ import annotations
 #|
@@ -19043,7 +19048,7 @@ if __name__ == "__main__":
 #|                for w in effs:
 #|                    for col, tid, v, how in w["vals"]:
 #|                        raw.append(dict(w, entry=entry, ctx=ctx, col=col, term=tid, val=v, how=how, stmt=tr.stmt,
-#|                                        approx=tr.approx))
+#|                                        approx=tr.approx, hops=tr.hops))
 #|        raw = self._contexts(raw)
 #|        self.raw = raw
 #|        state = self._state_terms(raw)
@@ -19059,10 +19064,31 @@ if __name__ == "__main__":
 #|                    seen[k] = rule["id"]
 #|                    rules.append(rule)
 #|                ids.append(seen[k])
+#|            for rid in ids:
+#|                self._evidence(rid, r)
 #|            rule_of.append((r, ids))
 #|        paths = self._paths(raw, state) + self.extra_paths
 #|        reads = self._reads(rule_of, rules, state, paths)
 #|        return rules, paths, reads
+#|
+#|    def _evidence(self, rid, r) -> None:
+#|        """규칙 근거(§10.5): 진입점 → 효과 경로의 걸음마다 (노드, 파일:줄, 호출 방식)과 끝 문장. 규칙마다 상한까지만
+#|        (설정 `evidence_trails`), 같은 경로는 한 번. 규칙 자체에는 넣지 않는다(규칙 바이트·중복 제거가 그대로)."""
+#|        lst = self.evidence.setdefault(rid, [])
+#|        cap = self.cfg.get("evidence_trails", 3)
+#|        if len(lst) >= cap:
+#|            return
+#|        steps = []
+#|        for h in r.get("hops") or ():
+#|            n = self.g.node(h.src) or {}
+#|            where = f"{n.get('system') or ''}:{n.get('file') or ''}".strip(":")
+#|            steps.append({"node": h.src, "via": h.via, "at": f"{where}:{h.line}" if h.line is not None else where})
+#|        n = self.g.node(r["stmt"]) or {}
+#|        where = f"{n.get('system') or ''}:{n.get('file') or ''}".strip(":")
+#|        ev = {"entry": r["entry"], "statement": r["stmt"], "statement_at": f"{where}:{n['line']}" if n.get("line") else where,
+#|              "steps": steps}
+#|        if ev not in lst:
+#|            lst.append(ev)
 #|
 #|    # ---------------------------------------------------------------- 맥락(§9.7)
 #|    def _contexts(self, raw) -> list:
@@ -20981,7 +21007,7 @@ if __name__ == "__main__":
 #|                    if _local(c.tag) in _lower(ui.get("data_column_tags") or ["column"]):
 #|                        cols.add(c.get(ui.get("data_column_name_attr", "name")))
 #|        return cols
-#@FILE rulekit/engine/codeside.py 4d309d809cb7a442b289931f17417d9c157a59bfecebbf5f8a7ebe31ed6b3168
+#@FILE rulekit/engine/codeside.py 3147b1f85d1d7a993eb35d8729b696317b0a44da7d4255f89fa4cf8a9b921756
 #|"""2단계 코드 쪽 규칙화(설계도 §9.5~§9.8, M4): 연결 그래프(link-1) 위에서 진입점마다 효과 지점까지의 경로를 따라가
 #|경로 조건과 효과를 IR 규칙으로 만든다.
 #|
@@ -21031,7 +21057,8 @@ if __name__ == "__main__":
 #|        platform: 플랫폼 프로필(이름 → 값), db: 테이블 명세(§9.9), cfg: 경로 수·깊이·변형 수 상한."""
 #|        self.g, self.read, self.gloss, self.profile, self.plat = graph, read, gloss, profile, platform
 #|        self.db = db or {}
-#|        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64, "source_cache": 512}, **(cfg or {}))
+#|        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64, "source_cache": 512,
+#|                         "evidence_trails": 3}, **(cfg or {}))
 #|        rb = profile.get("row_binding") or {}
 #|        self.keys = {norm_name(k) for k in rb.get("applicant_keys", ())}
 #|        # 가구원 테이블(§9.6 술어 주체): 관계 코드 열·본인 관계 코드·구성원 정의 술어·관계 이름·1인 관계는 프로필 값
@@ -21051,6 +21078,7 @@ if __name__ == "__main__":
 #|        self.points: set = set()          # 용어집에 없는 열 쓰기(사업, 단계, 테이블, 열): 정렬 층의 코드 효과 지점
 #|        self._unglossed: list = []
 #|        self.ledger: list = []                     # 미해석·근사(장부, §9.10)
+#|        self.evidence: dict = {}                   # 규칙 ID → 진입점 → 효과 경로(파일:줄) 몇 개(보고서 근거, §10.5)
 #|        self.stats = {"entries": 0, "trails": 0, "effects": 0, "variants": 0, "unresolved_writes": 0,
 #|                      "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
 #|
@@ -21120,7 +21148,7 @@ if __name__ == "__main__":
 #|    points = [{"term": f"C:{col}", "column": col, "table": table,
 #|               "context": {k: v for k, v in (("program", prg), ("stage", stage)) if v is not None}}
 #|              for prg, stage, table, col in sorted(cs.points, key=lambda x: tuple(str(v) for v in x))]
-#|    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points}
+#|    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points, "evidence": cs.evidence}
 #|
 #|
 #|def run(data):
@@ -21129,7 +21157,7 @@ if __name__ == "__main__":
 #|        return [run(x) for x in data]
 #|    bundle, _ = build(data)
 #|    return pipeline.run(bundle)
-#@FILE rulekit/engine/corpus_runner.py b3a4e4b7d9a66dcb2f952b65778ff128497460bb76db2c4aabf4484215299e42
+#@FILE rulekit/engine/corpus_runner.py ea00ed3cda18c4deec69b67ffafe84909729e9b5fc2cbf0c0264b688dbd4ce52
 #|"""코퍼스 사례 실행기(설계도 §18 M0·M1-h). 층마다 그 층의 입력을 받아 판정 목록을 돌려준다.
 #|
 #|- `ir`: IR 묶음(`pipeline` 형식) 하나 또는 변형 목록. 결과는 결정 함수마다 판정 하나(`function` 이름으로 맞춤).
@@ -21138,7 +21166,7 @@ if __name__ == "__main__":
 #|- `code`: 연결(`code-link-1`, M3)·경로 조건과 상태 쓰기(`code-1`, M4).
 #|- `align`: 정렬 전 묶음과 정렬 근거(`align-1`, M5, `align.run`).
 #|- `guideline`: 문서 등록부·쪽 글·대역 판단 답(`guide-1`, M6, `guidepath.run`). 판정 끝에 `지침 장부` 한 줄.
-#|- 다른 층(report)은 그 단계(M7)에서 더한다.
+#|- `report`: 보고서 입력(`stage3-1`, M7, `stage3.run`). 판정마다 보고서 판정 이름·구분 한 줄, 끝에 보고서 줄.
 #|"""
 #|from __future__ import annotations
 #|
@@ -21169,6 +21197,9 @@ if __name__ == "__main__":
 #|    if layer == "align" and _fmt(data) == "align-1":
 #|        from . import align
 #|        return align.run(data)
+#|    if layer == "report" and _fmt(data) == "stage3-1":
+#|        from . import stage3
+#|        return stage3.run(data)
 #|    if layer == "guideline" and _fmt(data) == "guide-1":
 #|        from . import guidepath
 #|        return guidepath.run(data)
@@ -25566,7 +25597,7 @@ if __name__ == "__main__":
 #|        if len(roots) > 1:
 #|            candidates.append(sorted(ids))
 #|    return MergeResult(merged, candidates, canon)
-#@FILE rulekit/engine/pipeline.py 16beb82d076d22222d719669cb3d5e21c6fba55f243b1aa9e8bf2a30584b5089
+#@FILE rulekit/engine/pipeline.py b196b0a91fb7756b74f58f27c15231b5b306fa917c10b99e8ec466e7158ee961
 #|"""IR 수준 대조(설계도 §10.1·§10.2 3-1~3-3): 정렬된 IR 묶음 하나를 받아 결정 함수마다 판정을 낸다.
 #|
 #|입력은 1·2단계와 정렬(M5)이 끝난 뒤의 모양이다. 지침·코드 규칙, 상태 쓰기·이탈 경로와 읽는 곳, 효과 짝, 맥락별 정렬
@@ -25780,6 +25811,7 @@ if __name__ == "__main__":
 #|        self._subs: dict = {}
 #|        self._gbool: dict = {}
 #|        self._opened: list = []
+#|        self._members: dict | None = None
 #|
 #|    # -------- 짝
 #|    def to_guide(self, key) -> tuple:
@@ -25976,6 +26008,8 @@ if __name__ == "__main__":
 #|        out = []
 #|        for ck, rs in sorted(combos.items()):
 #|            lab = label if not ck else f"{label}[{_premise_label(ck)}]"
+#|            if ck and self._members is not None:
+#|                self._member(lab, self.gg.bool_fns[gkey], rs)      # 전제 조합별 판정: 그 조합의 코드 규칙만
 #|            self._opened = []
 #|            try:
 #|                gmap, rs2, warn, ctxs, unres, _ = self.sides(gkey, rs, judge, False)
@@ -26066,8 +26100,32 @@ if __name__ == "__main__":
 #|            out += self._merge()
 #|        return out
 #|
+#|    def members(self) -> dict:
+#|        """판정 이름 → 그 결정 함수에 든 규칙 ID(지침·코드). 판정 근거(§10.5)와 규칙군 대응표(§10.2 3-9)가 쓴다.
+#|        `run`이 판정과 함께 같은 열쇠·짝·이름으로 채운다(판정을 다시 하지 않음). 예외 규칙은 부모가 든 함수에 붙는다."""
+#|        if self._members is None:
+#|            self._judge_all()
+#|        return self._members
+#|
+#|    def _member_ids(self, rules) -> list:
+#|        exc: dict = {}
+#|        for parent, rs in self.gg.exceptions.items():
+#|            exc.setdefault(parent, []).extend(r.id for r in rs)
+#|        out = []
+#|        for r in rules:
+#|            for x in [r.id] + exc.get(r.id, []):
+#|                if x not in out:
+#|                    out.append(x)
+#|        return out
+#|
+#|    def _member(self, label, guide=(), code=()):
+#|        m = self._members.setdefault(label, {"guide": [], "code": []})
+#|        m["guide"] += [x for x in self._member_ids(guide) if x not in m["guide"]]
+#|        m["code"] += [r.id for r in code if r.id not in m["code"]]
+#|
 #|    def _judge_all(self) -> list:
 #|        out = []
+#|        self._members = {}
 #|        paired_code = set()
 #|        unpaired_guide = []
 #|        for kind, gfns, cfns in (("bool", self.gg.bool_fns, self.cg.bool_fns),
@@ -26078,10 +26136,12 @@ if __name__ == "__main__":
 #|                label = _label(gkey)
 #|                if not ckeys:
 #|                    unpaired_guide.append((kind, gkey))
+#|                    self._member(label, gfns[gkey])
 #|                    continue
 #|                crules = []
 #|                for k in ckeys:
 #|                    crules += [r for r in cfns[k] if r not in crules]
+#|                self._member(label, gfns[gkey], crules)
 #|                out += (self.judge_bool_fn if kind == "bool" else self.judge_value_fn)(gkey, crules, label)
 #|        unpaired_code = [(kind, k) for kind, cfns in (("bool", self.cg.bool_fns), ("value", self.cg.value_fns))
 #|                         for k in sorted(cfns, key=lambda k: canon_json(list(k))) if (kind, k) not in paired_code]
@@ -26090,6 +26150,7 @@ if __name__ == "__main__":
 #|        used_g = {g for g, _, _ in effect_pairs}
 #|        used_c = {c for _, c, _ in effect_pairs}
 #|        for gk, ck, hh in effect_pairs:
+#|            self._member(_label(gk[1]), (), (self.cg.bool_fns if ck[0] == "bool" else self.cg.value_fns)[ck[1]])
 #|            out.append({"function": _label(gk[1]), "verdict": V_EFFECT, "subtypes": [], "warnings": [],
 #|                        "notes": [f"코드 효과: {_label(ck[1])}"],
 #|                        "counterexamples": [{"what": V_EFFECT, "household": hh.to_json()}] if hh is not None else []})
@@ -26118,6 +26179,8 @@ if __name__ == "__main__":
 #|            if len(seen[lab]) > 1 and ckey[3] is not None:
 #|                # 같은 이름의 코드 효과가 여러 사업·기간에 있으면 사업(·기간)을 붙여 구별한다
 #|                lab += f"#{ckey[3]}" + (f"~{ckey[5]}" if ckey[5] is not None else "")
+#|            self._member(_label(ckey, "code") if ckey[3] is None else lab, (),
+#|                         (self.cg.bool_fns if kind == "bool" else self.cg.value_fns)[ckey])
 #|            if ckey[3] is None:
 #|                # 사업을 정하지 못한 코드 효과(§12.2): 같은 쓰기 대상의 다른 맥락이 없으면 맥락 미상 목록
 #|                out.append({"function": _label(ckey, "code"), "verdict": vd.V_UNKNOWN,
@@ -26125,6 +26188,7 @@ if __name__ == "__main__":
 #|                continue
 #|            out.append({"function": lab, "verdict": V_CODE_ONLY, "subtypes": [], "warnings": []})
 #|        for rid, tgt in self.gg.not_compared:
+#|            self._member(f"rule:{rid}", [self.by_id[rid]])
 #|            out.append({"function": f"rule:{rid}", "verdict": V_NOT_COMPARED, "subtypes": [tgt], "warnings": []})
 #|        return out
 #|
@@ -27909,6 +27973,719 @@ if __name__ == "__main__":
 #|def filter_cond(src: str, resolver: Resolver | None = None) -> Cond:
 #|    """걸러 내는 자리(WHERE·ON·HAVING·EXISTS 안·CASE WHEN)의 경로 조건: 마지막 식의 T."""
 #|    return pair(src, resolver).T
+#@FILE rulekit/engine/stage3/__init__.py 9509ab8e588830a6add994b517878da4e2efef96785eb6bf4adff90b39d790c8
+#|"""3단계 대조 결과 정리와 보고서(설계도 §10.2 3-9·3-10, §10.4~§10.6, §18 M7).
+#|
+#|판정 자체는 `pipeline`(3-0~3-8)이 낸다. 이 꾸러미는 그 판정을 보고서 단위로 정리한다.
+#|
+#|- `base`: 형식·오류·판정 분류(§10.4 판정 유형을 보고서 구분으로)
+#|- `records`: 판정 기록(§10.5 근거: 지침 문서·쪽·인용, 코드 진입점 → 효과 경로(파일:줄)·맥락, 반례, 경고, 제외 영역, 증명·표본)
+#|- `families`: 규칙군 대응표(§10.2 3-9, 양방향 덮인 비율, 여러 묶음에 걸친 판정)
+#|- `score`: 판정 유형별 정밀도·재현율(§13.3, 정답표와 대조)
+#|- `html`: 외부 파일 없는 HTML 한 개(§10.6, 요약·규칙군만 처음 그리고 판정은 압축 덩어리로 넣어 펼칠 때 그림)
+#|- `run`: 입력(`stage3-1`) → 판정 → 보고서 모형(`assemble`) → HTML, 코퍼스 보고서층 실행
+#|"""
+#|from .base import FORMAT, Stage3Error, classify, CATEGORIES
+#|from .run import assemble, build, check_html, run, render
+#|
+#|__all__ = ["FORMAT", "Stage3Error", "classify", "CATEGORIES", "build", "assemble", "check_html", "run", "render"]
+#@FILE rulekit/engine/stage3/base.py 101b230ce8166931b58dfa60a0efb68605c697be0761306ca04b470fbd9dd4fa
+#|"""형식·오류·판정 분류(설계도 §10.4).
+#|
+#|판정 유형을 보고서 구분 하나로 옮긴다. 구분은 겹치지 않고, 모르는 판정 유형은 버리지 않고 "분류 없음"으로 센다.
+#|일치는 넷으로 나눈다: 경고·제외 영역·표본이 없는 증명 일치만 "일치"로 세고(§10.4 끝, 착수 조건 1), 제외 영역이 있으면
+#|"일치(제외 영역 있음)", 표본이면 "일치(표본)", 경고가 있으면 "일치(경고)"다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from .. import pipeline as pl
+#|from .. import verdict as vd
+#|from ..ir import IRError
+#|
+#|FORMAT = "stage3-1"
+#|MODEL = "report-3"
+#|
+#|
+#|class Stage3Error(IRError):
+#|    pass
+#|
+#|
+#|C_MISMATCH = "불일치"
+#|C_CANDIDATE = "불일치 후보"
+#|C_UNIMPL = "미구현 후보"
+#|C_CODE_ONLY = "코드 단독"
+#|C_UNKNOWN = "판단 불가"
+#|C_GUIDE = "지침 내부"
+#|C_BOUND = "준수·미정"
+#|C_NO_EFFECT = "코드 효과 없음"
+#|C_MATCH_EXCL = "일치(제외 영역 있음)"
+#|C_MATCH_SAMPLED = "일치(표본)"
+#|C_MATCH_WARNED = "일치(경고)"
+#|C_MATCH = "일치"
+#|C_NOT_COMPARED = "적용 제외"
+#|C_OUT = "대조 범위 밖"
+#|C_MERGE = "중복 통합"
+#|C_OTHER = "분류 없음"
+#|
+#|# 보고서 순서(사람이 먼저 볼 것부터). 판정 유형 → 구분.
+#|CATEGORIES = (C_MISMATCH, C_CANDIDATE, C_UNIMPL, C_CODE_ONLY, C_UNKNOWN, C_GUIDE, C_BOUND, C_NO_EFFECT, C_MATCH_EXCL,
+#|              C_MATCH_SAMPLED, C_MATCH_WARNED, C_MATCH, C_NOT_COMPARED, C_OUT, C_MERGE, C_OTHER)
+#|
+#|KIND_CATEGORY = {
+#|    vd.V_WIDE: C_MISMATCH, vd.V_NARROW: C_MISMATCH, vd.V_OVERLAP: C_MISMATCH, vd.V_VALUE_MISMATCH: C_MISMATCH,
+#|    vd.V_GUIDE_ONLY: C_MISMATCH, vd.V_ENTRY_ONLY: C_MISMATCH, pl.V_EFFECT: C_MISMATCH, "정의 다름": C_MISMATCH,
+#|    "산식 불일치": C_MISMATCH, "맥락 불일치": C_MISMATCH,
+#|    vd.V_ENTRY_NARROW: C_CANDIDATE, vd.V_VALUE_MISMATCH_NODOM: C_CANDIDATE, vd.V_MANUAL: C_CANDIDATE,
+#|    pl.V_UNIMPL: C_UNIMPL,
+#|    pl.V_CODE_ONLY: C_CODE_ONLY,
+#|    vd.V_UNKNOWN: C_UNKNOWN,
+#|    "중복": C_GUIDE, "모순 후보": C_GUIDE, "독립 허용 확인 후보": C_GUIDE,
+#|    vd.V_UPPER_OK: C_BOUND, vd.V_LOWER_OK: C_BOUND, vd.V_GUIDE_OPEN: C_BOUND,
+#|    vd.V_NO_EFFECT: C_NO_EFFECT,
+#|    pl.V_NOT_COMPARED: C_NOT_COMPARED,
+#|    C_OUT: C_OUT,
+#|    pl.V_MERGED: C_MERGE, pl.V_NOT_MERGED: C_MERGE,
+#|}
+#|
+#|
+#|def classify(rec: dict) -> str:
+#|    """판정 한 건(`pipeline` 출력 모양) → 보고서 구분."""
+#|    kind = rec.get("verdict")
+#|    if kind in (vd.V_MATCH, vd.V_MATCH_SAMPLED):
+#|        if rec.get("excluded"):
+#|            return C_MATCH_EXCL
+#|        if kind == vd.V_MATCH_SAMPLED or rec.get("proof") == "sampled" or vd.W_SAMPLED in (rec.get("warnings") or ()):
+#|            return C_MATCH_SAMPLED
+#|        if rec.get("warnings"):
+#|            return C_MATCH_WARNED
+#|        return C_MATCH
+#|    return KIND_CATEGORY.get(kind, C_OTHER)
+#|
+#|
+#|def label(rec: dict) -> str:
+#|    """보고서에 보이는 판정 이름: 엔진이 붙인 이름(`label`)이 있으면 그대로, 없으면 판정(하위 유형).
+#|    제외 영역이 있는 판정은 "제외 영역 밖에서 ○○"(§10.4 부분 판정)."""
+#|    if rec.get("label"):
+#|        return rec["label"]
+#|    k = rec.get("verdict") or ""
+#|    subs = rec.get("subtypes") or []
+#|    s = f"{k}({', '.join(subs)})" if subs else k
+#|    return f"제외 영역 밖에서 {s}" if rec.get("excluded") and k != vd.V_UNKNOWN else s
+#|
+#|
+#|__all__ = ["FORMAT", "MODEL", "Stage3Error", "CATEGORIES", "KIND_CATEGORY", "classify", "label",
+#|           "C_MISMATCH", "C_CANDIDATE", "C_UNIMPL", "C_CODE_ONLY", "C_UNKNOWN", "C_GUIDE", "C_BOUND", "C_MATCH_EXCL",
+#|           "C_MATCH_SAMPLED", "C_MATCH_WARNED", "C_MATCH", "C_NOT_COMPARED", "C_OUT", "C_MERGE", "C_NO_EFFECT", "C_OTHER"]
+#@FILE rulekit/engine/stage3/families.py 17bc5603b012439e37a297f452d315720079b991a09ee129f7349fe10fe01b9c
+#|"""규칙군 대응표(설계도 §10.2 3-9): 규칙군마다 판정 구분별 수와 양방향 덮인 비율.
+#|
+#|규칙군은 1단계가 만든 묶음(`groups`: 개요 맨 위 제목 · 효과 용어@단계 · 사업, §8)을 쓴다. 묶음이 없거나 묶음에 들지 않는
+#|판정은 (효과 용어@단계, 사업)으로 묶는다. 코드 단독 판정도 같은 (효과, 사업)의 규칙군에 넣어 한 줄에서 양쪽을 본다.
+#|
+#|- 지침 → 코드 덮인 비율: 지침 결정 함수(적용 제외 빼고) 중 코드 규칙이 짝으로 든 것의 비율
+#|- 코드 → 지침 덮인 비율: 코드 결정 함수 중 지침 규칙이 짝으로 든 것의 비율
+#|분모가 0이면 비율은 없음(null)이다.
+#|
+#|결정 함수 하나가 여러 묶음의 규칙을 모을 수 있다(개요 항목 둘에 걸친 조건 등). 그 판정은 가장 앞 묶음에 속하고
+#|(`family`, 셈·덮인 비율은 여기서만 한다), 다른 묶음에는 함께 보이는 판정(`shared`)으로 건다(그 묶음 ID는 판정의 `families`에 적음).
+#|판정이 하나도 없는 묶음도 줄로 남긴다(판정 0, 비율 없음) — 그 묶음이 어디서 판정되는지 함께 보이는 판정으로 안다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from collections import Counter
+#|
+#|from .base import C_NOT_COMPARED, C_UNIMPL, CATEGORIES
+#|
+#|
+#|def _effect_key(fn: str, rules) -> tuple:
+#|    """판정 이름(`용어=값@단계`, `code:…`, `rule:ID`)과 든 규칙의 맥락에서 (효과@단계, 사업)."""
+#|    name = fn[5:] if fn.startswith("code:") else fn
+#|    name = name.split("#", 1)[0]
+#|    term, _, stage = name.partition("@")
+#|    term = term.split("=", 1)[0]
+#|    prg = None
+#|    for r in rules:
+#|        ctx = (r.get("context") if isinstance(r, dict) else None) or {}
+#|        if ctx.get("program"):
+#|            prg = ctx["program"]
+#|            break
+#|    return (f"{term}@{stage}" if stage else term, prg or "")
+#|
+#|
+#|def _rate(a: int, b: int):
+#|    return None if b == 0 else round(a / b, 4)
+#|
+#|
+#|def make(records: list, groups: list | None, rule_data: dict) -> list:
+#|    """records: `records.make` 결과(각각에 `family`를 채운다), groups: 1단계 규칙군 목록 또는 None,
+#|    rule_data: 규칙 ID → 규칙 dict. 돌려줌: 규칙군 행 목록(이름 순)."""
+#|    by_rule: dict = {}
+#|    for i, g in enumerate(groups or ()):
+#|        for rid in g.get("rules") or ():
+#|            by_rule.setdefault(rid, i)
+#|    fams: dict = {}
+#|    eff_fam: dict = {}
+#|
+#|    def fam(key, name, outline, effect, program):
+#|        if key not in fams:
+#|            fams[key] = {"name": name, "outline": outline, "effect": effect, "program": program, "records": [],
+#|                         "shared": []}
+#|        return key
+#|
+#|    for i, g in enumerate(groups or ()):
+#|        key = ("g", i)
+#|        fam(key, g.get("outline") or g.get("effect") or "", g.get("outline") or "", g.get("effect") or "",
+#|            g.get("program") or "")
+#|        eff_fam.setdefault((g.get("effect") or "", g.get("program") or ""), key)
+#|    for r in records:
+#|        gids = [x["rule"] for x in r.get("guide") or ()]
+#|        hit = sorted({by_rule[x] for x in gids if x in by_rule})
+#|        if hit:
+#|            key = ("g", hit[0])
+#|            for h in hit[1:]:
+#|                fams[("g", h)]["shared"].append(r)
+#|        else:
+#|            rules = [rule_data.get(x["rule"]) or {} for x in (r.get("guide") or []) + (r.get("code") or [])]
+#|            ek = _effect_key(r["function"], rules)
+#|            key = eff_fam.get(ek)
+#|            if key is None:
+#|                key = fam(("e",) + ek, ek[0] + (f" · {ek[1]}" if ek[1] else ""), "", ek[0], ek[1])
+#|                eff_fam[ek] = key
+#|        fams[key]["records"].append(r)
+#|    out = []
+#|    for key in sorted(fams, key=lambda k: (fams[k]["name"], fams[k]["program"], str(k))):
+#|        f = fams[key]
+#|        cnt = Counter(r["category"] for r in f["records"])
+#|        g_fn = [r for r in f["records"] if r.get("guide") and r["category"] != C_NOT_COMPARED]
+#|        g_ok = [r for r in g_fn if r.get("code") and r["category"] != C_UNIMPL]
+#|        c_fn = [r for r in f["records"] if r.get("code")]
+#|        c_ok = [r for r in c_fn if r.get("guide")]
+#|        fid = f"F{len(out) + 1:04d}"
+#|        for r in f["records"]:
+#|            r["family"] = fid
+#|        for r in f["shared"]:
+#|            r.setdefault("families", [])
+#|            r["families"].append(fid)
+#|        out.append({"id": fid, "name": f["name"], "outline": f["outline"], "effect": f["effect"],
+#|                    "program": f["program"], "total": len(f["records"]), "shared": len(f["shared"]),
+#|                    "by_category": {c: cnt[c] for c in CATEGORIES if cnt[c]},
+#|                    "guide_functions": len(g_fn), "guide_covered": len(g_ok), "guide_rate": _rate(len(g_ok), len(g_fn)),
+#|                    "code_functions": len(c_fn), "code_covered": len(c_ok), "code_rate": _rate(len(c_ok), len(c_fn))})
+#|    return out
+#|
+#|
+#|def members(records: list, families: list) -> dict:
+#|    """규칙군 ID → 펼칠 때 보일 판정(제 판정 + 함께 보이는 판정), 판정 순서 그대로."""
+#|    out = {f["id"]: [] for f in families}
+#|    for r in records:
+#|        out[r["family"]].append(r)
+#|        for fid in r.get("families") or ():
+#|            out[fid].append(r)
+#|    return out
+#|
+#|
+#|def totals(families: list) -> dict:
+#|    s = {k: sum(f[k] for f in families) for k in ("guide_functions", "guide_covered", "code_functions", "code_covered")}
+#|    s["guide_rate"] = _rate(s["guide_covered"], s["guide_functions"])
+#|    s["code_rate"] = _rate(s["code_covered"], s["code_functions"])
+#|    return s
+#|
+#|
+#|__all__ = ["make", "members", "totals"]
+#@FILE rulekit/engine/stage3/html.py 677a39c05b63c8c5dd081c80d5e52eeaece0cb0f52a3950cf2f65e90756fe3ca
+#|"""보고서 HTML(설계도 §10.6): 외부 파일·CDN 없는 HTML 한 개.
+#|
+#|- 처음 그리는 것: 요약(판정 구분별 수, 일치로 세는 수, 경고·증명/표본 수, 양방향 덮인 비율)과 규칙군 표
+#|- 판정 기록: 규칙군마다 JSON을 zlib(deflate)로 압축해 base64 덩어리로 넣고, 규칙군을 펼칠 때 브라우저의
+#|  `DecompressionStream("deflate")`로 풀어 그린다(한 번에 그리는 줄 수 상한, "더 보기")
+#|- 글자는 모두 이스케이프한다(서버 쪽 `html.escape`, 브라우저 쪽 `textContent`). 같은 모형이면 같은 바이트다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import base64
+#|import html as _h
+#|import json
+#|import zlib
+#|
+#|from .base import C_MATCH, C_MISMATCH, C_CANDIDATE, C_UNIMPL, C_UNKNOWN, CATEGORIES
+#|
+#|PAGE_ROWS = 200
+#|
+#|_TONE = {C_MISMATCH: "bad", C_CANDIDATE: "warn", C_UNIMPL: "warn", C_UNKNOWN: "mute", C_MATCH: "good"}
+#|
+#|_CSS = """
+#|body{font-family:system-ui,'Malgun Gothic',sans-serif;margin:0;color:#1d2330;background:#f6f7f9}
+#|header{background:#1f2a44;color:#fff;padding:14px 22px}header h1{margin:0;font-size:20px}
+#|header p{margin:4px 0 0;font-size:13px;opacity:.85}main{padding:16px 22px;max-width:1400px}
+#|section{background:#fff;border:1px solid #dde1e8;border-radius:8px;padding:14px 16px;margin-bottom:14px}
+#|h2{font-size:16px;margin:0 0 10px}table{border-collapse:collapse;width:100%;font-size:13px}
+#|th,td{border-bottom:1px solid #e8ebf0;padding:5px 7px;text-align:left;vertical-align:top}
+#|th{background:#f0f2f6;font-weight:600}td.n{text-align:right;font-variant-numeric:tabular-nums}
+#|.bar{display:inline-block;height:10px;background:#8da2c7;vertical-align:middle;border-radius:2px}
+#|.bad .bar,.bar.bad{background:#d0564b}.warn .bar,.bar.warn{background:#e0a33a}.good .bar,.bar.good{background:#4c9a6a}
+#|.mute .bar,.bar.mute{background:#9aa0aa}.tag{display:inline-block;padding:1px 6px;border-radius:9px;font-size:12px;
+#|background:#eef1f6;margin:1px 2px}.tag.bad{background:#fbe3e0}.tag.warn{background:#fdf0d8}.tag.good{background:#e2f2e8}
+#|tr.fam{cursor:pointer}tr.fam:hover{background:#f7f9fc}.note{font-size:12px;color:#5a6272}
+#|.alert{background:#fff4e5;border:1px solid #f0c58a;padding:8px 12px;border-radius:6px;margin-bottom:10px;font-size:13px}
+#|pre{white-space:pre-wrap;font-size:12px;background:#f7f8fa;padding:6px;border-radius:4px;margin:4px 0}
+#|button{font-size:12px;margin:6px 4px 0 0}select{font-size:12px}
+#|"""
+#|
+#|_JS = r"""
+#|(function(){
+#|var PAGE=%d;
+#|function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e;}
+#|async function load(id){
+#|  var s=document.getElementById('d-'+id);if(!s)return [];
+#|  var b=atob(s.textContent.trim());var u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);
+#|  if(typeof DecompressionStream==='undefined')throw new Error('이 브라우저는 압축 풀기(DecompressionStream)를 지원하지 않습니다');
+#|  var st=new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate'));
+#|  return JSON.parse(await new Response(st).text());
+#|}
+#|function txt(v){return typeof v==='string'?v:JSON.stringify(v,null,1);}
+#|function detail(r){
+#|  var d=el('div');
+#|  var kv=[['판정',r.verdict],['구분',r.category],['증명/표본',r.proof]];
+#|  ['subtypes','warnings','excluded','notes'].forEach(function(k){if(r[k])kv.push([{subtypes:'하위 유형',warnings:'경고',excluded:'제외 영역',notes:'근거 메모'}[k],r[k].join(' / ')]);});
+#|  var t=el('table');kv.forEach(function(p){var tr=el('tr');tr.appendChild(el('th',null,p[0]));tr.appendChild(el('td',null,txt(p[1])));t.appendChild(tr);});d.appendChild(t);
+#|  (r.guide||[]).forEach(function(g){d.appendChild(el('div','note','지침 '+g.rule+(g.doc?' · '+g.doc:'')+(g.page?' · '+g.page+'쪽':'')));if(g.quote)d.appendChild(el('pre',null,g.quote));});
+#|  (r.code||[]).forEach(function(c){d.appendChild(el('div','note','코드 '+c.rule+' · 진입점 '+c.entry+(c.context?' · '+txt(c.context):'')));
+#|    (Array.isArray(c.evidence)?c.evidence:(c.evidence?[c.evidence]:[])).forEach(function(v){
+#|      if(v&&v.steps){d.appendChild(el('pre',null,v.steps.map(function(s){return s.at+'  '+s.via+'  '+s.node;}).concat([(v.statement_at||'')+'  '+v.statement]).join('\n')));}
+#|      else d.appendChild(el('pre',null,txt(v)));});});
+#|  if(r.counterexamples){d.appendChild(el('div','note','반례(구체 가구)'+(r.counterexample_ok===false?' · 재평가 실패':'')));r.counterexamples.forEach(function(x){d.appendChild(el('pre',null,txt(x)));});}
+#|  if(r.entries)d.appendChild(el('pre',null,'진입점 판정 '+txt(r.entries)));
+#|  return d;
+#|}
+#|function draw(box,recs,cat,n,fid){
+#|  box.textContent='';var shown=recs.filter(function(r){return !cat||r.category===cat;});
+#|  var t=el('table');var h=el('tr');['판정 이름','보고서 판정','구분','경고'].forEach(function(x){h.appendChild(el('th',null,x));});t.appendChild(h);
+#|  shown.slice(0,n).forEach(function(r){
+#|    var tr=el('tr','fam');[r['function'],r.label,r.category+(r.family!==fid?' · '+r.family+'에서 셈':''),(r.warnings||[]).join(', ')].forEach(function(x){tr.appendChild(el('td',null,x));});
+#|    var dt=el('tr');dt.style.display='none';var td=el('td');td.colSpan=4;dt.appendChild(td);
+#|    tr.onclick=function(){if(!td.firstChild)td.appendChild(detail(r));dt.style.display=dt.style.display==='none'?'':'none';};
+#|    t.appendChild(tr);t.appendChild(dt);});
+#|  box.appendChild(t);
+#|  if(shown.length>n){var b=el('button',null,'더 보기 ('+n+' / '+shown.length+')');b.onclick=function(){draw(box,recs,cat,n+PAGE,fid);};box.appendChild(b);}
+#|}
+#|document.querySelectorAll('tr.fam[data-f]').forEach(function(tr){
+#|  tr.addEventListener('click',async function(){
+#|    var nx=tr.nextElementSibling;if(nx&&nx.classList.contains('open')){nx.remove();return;}
+#|    var row=el('tr','open');var td=el('td');td.colSpan=tr.children.length;row.appendChild(td);tr.after(row);
+#|    td.textContent='푸는 중…';
+#|    try{var recs=await load(tr.dataset.f);td.textContent='';
+#|      var cats={};recs.forEach(function(r){cats[r.category]=(cats[r.category]||0)+1;});
+#|      var sel=el('select');sel.appendChild(el('option',null,'전체 ('+recs.length+')'));sel.options[0].value='';
+#|      Object.keys(cats).forEach(function(c){var o=el('option',null,c+' ('+cats[c]+')');o.value=c;sel.appendChild(o);});
+#|      var box=el('div');sel.onchange=function(){draw(box,recs,sel.value,PAGE,tr.dataset.f);};td.appendChild(sel);td.appendChild(box);draw(box,recs,'',PAGE,tr.dataset.f);
+#|    }catch(e){td.textContent='판정을 풀지 못함: '+e.message;}
+#|  });
+#|});
+#|})();
+#|"""
+#|
+#|
+#|def _e(x) -> str:
+#|    return _h.escape("" if x is None else str(x), quote=True)
+#|
+#|
+#|def _pct(r) -> str:
+#|    return "—" if r is None else f"{r * 100:.1f}%"
+#|
+#|
+#|def chunk(records: list) -> str:
+#|    raw = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+#|    return base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
+#|
+#|
+#|def unchunk(text: str) -> list:
+#|    return json.loads(zlib.decompress(base64.b64decode(text)).decode("utf-8"))
+#|
+#|
+#|def _summary(m: dict) -> str:
+#|    s = m["summary"]
+#|    total = max(s["total"], 1)
+#|    rows = []
+#|    for c in CATEGORIES:
+#|        n = s["by_category"].get(c, 0)
+#|        if not n:
+#|            continue
+#|        w = max(1, round(300 * n / total))
+#|        rows.append(f'<tr class="{_TONE.get(c, "")}"><td>{_e(c)}</td><td class="n">{n}</td>'
+#|                    f'<td><span class="bar" style="width:{w}px"></span></td></tr>')
+#|    cov = m["coverage"]
+#|    warn = "".join(f'<span class="tag warn">{_e(k)} {v}</span>' for k, v in sorted(s["by_warning"].items()))
+#|    return (f'<section><h2>요약</h2><table><tr><th>구분</th><th>수</th><th></th></tr>{"".join(rows)}</table>'
+#|            f'<p class="note">판정 {s["total"]}건. 일치로 세는 것은 경고·제외 영역·표본이 없는 증명 일치 {s["match_counted"]}건뿐이다'
+#|            f'(§10.4). 증명 {s["by_proof"].get("exact", 0)} · 표본 {s["by_proof"].get("sampled", 0)}.</p>'
+#|            f'<p class="note">지침 → 코드 덮인 비율 {_pct(cov["guide_rate"])} ({cov["guide_covered"]}/{cov["guide_functions"]}), '
+#|            f'코드 → 지침 덮인 비율 {_pct(cov["code_rate"])} ({cov["code_covered"]}/{cov["code_functions"]}).</p>'
+#|            + (f'<p>경고: {warn}</p>' if warn else "") + "</section>")
+#|
+#|
+#|def _families(m: dict) -> str:
+#|    rows = []
+#|    for f in m["families"]:
+#|        tags = "".join(f'<span class="tag {_TONE.get(c, "")}">{_e(c)} {n}</span>' for c, n in f["by_category"].items())
+#|        if f.get("shared"):
+#|            tags += f'<span class="tag">다른 규칙군에서 셈 {f["shared"]}</span>'
+#|        rows.append(f'<tr class="fam" data-f="{_e(f["id"])}"><td>{_e(f["name"])}</td><td>{_e(f["effect"])}</td>'
+#|                    f'<td>{_e(f["program"])}</td><td class="n">{f["total"]}</td><td>{tags}</td>'
+#|                    f'<td class="n">{_pct(f["guide_rate"])}</td><td class="n">{_pct(f["code_rate"])}</td></tr>')
+#|    return ('<section><h2>규칙군 대응표</h2><p class="note">줄을 누르면 그 규칙군의 판정을 펼친다. 판정 줄을 누르면 근거'
+#|            '(지침 인용·코드 진입점·반례)를 본다.</p><table><tr><th>규칙군</th><th>효과@단계</th><th>사업</th>'
+#|            '<th>판정</th><th>구분</th><th>지침→코드</th><th>코드→지침</th></tr>' + "".join(rows) + "</table></section>")
+#|
+#|
+#|def _score(m: dict) -> str:
+#|    sc = m.get("score")
+#|    if not sc:
+#|        return ""
+#|    rows = "".join(f'<tr><td>{_e(k)}</td><td class="n">{v["tp"]}</td><td class="n">{v["fp"]}</td><td class="n">{v["fn"]}</td>'
+#|                   f'<td class="n">{_pct(v["precision"])}</td><td class="n">{_pct(v["recall"])}</td></tr>'
+#|                   for k, v in sc["by_kind"].items())
+#|    return (f'<section><h2>정답표 대조</h2><p class="note">정답과 같은 판정 {sc["agree"]}/{sc["total"]}. '
+#|            f'정답에만 있음 {len(sc["missing"])} · 엔진에만 있음 {len(sc["extra"])}.</p><table><tr><th>판정 유형</th>'
+#|            '<th>참 양성</th><th>거짓 양성</th><th>거짓 음성</th><th>정밀도</th><th>재현율</th></tr>' + rows + "</table></section>")
+#|
+#|
+#|def _notes(m: dict) -> str:
+#|    items = "".join(f"<li>{_e(x)}</li>" for x in m.get("notes") or ())
+#|    return f'<section><h2>입력 기록</h2><ul class="note">{items}</ul></section>' if items else ""
+#|
+#|
+#|def _limits(m: dict) -> str:
+#|    items = "".join(f"<li>{_e(x)}</li>" for x in m.get("limits") or ())
+#|    return f'<section><h2>이 보고서가 말하지 않는 것</h2><ul class="note">{items}</ul></section>' if items else ""
+#|
+#|
+#|def render(model: dict, alerts=()) -> str:
+#|    data = "".join(f'<script type="application/octet-stream" id="d-{_e(f["id"])}">{chunk(model["records_by_family"][f["id"]])}'
+#|                   f"</script>" for f in model["families"])
+#|    alert = "".join(f'<div class="alert">{_e(a)}</div>' for a in list(model.get("alerts") or ()) + list(alerts))
+#|    return ('<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" '
+#|            'content="width=device-width,initial-scale=1">'
+#|            f'<title>{_e(model["title"])}</title><style>{_CSS}</style></head><body>'
+#|            f'<header><h1>{_e(model["title"])}</h1><p>판정은 엔진이 낸 후보다. 확정은 사람이 한다. '
+#|            f'{_e(model.get("subtitle") or "")}</p></header><main>{alert}{_summary(model)}{_families(model)}'
+#|            f'{_score(model)}{_notes(model)}{_limits(model)}</main>{data}<script>{_JS % PAGE_ROWS}</script></body></html>')
+#|
+#|
+#|__all__ = ["render", "chunk", "unchunk", "PAGE_ROWS"]
+#@FILE rulekit/engine/stage3/records.py 031c0e020ec0700b6fa366fe428fb3514f32a2c61f89b122af22ded0f6096930
+#|"""판정 기록(설계도 §10.5): 판정 한 건 + 근거.
+#|
+#|- 지침 근거: 규칙 ID, 문서·쪽·조각·인용(1단계가 규칙 `evidence`에 남긴 것), 효과 종류·역할·대상 구분
+#|- 코드 근거: 규칙 ID, 진입점, 맥락(사업·단계), 진입점 → 효과 경로(걸음마다 파일:줄, 끝 문장 위치). 경로는 2단계
+#|  (`codeside`)가 규칙 밖 장부로 넘긴 것(`evidence`), 규칙에 `evidence`가 있으면 그것
+#|- 판정: 판정 유형·하위 유형·경고·제외 영역·증명/표본·반례(구체 가구)·근거 메모·값 효과의 진입점 판정
+#|
+#|판정에 든 규칙은 `Pipeline.members()`가 판정과 같은 열쇠·짝으로 준다. 규칙에 없는 근거는 지어내지 않고 비워 둔다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from .. import decision as dc
+#|from .base import CATEGORIES, classify, label
+#|
+#|_GUIDE_EV = ("doc", "page", "fragment", "seq", "quote", "also")
+#|
+#|
+#|def _guide(rule: dict) -> dict:
+#|    ev = rule.get("evidence") or {}
+#|    d = {"rule": rule["id"], "kind": rule.get("kind"), "role": rule.get("role")}
+#|    tgt = rule.get("target")
+#|    if isinstance(tgt, dict) and tgt.get("value"):
+#|        d["target"] = tgt["value"]
+#|    for k in _GUIDE_EV:
+#|        if ev.get(k) not in (None, "", []):
+#|            d[k] = ev[k]
+#|    return d
+#|
+#|
+#|def _code(rule, code_ev: dict) -> dict:
+#|    data = rule.data or {}
+#|    d = {"rule": rule.id, "entry": dc.entry_of(rule), "kind": rule.kind, "role": rule.role}
+#|    ctx = data.get("context") or {}
+#|    if ctx:
+#|        d["context"] = {k: v for k, v in ctx.items() if v is not None}
+#|    ev = data.get("evidence") or code_ev.get(rule.id)
+#|    if ev:
+#|        d["evidence"] = ev
+#|    return d
+#|
+#|
+#|def make(outputs: list, members: dict, rules: dict, code_ev: dict | None = None) -> list:
+#|    """outputs: 판정 목록(`pipeline` 출력 모양), members: 판정 이름 → {guide, code} 규칙 ID, rules: 규칙 ID → `Rule`,
+#|    code_ev: 코드 규칙 ID → 경로 근거 목록(2단계 장부, 없으면 비움).
+#|    돌려줌: 구분 순서·판정 이름 순으로 정렬한 기록 목록. 같은 이름이 둘 이상이면(합침·정의 비교 등) 순번을 붙인다."""
+#|    order = {c: i for i, c in enumerate(CATEGORIES)}
+#|    code_ev = code_ev or {}
+#|    recs = []
+#|    for o in outputs:
+#|        name = o.get("function") or ""
+#|        m = members.get(name) or {}
+#|        r = {"function": name, "category": classify(o), "label": label(o), "verdict": o.get("verdict"),
+#|             "proof": o.get("proof") or "exact"}
+#|        for k in ("subtypes", "warnings", "excluded", "notes", "counterexamples", "findings"):
+#|            if o.get(k):
+#|                r[k] = list(o[k])
+#|        if "counterexample_ok" in o:
+#|            r["counterexample_ok"] = o["counterexample_ok"]
+#|        if isinstance(o.get("value"), dict) and o.get("verdict") is not None:
+#|            r["entries"] = o["value"]
+#|        g = [_guide(rules[x].data) for x in m.get("guide") or () if x in rules and isinstance(rules[x].data, dict)]
+#|        c = [_code(rules[x], code_ev) for x in m.get("code") or () if x in rules]
+#|        if g:
+#|            r["guide"] = g
+#|        if c:
+#|            r["code"] = c
+#|        recs.append(r)
+#|    recs.sort(key=lambda r: (order.get(r["category"], len(order)), r["function"]))
+#|    seen: dict = {}
+#|    for r in recs:
+#|        n = seen.get(r["function"], 0) + 1
+#|        seen[r["function"]] = n
+#|        r["id"] = f"{r['function']}" if n == 1 else f"{r['function']}#{n}"
+#|    return recs
+#|
+#|
+#|__all__ = ["make"]
+#@FILE rulekit/engine/stage3/run.py f7d790b417be4d58bdc7074498dc9f6c1c58a19599d1403debeb86e683485b62
+#|"""3단계 실행(설계도 §10.2 3-0~3-10): 입력 → 판정 → 기록 → 규칙군 대응표 → 보고서 모형 → HTML.
+#|
+#|입력(`stage3-1`) — 판정 묶음을 얻는 길 하나:
+#|- `bundle`: 정렬이 끝난 IR 묶음(`ir-case-1`, `pairs`·`align` 포함)
+#|- `align`: 정렬 층 입력(`align-1`). 정렬 기록의 묶음으로 판정하고 정의 비교(3-8)를 더한다(`align.finish`)
+#|- `guide`(+ `code`): 지침 층 입력(`guide-1`, 1단계). `code`가 코드 층 입력(`code-1`, 2단계)이면 코드 규칙·상태 경로를
+#|  만들어 지침 규칙과 한 묶음으로 잇고, `align`이 함께 오면 그 묶음을 정렬한 뒤 판정한다(1·2단계 → 3단계).
+#|  `code`가 IR 조각({rules, terms?, pairs?, config?})이면 지침 층의 `bundle`로 잇는다.
+#|선택: `groups`(1단계 규칙군, `guide`로 오면 그 결과를 씀), `contradictions`(지침 모순 후보 규칙 ID 쌍),
+#|`gold`(정답표 [{function, verdict}] → 판정 유형별 정밀도·재현율), `config`: {title, subtitle, max_bytes}.
+#|
+#|`build`는 보고서 모형, `render`는 HTML, `run`은 코퍼스 보고서층 결과(판정 줄 + 보고서 줄)를 낸다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import copy
+#|from collections import Counter
+#|
+#|from .. import pipeline as pl
+#|from ..ir import IRError
+#|from . import families as fm
+#|from . import html as hm
+#|from . import records as rc
+#|from . import score as sc
+#|from .base import C_MATCH, CATEGORIES, FORMAT, MODEL, Stage3Error
+#|
+#|MAX_BYTES = 50 * 1024 * 1024
+#|LIMITS = (
+#|    "판정은 합성·대역 입력으로 시험한 엔진의 후보다. 실제 지침·코드에서의 정확도는 시범 운영(M11)에서 잰다.",
+#|    "일치(경고)·일치(표본)·일치(제외 영역 있음)는 근사나 빠진 영역이 있어 일치로 세지 않는다(§10.4).",
+#|    "미구현 후보는 찾아본 범위 안에서 짝이 없다는 뜻이다. 범위 밖 코드는 말하지 않는다.",
+#|)
+#|V_REPORT = "작성"
+#|REPORT_ROW = "보고서"
+#|V_CONTRADICTION = "모순 후보"
+#|
+#|
+#|def _bundle(data: dict):
+#|    """판정 묶음, 판정 뒤처리 함수, 1단계 규칙군·모순 후보, 장부 메모, 코드 경로 근거(규칙 ID → 경로)를 얻는다."""
+#|    srcs = [k for k in ("bundle", "align", "guide") if data.get(k) is not None]
+#|    if len(srcs) != 1 and not (srcs == ["align", "guide"]):
+#|        raise Stage3Error(f"판정 묶음을 얻는 길은 bundle·align·guide(+code, +align) 중 하나: {srcs}")
+#|    groups, contra, notes = data.get("groups"), data.get("contradictions"), []
+#|    if data.get("guide") is not None:
+#|        from .. import guidepath as gp
+#|        res = gp.build(data["guide"])
+#|        groups = res["groups"] if groups is None else groups
+#|        contra = res["contradictions"] if contra is None else contra
+#|        led = gp.ledger_entry(res)
+#|        notes.append(f"지침 장부 {led['verdict']} {led['value']['닫힘']}")
+#|        code = data.get("code") or {}
+#|        if code.get("format") == "code-1":
+#|            from .. import codeside
+#|            cin = copy.deepcopy(code)
+#|            cin["guide"] = [dict(r) for r in res["rules"]]
+#|            if data.get("align") is not None:
+#|                cin.pop("alignment", None)
+#|            b, meas = codeside.build(cin)
+#|            have = {t["id"] for t in b["terms"]}
+#|            b["terms"] = sorted(b["terms"] + [t for t in res["terms"] if t["id"] not in have], key=lambda t: t["id"])
+#|            if res["confirmed_groups"]:
+#|                cfg = b.setdefault("config", {})
+#|                cfg["confirmed_groups"] = sorted(set(cfg.get("confirmed_groups") or ()) | set(res["confirmed_groups"]))
+#|            if data.get("align") is not None:
+#|                b.pop("pairs", None)
+#|                b.pop("align", None)
+#|                ain = dict(data["align"], format="align-1", bundle=b)
+#|                ain["points"] = list(ain.get("points") or ()) + list(meas["points"])
+#|                return _aligned(ain) + (groups, contra, notes, meas["evidence"])
+#|            return b, None, groups, contra, notes, meas["evidence"]
+#|        return gp.bundle(res, code), None, groups, contra, notes, {}
+#|    if data.get("align") is not None:
+#|        return _aligned(data["align"]) + (groups, contra, notes, {})
+#|    return data["bundle"], None, groups, contra, notes, {}
+#|
+#|
+#|def _aligned(ain: dict):
+#|    from .. import align
+#|    rec = align.build(ain)
+#|    return rec["bundle"], (lambda got: align.finish(rec, got))
+#|
+#|
+#|def _contradictions(pairs, rules: dict) -> list:
+#|    out = []
+#|    for a, b in pairs or ():
+#|        out.append({"function": f"지침:{a}↔{b}", "verdict": V_CONTRADICTION, "subtypes": [], "warnings": []})
+#|    return out
+#|
+#|
+#|def build(data: dict) -> dict:
+#|    if not isinstance(data, dict) or data.get("format") != FORMAT:
+#|        raise Stage3Error(f"형식은 {FORMAT}")
+#|    try:
+#|        bundle, finish, groups, contra, notes, code_ev = _bundle(data)
+#|        p = pl.Pipeline(pl.load(bundle))
+#|        out = p.run()
+#|        members = dict(p.members())
+#|    except IRError as e:
+#|        raise Stage3Error(f"판정 묶음: {e}") from None
+#|    if finish is not None:
+#|        out = finish(out)
+#|    return assemble(out, members, {r.id: r for r in p.b.rules}, groups=groups, contradictions=contra, notes=notes,
+#|                    code_ev=code_ev, config=data.get("config"), gold=data.get("gold"))
+#|
+#|
+#|def assemble(out: list, members: dict, rules: dict, *, groups=None, contradictions=None, notes=(), code_ev=None,
+#|             config=None, gold=None) -> dict:
+#|    """판정 목록 → 보고서 모형(3-9 규칙군 대응표, 3-10 보고서). out: 판정(`pipeline` 출력 모양), members: 판정 이름 →
+#|    {guide, code} 규칙 ID, rules: 규칙 ID → 규칙(`id`·`kind`·`role`·`data`). 판정을 다시 하지 않는다(규모 시험도 이 함수)."""
+#|    cfg = config or {}
+#|    members = dict(members)
+#|    for a, b in contradictions or ():
+#|        members[f"지침:{a}↔{b}"] = {"guide": [x for x in (a, b) if x in rules], "code": []}
+#|    out = list(out) + _contradictions(contradictions, rules)
+#|    recs = rc.make(out, members, rules, code_ev)
+#|    rule_data = {k: r.data for k, r in rules.items() if isinstance(r.data, dict)}
+#|    fams = fm.make(recs, groups, rule_data)
+#|    by_fam = fm.members(recs, fams)
+#|    cnt = Counter(r["category"] for r in recs)
+#|    warn = Counter(w for r in recs for w in set(r.get("warnings") or ()))
+#|    model = {"format": MODEL, "title": cfg.get("title") or "지침 대조 보고서", "subtitle": cfg.get("subtitle") or "",
+#|             "summary": {"total": len(recs), "by_category": {c: cnt[c] for c in CATEGORIES if cnt[c]},
+#|                         "match_counted": cnt[C_MATCH], "by_warning": dict(warn),
+#|                         "by_proof": dict(Counter(r["proof"] for r in recs))},
+#|             "coverage": fm.totals(fams), "families": fams, "records_by_family": by_fam, "records": recs,
+#|             "notes": list(notes or ()), "limits": list(LIMITS) + list(cfg.get("limits") or ()), "alerts": []}
+#|    if gold is not None:
+#|        model["score"] = sc.score(recs, gold)
+#|    return model
+#|
+#|
+#|def render(model: dict, max_bytes: int | None = None) -> str:
+#|    """HTML 한 개. 크기 상한(기본 50MB)을 넘으면 맨 위에 경고를 단다(§10.6, 분할은 사용자가 승인한 경우의 선택 기능)."""
+#|    cap = MAX_BYTES if max_bytes is None else max_bytes
+#|    text = hm.render(model)
+#|    size = len(text.encode("utf-8"))
+#|    if size > cap:
+#|        msg = f"보고서 크기 {size:,}바이트가 상한 {cap:,}바이트를 넘음. 사업·규칙군별 분할은 사용자 승인 뒤 쓰는 선택 기능이다."
+#|        model.setdefault("alerts", []).append(msg)
+#|        text = hm.render(model)
+#|    return text
+#|
+#|
+#|def check_html(model: dict, text: str) -> list:
+#|    """HTML이 모형을 빠짐없이 담았는지: 규칙군마다 덩어리가 있고, 푼 기록이 모형과 같고, 요약 수가 보인다."""
+#|    import re
+#|    bad = []
+#|    blobs = dict(re.findall(r'<script type="application/octet-stream" id="d-([^"]+)">([^<]*)</script>', text))
+#|    for f in model["families"]:
+#|        if f["id"] not in blobs:
+#|            bad.append(f"덩어리 없음: {f['id']}")
+#|            continue
+#|        if hm.unchunk(blobs[f["id"]]) != model["records_by_family"][f["id"]]:
+#|            bad.append(f"덩어리 내용 다름: {f['id']}")
+#|    for c, n in model["summary"]["by_category"].items():
+#|        if f"<td>{hm._e(c)}</td><td class=\"n\">{n}</td>" not in text:
+#|            bad.append(f"요약 수 없음: {c} {n}")
+#|    if len(blobs) != len(model["families"]):
+#|        bad.append("규칙군 밖 덩어리")
+#|    return bad
+#|
+#|
+#|def _row(r: dict) -> dict:
+#|    d = {"function": r["function"], "verdict": r["verdict"], "value": {"보고서 판정": r["label"], "구분": r["category"]}}
+#|    for k in ("subtypes", "warnings", "excluded", "notes", "counterexamples"):
+#|        d[k] = list(r.get(k) or ())
+#|    if "counterexample_ok" in r:
+#|        d["counterexample_ok"] = r["counterexample_ok"]
+#|    return d
+#|
+#|
+#|def run(data):
+#|    """코퍼스 보고서층: 판정마다 한 줄(보고서 판정 이름·구분) + 끝에 보고서 줄(구분별 수, 일치로 세는 수, HTML 확인)."""
+#|    if isinstance(data, list):
+#|        return [run(x) for x in data]
+#|    model = build(data)
+#|    text = render(model, (data.get("config") or {}).get("max_bytes"))
+#|    rows = [_row(r) for r in model["records"]]
+#|    bad = check_html(model, text)
+#|    rows.append({"function": REPORT_ROW, "verdict": V_REPORT, "subtypes": [], "warnings": [],
+#|                 "value": {"구분별": model["summary"]["by_category"], "일치로 셈": model["summary"]["match_counted"],
+#|                           "HTML 확인": bad or "통과"}})
+#|    return rows
+#|
+#|
+#|__all__ = ["build", "assemble", "render", "run", "check_html", "MAX_BYTES", "V_REPORT", "REPORT_ROW", "V_CONTRADICTION"]
+#@FILE rulekit/engine/stage3/score.py eede6f2945ddcd46c5acfe446b4401e617b04104639d67cd0f8eabb8a702c449
+#|"""판정 유형별 정밀도·재현율(설계도 §13.3, §18 M7 끝 조건).
+#|
+#|정답표(사람이 만든 독립 정답, §13.4·M10)의 판정과 엔진 판정을 판정 이름으로 맞춘다. 판정 유형마다
+#|- 참 양성: 정답과 엔진이 둘 다 그 유형
+#|- 거짓 양성: 엔진은 그 유형, 정답은 다른 유형(또는 정답표에 없는 판정)
+#|- 거짓 음성: 정답은 그 유형, 엔진은 다른 유형(또는 엔진이 내지 않은 판정)
+#|분모가 0이면 그 비율은 없음(null)이다. 합성 코퍼스로 잰 값은 합성 근거이지 실제 정확도가 아니다(§0).
+#|"""
+#|from __future__ import annotations
+#|
+#|from collections import Counter
+#|
+#|
+#|def _rate(a, b):
+#|    return None if b == 0 else round(a / b, 4)
+#|
+#|
+#|def score(predicted: list, gold: list) -> dict:
+#|    """predicted·gold: {"function", "verdict"} 목록(기록이면 겹침 순번을 붙인 `id`로 맞춘다).
+#|    같은 이름이 둘 이상이면 오류다(정답 대조가 모호)."""
+#|    p, g = {}, {}
+#|    for src, dst, what in ((predicted, p, "엔진"), (gold, g, "정답")):
+#|        for r in src:
+#|            name = r.get("id") or r["function"]
+#|            if name in dst:
+#|                raise ValueError(f"{what} 판정 이름이 겹침: {name}")
+#|            dst[name] = r["verdict"]
+#|    tp, fp, fn = Counter(), Counter(), Counter()
+#|    confusion = Counter()
+#|    for name in sorted(set(p) | set(g)):
+#|        pv, gv = p.get(name), g.get(name)
+#|        confusion[(gv or "(정답 없음)", pv or "(판정 없음)")] += 1
+#|        if pv is not None and pv == gv:
+#|            tp[pv] += 1
+#|            continue
+#|        if pv is not None:
+#|            fp[pv] += 1
+#|        if gv is not None:
+#|            fn[gv] += 1
+#|    kinds = sorted(set(tp) | set(fp) | set(fn))
+#|    by_kind = {k: {"tp": tp[k], "fp": fp[k], "fn": fn[k], "precision": _rate(tp[k], tp[k] + fp[k]),
+#|                   "recall": _rate(tp[k], tp[k] + fn[k])} for k in kinds}
+#|    return {"by_kind": by_kind, "agree": sum(tp.values()), "total": len(set(p) | set(g)),
+#|            "missing": sorted(n for n in g if n not in p), "extra": sorted(n for n in p if n not in g),
+#|            "confusion": [{"gold": a, "engine": b, "n": n} for (a, b), n in sorted(confusion.items()) if a != b]}
+#|
+#|
+#|__all__ = ["score"]
 #@FILE rulekit/engine/subject.py bba22f7f2999a3ae1f18ab2e3d089fcf4472fcdf127906063756ae21e71c37c7
 #|"""술어 주체와 양화(설계도 4.8판 §6 subject, §10.0.6 술어 주체와 양화·값 없음·주체 사이 제약·실현 가능성).
 #|
@@ -35493,7 +36270,7 @@ if __name__ == "__main__":
 #|- DB에 쓰지 않는다(SELECT만).
 #|- 원문·소스 파일을 고치지 않는다. 작업 폴더에만 쓴다.
 #|- 검사를 통과시키려고 인용·사유·값을 지어내지 않는다.
-#@FILE tests/corpus/README.md dc1e0acc84d6c995cf2cf5b099d24db6c878d2916d2391659ebcbfda25f92da2
+#@FILE tests/corpus/README.md 81fe2068761268dec3d1600fe0acba97408d24808f98aa07d5ce0d3b29226ba4
 #|# 코퍼스 사례(설계도 §13.2)
 #|
 #|- `cases/NNN.json` 하나가 §13.2의 사례 하나다. `spec`은 §13.2의 문장 그대로이고, 시험이 설계도와 같은지 대조한다(설계도가 없는 반입 설치에서는 그 대조를 건너뛴다).
@@ -35504,13 +36281,14 @@ if __name__ == "__main__":
 #|  - `align`: 용어·효과 정렬(M5)
 #|  - `db`: 스냅샷·중계(M2)
 #|  - `e2e`: 지침 → 코드 → 판정 끝까지(M3.5 수직 조각)
-#|  - `report`: 보고서 표시(M7)
+#|  - `report`: 대조 결과 정리·보고서(M7): 판정마다 보고서 판정 이름·구분, 끝에 보고서 줄(구분별 수, 일치로 세는 수, HTML 확인)
 #|- 층마다 `input`(그 층의 입력)과 `expect`(정답: 판정, 하위 유형, 경고, 반례)를 그 층의 단계에서 채운다. 비어 있는 층은 그 단계가 오기 전까지 예상 실패이고, 단계가 끝났는데 비어 있으면 시험 실패다.
 #|- `../progress.json`의 `done`이 끝난 단계다. 끝난 단계의 층은 통과해야 하고, 끝나지 않은 단계의 층은 엄격한 예상 실패다(예상 밖 통과도 실패).
 #|- 사례를 더하면 §13.2에도 같은 번호로 더한다. 검토가 찾은 반례는 사례로 고정한다(§18).
 #|- IR층의 `input`·`expect`는 `ir_cases.py`가 만든다(사례마다 만드는 함수와 그 사례 문장을 옮긴 설명). JSON을 손으로 고치지 않는다: `python3 -m tests.corpus.ir_cases`로 다시 쓰고, `tests/test_corpus.py`가 JSON과 만드는 함수의 결과가 같은지 본다. IR 묶음 형식은 `contracts/ir-1.schema.json`이다.
 #|- 한 사례의 IR층은 묶음 하나이거나 변형 목록이다(변형마다 정답 목록). 반례는 모양(무엇, 진입점, 가구원 수, 본인 값)만 대조한다. 엔진은 가장 작은 반례 가구를 낸다.
 #|- db층의 `input`·`expect`는 `db_cases.py`가 만든다. 입력은 도구가 낸 조회문마다 오라클 MCP가 돌려줄 결과를 차례로 적은 기록(`db-case-1`)이고, 그 결과는 `db_cases.FakeOracle`(도구의 `rulekit.dbsnap`을 쓰지 않는 따로 만든 계산)가 만들며 중계 오류를 고쳐 넣는다. GitLab 중계는 `gitlab-relay-1`이다. 다시 쓰기: `python3 -m tests.corpus.db_cases`.
+#|- 보고서층의 `input`·`expect`는 `report_cases.py`가 만든다. 입력은 `stage3-1`(IR층 묶음을 감싼 것)이고, 정답은 사례 문장에서 정한 보고서 구분이다(경고가 붙은 일치·제외 영역 있는 일치는 일치로 세지 않음). 다시 쓰기: `python3 -m tests.corpus.report_cases`.
 #@FILE tests/corpus/align_cases.py 05dd2f2e5324db3d38747fd3335ed8d5df1c226549424f3e71c3b4cb1a652759
 #|"""정렬층 사례(설계도 §13.2, 층 `align`, 단계 M5)의 입력과 정답을 만드는 원본.
 #|
@@ -51211,7 +51989,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/040.json b653b766217d7b7823a4dc1d89a97032c3b3ef30a305818c144793c49612804a
+#@FILE tests/corpus/cases/040.json 4e01852d7a6b8c644b94db4db113939d377e10ed94ae41b1bafa5f51855d6f46
 #|{
 #| "id": 40,
 #| "spec": "특칙 두 개가 겹치고 우선 관계 없음(특칙 충돌 영역 제외가 정답)",
@@ -51567,8 +52345,373 @@ if __name__ == "__main__":
 #|  },
 #|  "report": {
 #|   "stage": "M7",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "stage3-1",
+#|    "bundle": {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int"
+#|      },
+#|      {
+#|       "id": "T:DIS",
+#|       "domain": "code",
+#|       "codes": [
+#|        "N",
+#|        "M",
+#|        "S"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:INC",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "gr",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "s1",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 150
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "overrides": [
+#|        "g"
+#|       ],
+#|       "population": {
+#|        "term": "T:DIS",
+#|        "subject": "self",
+#|        "op": "=",
+#|        "value": "S"
+#|       },
+#|       "specificity": "special"
+#|      },
+#|      {
+#|       "id": "s1r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 150
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "overrides": [
+#|        "gr"
+#|       ],
+#|       "population": {
+#|        "term": "T:DIS",
+#|        "subject": "self",
+#|        "op": "=",
+#|        "value": "S"
+#|       },
+#|       "specificity": "special"
+#|      },
+#|      {
+#|       "id": "s2",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 200
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "overrides": [
+#|        "g"
+#|       ],
+#|       "population": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "specificity": "special"
+#|      },
+#|      {
+#|       "id": "s2r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 200
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "overrides": [
+#|        "gr"
+#|       ],
+#|       "population": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "specificity": "special"
+#|      },
+#|      {
+#|       "id": "c",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "or": [
+#|         {
+#|          "and": [
+#|           {
+#|            "term": "T:DIS",
+#|            "subject": "self",
+#|            "op": "!=",
+#|            "value": "S"
+#|           },
+#|           {
+#|            "term": "T:AGE",
+#|            "subject": "self",
+#|            "op": "<",
+#|            "value": 65
+#|           },
+#|           {
+#|            "term": "T:INC",
+#|            "subject": "self",
+#|            "op": "<=",
+#|            "value": 100
+#|           }
+#|          ]
+#|         },
+#|         {
+#|          "and": [
+#|           {
+#|            "term": "T:DIS",
+#|            "subject": "self",
+#|            "op": "=",
+#|            "value": "S"
+#|           },
+#|           {
+#|            "term": "T:AGE",
+#|            "subject": "self",
+#|            "op": "<",
+#|            "value": 65
+#|           },
+#|           {
+#|            "term": "T:INC",
+#|            "subject": "self",
+#|            "op": "<=",
+#|            "value": 150
+#|           }
+#|          ]
+#|         },
+#|         {
+#|          "and": [
+#|           {
+#|            "term": "T:DIS",
+#|            "subject": "self",
+#|            "op": "!=",
+#|            "value": "S"
+#|           },
+#|           {
+#|            "term": "T:AGE",
+#|            "subject": "self",
+#|            "op": ">=",
+#|            "value": 65
+#|           },
+#|           {
+#|            "term": "T:INC",
+#|            "subject": "self",
+#|            "op": "<=",
+#|            "value": 200
+#|           }
+#|          ]
+#|         },
+#|         {
+#|          "and": [
+#|           {
+#|            "term": "T:DIS",
+#|            "subject": "self",
+#|            "op": "=",
+#|            "value": "S"
+#|           },
+#|           {
+#|            "term": "T:AGE",
+#|            "subject": "self",
+#|            "op": ">=",
+#|            "value": 65
+#|           },
+#|           {
+#|            "term": "T:INC",
+#|            "subject": "self",
+#|            "op": "<=",
+#|            "value": 150
+#|           }
+#|          ]
+#|         }
+#|        ]
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "E1"
+#|      }
+#|     ],
+#|     "pairs": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y",
+#|        "paths": []
+#|       }
+#|      }
+#|     ]
+#|    },
+#|    "config": {
+#|     "title": "보고서층 사례"
+#|    }
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "일치",
+#|     "value": {
+#|      "보고서 판정": "제외 영역 밖에서 일치",
+#|      "구분": "일치(제외 영역 있음)"
+#|     },
+#|     "excluded": [
+#|      "특칙 충돌"
+#|     ]
+#|    },
+#|    {
+#|     "function": "보고서",
+#|     "verdict": "작성",
+#|     "value": {
+#|      "구분별": {
+#|       "일치(제외 영역 있음)": 1
+#|      },
+#|      "일치로 셈": 0,
+#|      "HTML 확인": "통과"
+#|     }
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -139334,7 +140477,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/117.json 288c42c711e6e8b902f68f647a949bf2b2ccf1b9c964cc64b8970ffd07a10aed
+#@FILE tests/corpus/cases/117.json d3bf79b625cd28413a138cd40da08ee30ce69cc4ee67dd90f1cb784db0314070
 #|{
 #| "id": 117,
 #| "spec": "결정 W는 65세 이상이면 STAT = 'Y', 중지 배치 Z는 STAT = 'Y'인 행 중 소득 > X이면 '09', 지급 P는 STAT = 'Y'면 지급, 지침 \"65세 이상에게 지급, 소득이 X를 넘으면 제외\", 상태 정렬 없음(전이 이탈로 P의 조건이 `65세 이상 ∧ 소득 ≤ X`가 되어 일치(경고: 상태 이탈 순서 전제)가 정답, 넓음 확정이면 실패)",
@@ -139555,8 +140698,238 @@ if __name__ == "__main__":
 #|  },
 #|  "report": {
 #|   "stage": "M7",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "stage3-1",
+#|    "bundle": {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int"
+#|      },
+#|      {
+#|       "id": "T:INC",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:STAT",
+#|       "domain": "code",
+#|       "codes": [
+#|        "01",
+#|        "03",
+#|        "09",
+#|        "Y",
+#|        "N"
+#|       ],
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       }
+#|      },
+#|      {
+#|       "id": "p",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:STAT",
+#|        "subject": "self",
+#|        "op": "=",
+#|        "value": "Y"
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       },
+#|       "entry": "E1"
+#|      },
+#|      {
+#|       "id": "x",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "EXCLUDE",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "PAY"
+#|       }
+#|      }
+#|     ],
+#|     "paths": [
+#|      {
+#|       "id": "W",
+#|       "column": "STAT",
+#|       "values": [
+#|        "Y"
+#|       ],
+#|       "cond": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "Z",
+#|       "column": "STAT",
+#|       "values": [
+#|        "09"
+#|       ],
+#|       "cond": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 100
+#|       },
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "SUSPEND"
+#|       },
+#|       "source_state": [
+#|        "Y"
+#|       ]
+#|      }
+#|     ],
+#|     "reads": [
+#|      {
+#|       "id": "R",
+#|       "column": "STAT",
+#|       "op": "=",
+#|       "term": "T:STAT",
+#|       "pred": {
+#|        "term": "T:STAT",
+#|        "subject": "self",
+#|        "op": "=",
+#|        "value": "Y"
+#|       },
+#|       "value": "Y"
+#|      }
+#|     ],
+#|     "pairs": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y",
+#|        "paths": []
+#|       }
+#|      }
+#|     ]
+#|    },
+#|    "config": {
+#|     "title": "보고서층 사례"
+#|    }
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@PAY",
+#|     "verdict": "일치",
+#|     "value": {
+#|      "보고서 판정": "일치",
+#|      "구분": "일치(경고)"
+#|     },
+#|     "warnings": [
+#|      "상태 이탈 순서 전제",
+#|      "폐쇄 세계 전제"
+#|     ]
+#|    },
+#|    {
+#|     "function": "보고서",
+#|     "verdict": "작성",
+#|     "value": {
+#|      "구분별": {
+#|       "일치(경고)": 1
+#|      },
+#|      "일치로 셈": 0,
+#|      "HTML 확인": "통과"
+#|     }
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -140049,7 +141422,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/119.json 5780b09b54421cf0425403aade88c3e4a097418fe98e1bf7b291a7f9f5ce1225
+#@FILE tests/corpus/cases/119.json 304a221dcc30b7d8d016ee4ff1b33406bde5b7002cb20cfae47fcdd752665530
 #|{
 #| "id": 119,
 #| "spec": "117의 W·P에 담당자 중지 화면(대상을 골라 '09', 업무 조건 없음)만 있음(수동 이탈이라 P는 일치(경고: 수동 상태 변경 경로 있음), 중지 화면은 자기 효과로 따로 비교가 정답). 변형: W가 60세 이상에 'Y'(P가 넓음 확정이 정답, 하한이 비어 수동 결정 후보로 숨으면 실패)",
@@ -140503,8 +141876,502 @@ if __name__ == "__main__":
 #|  },
 #|  "report": {
 #|   "stage": "M7",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "stage3-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:STAT",
+#|        "domain": "code",
+#|        "codes": [
+#|         "01",
+#|         "03",
+#|         "09",
+#|         "Y",
+#|         "N"
+#|        ],
+#|        "null": {
+#|         "nullable": true
+#|        }
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "PAY"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "PAY"
+#|        }
+#|       },
+#|       {
+#|        "id": "p",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:STAT",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "PAY"
+#|        },
+#|        "entry": "E1"
+#|       },
+#|       {
+#|        "id": "m",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "opaque": true,
+#|         "kind": "choice",
+#|         "text": "지급 선택",
+#|         "origin": {
+#|          "source": "ui:dec#cmb_pay",
+#|          "row": {
+#|           "role": "self",
+#|           "select": []
+#|          }
+#|         }
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:STAT",
+#|          "value": "09"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "SUSPEND"
+#|        },
+#|        "entry": "M"
+#|       }
+#|      ],
+#|      "paths": [
+#|       {
+#|        "id": "W",
+#|        "column": "STAT",
+#|        "values": [
+#|         "Y"
+#|        ],
+#|        "cond": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "M",
+#|        "column": "STAT",
+#|        "values": [
+#|         "09"
+#|        ],
+#|        "cond": {
+#|         "opaque": true,
+#|         "kind": "choice",
+#|         "text": "지급 선택",
+#|         "origin": {
+#|          "source": "ui:dec#cmb_pay",
+#|          "row": {
+#|           "role": "self",
+#|           "select": []
+#|          }
+#|         }
+#|        },
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "SUSPEND"
+#|        }
+#|       }
+#|      ],
+#|      "reads": [
+#|       {
+#|        "id": "R",
+#|        "column": "STAT",
+#|        "op": "=",
+#|        "term": "T:STAT",
+#|        "pred": {
+#|         "term": "T:STAT",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        },
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "pairs": [
+#|       {
+#|        "guide": {
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        },
+#|        "code": {
+#|         "term": "T:PAY",
+#|         "value": "Y",
+#|         "paths": []
+#|        }
+#|       }
+#|      ]
+#|     },
+#|     "config": {
+#|      "title": "보고서층 사례"
+#|     }
+#|    },
+#|    {
+#|     "format": "stage3-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:STAT",
+#|        "domain": "code",
+#|        "codes": [
+#|         "01",
+#|         "03",
+#|         "09",
+#|         "Y",
+#|         "N"
+#|        ],
+#|        "null": {
+#|         "nullable": true
+#|        }
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "PAY"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "PAY"
+#|        }
+#|       },
+#|       {
+#|        "id": "p",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:STAT",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "PAY"
+#|        },
+#|        "entry": "E1"
+#|       },
+#|       {
+#|        "id": "m",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "opaque": true,
+#|         "kind": "choice",
+#|         "text": "지급 선택",
+#|         "origin": {
+#|          "source": "ui:dec#cmb_pay",
+#|          "row": {
+#|           "role": "self",
+#|           "select": []
+#|          }
+#|         }
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:STAT",
+#|          "value": "09"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "SUSPEND"
+#|        },
+#|        "entry": "M"
+#|       }
+#|      ],
+#|      "paths": [
+#|       {
+#|        "id": "W",
+#|        "column": "STAT",
+#|        "values": [
+#|         "Y"
+#|        ],
+#|        "cond": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 60
+#|        },
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "M",
+#|        "column": "STAT",
+#|        "values": [
+#|         "09"
+#|        ],
+#|        "cond": {
+#|         "opaque": true,
+#|         "kind": "choice",
+#|         "text": "지급 선택",
+#|         "origin": {
+#|          "source": "ui:dec#cmb_pay",
+#|          "row": {
+#|           "role": "self",
+#|           "select": []
+#|          }
+#|         }
+#|        },
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "SUSPEND"
+#|        }
+#|       }
+#|      ],
+#|      "reads": [
+#|       {
+#|        "id": "R",
+#|        "column": "STAT",
+#|        "op": "=",
+#|        "term": "T:STAT",
+#|        "pred": {
+#|         "term": "T:STAT",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "Y"
+#|        },
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "pairs": [
+#|       {
+#|        "guide": {
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        },
+#|        "code": {
+#|         "term": "T:PAY",
+#|         "value": "Y",
+#|         "paths": []
+#|        }
+#|       }
+#|      ]
+#|     },
+#|     "config": {
+#|      "title": "보고서층 사례"
+#|     }
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@PAY",
+#|      "verdict": "일치",
+#|      "value": {
+#|       "보고서 판정": "일치",
+#|       "구분": "일치(경고)"
+#|      },
+#|      "warnings": [
+#|       "수동 상태 변경 경로 있음",
+#|       "폐쇄 세계 전제"
+#|      ]
+#|     },
+#|     {
+#|      "function": "code:T:STAT=09@SUSPEND",
+#|      "verdict": "코드 단독",
+#|      "value": {
+#|       "보고서 판정": "코드 단독",
+#|       "구분": "코드 단독"
+#|      }
+#|     },
+#|     {
+#|      "function": "보고서",
+#|      "verdict": "작성",
+#|      "value": {
+#|       "구분별": {
+#|        "일치(경고)": 1,
+#|        "코드 단독": 1
+#|       },
+#|       "일치로 셈": 0,
+#|       "HTML 확인": "통과"
+#|      }
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@PAY",
+#|      "verdict": "넓음",
+#|      "value": {
+#|       "보고서 판정": "넓음",
+#|       "구분": "불일치"
+#|      },
+#|      "warnings": [
+#|       "수동 상태 변경 경로 있음",
+#|       "폐쇄 세계 전제"
+#|      ],
+#|      "counterexample": {
+#|       "what": "넓음",
+#|       "entry": "E1"
+#|      }
+#|     },
+#|     {
+#|      "function": "code:T:STAT=09@SUSPEND",
+#|      "verdict": "코드 단독",
+#|      "value": {
+#|       "보고서 판정": "코드 단독",
+#|       "구분": "코드 단독"
+#|      }
+#|     },
+#|     {
+#|      "function": "보고서",
+#|      "verdict": "작성",
+#|      "value": {
+#|       "구분별": {
+#|        "불일치": 1,
+#|        "코드 단독": 1
+#|       },
+#|       "일치로 셈": 0,
+#|       "HTML 확인": "통과"
+#|      }
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -149854,7 +151721,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    print("다시 쓴 사례:", write())
-#@FILE tests/corpus/progress.json 9430e57ad5b89c84b9e895d550eaee53bea2753e1563e5eed4c7f1b8d87b9bc5
+#@FILE tests/corpus/progress.json 9a732cae5c2da0857b9d6ffa5f9c2eb6a2a5b47b5ddda40ce2c3218a6b0f082a
 #|{
 #| "about": "끝난 단계 목록. 사례의 층 표지 단계가 여기에 들면 그 층 시험은 통과해야 하고, 아니면 엄격한 예상 실패다(설계도 §18 M0).",
 #| "done": [
@@ -149866,9 +151733,108 @@ if __name__ == "__main__":
 #|  "M4",
 #|  "M4.5",
 #|  "M5",
-#|  "M6"
+#|  "M6",
+#|  "M7"
 #| ]
 #|}
+#@FILE tests/corpus/report_cases.py ac9119ee4dcdfbde7b637a0ad33609af5b43b6d52bf7f3f5acebef73b251b29d
+#|"""보고서층 사례(설계도 §13.2, 층 `report`, 단계 M7)의 입력과 정답을 만드는 원본.
+#|
+#|입력은 `rulekit.engine.stage3`의 `stage3-1`: 같은 사례 IR층의 묶음(`ir_cases.build`)을 그대로 넣는다. 이 층은 판정이
+#|보고서에 어떻게 보이고 어떻게 세어지는지를 본다(§10.4): 제외 영역이 있는 판정은 "제외 영역 밖에서 ○○"이고, 경고가 붙은
+#|일치는 경고 없는 일치와 따로 세며, 일치로 세는 것은 경고·제외 영역·표본이 없는 증명 일치뿐이다. 끝 줄은 보고서 자체
+#|(구분별 수, 일치로 세는 수, HTML이 모든 판정을 담았는지)다. 정답은 사례 문장에서 정했다(엔진 출력을 옮겨 적지 않음).
+#|고친 뒤에는 `python3 -m tests.corpus.report_cases`로 사례 JSON을 다시 쓴다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|from pathlib import Path
+#|
+#|from tests.corpus import ir_cases as irc
+#|
+#|HERE = Path(__file__).resolve().parent
+#|CASES = HERE / "cases"
+#|CASE_FNS: dict = {}
+#|
+#|W_CLOSED = "폐쇄 세계 전제"
+#|W_ORDER = "상태 이탈 순서 전제"
+#|W_MANUAL = "수동 상태 변경 경로 있음"
+#|
+#|
+#|def case(n):
+#|    def deco(fn):
+#|        CASE_FNS[n] = fn
+#|        return fn
+#|    return deco
+#|
+#|
+#|def _input(bundle):
+#|    return {"format": "stage3-1", "bundle": bundle, "config": {"title": "보고서층 사례"}}
+#|
+#|
+#|def _row(fn, verdict, shown, category, **kw):
+#|    d = {"function": fn, "verdict": verdict, "value": {"보고서 판정": shown, "구분": category}}
+#|    d.update(kw)
+#|    return d
+#|
+#|
+#|def _report(counts, counted=0):
+#|    return {"function": "보고서", "verdict": "작성", "value": {"구분별": counts, "일치로 셈": counted, "HTML 확인": "통과"}}
+#|
+#|
+#|@case(40)
+#|def c40():
+#|    # 특칙 충돌 영역을 뺀 일치는 부분 판정이다: "제외 영역 밖에서 일치"로 보이고 일치로 세지 않는다
+#|    inp, _ = irc.build(40)
+#|    exp = [_row("T:PAY=Y@DECIDE", "일치", "제외 영역 밖에서 일치", "일치(제외 영역 있음)", excluded=["특칙 충돌"]),
+#|           _report({"일치(제외 영역 있음)": 1})]
+#|    return _input(inp), exp
+#|
+#|
+#|@case(117)
+#|def c117():
+#|    # 상태 이탈 순서 전제에 기댄 일치: 경고가 보이고 경고 붙은 일치로 따로 센다
+#|    inp, _ = irc.build(117)
+#|    exp = [_row("T:PAY=Y@PAY", "일치", "일치", "일치(경고)", warnings=[W_ORDER, W_CLOSED]),
+#|           _report({"일치(경고)": 1})]
+#|    return _input(inp), exp
+#|
+#|
+#|@case(119)
+#|def c119():
+#|    # 수동 이탈: 지급은 경고 붙은 일치, 중지 화면은 자기 효과(코드 단독)로 따로. 변형(60세)은 넓음 확정(반례 있음)
+#|    inps, _ = irc.build(119)
+#|    base = [_row("T:PAY=Y@PAY", "일치", "일치", "일치(경고)", warnings=[W_MANUAL, W_CLOSED]),
+#|            _row("code:T:STAT=09@SUSPEND", "코드 단독", "코드 단독", "코드 단독"),
+#|            _report({"일치(경고)": 1, "코드 단독": 1})]
+#|    wide = [_row("T:PAY=Y@PAY", "넓음", "넓음", "불일치", warnings=[W_MANUAL, W_CLOSED],
+#|                 counterexample={"what": "넓음", "entry": "E1"}),
+#|            _row("code:T:STAT=09@SUSPEND", "코드 단독", "코드 단독", "코드 단독"),
+#|            _report({"불일치": 1, "코드 단독": 1})]
+#|    return [_input(x) for x in inps], [base, wide]
+#|
+#|
+#|def build(n):
+#|    return CASE_FNS[n]()
+#|
+#|
+#|def write():
+#|    changed = []
+#|    for n in sorted(CASE_FNS):
+#|        p = CASES / f"{n:03d}.json"
+#|        d = json.loads(p.read_text(encoding="utf-8"))
+#|        inp, exp = build(n)
+#|        lay = d["layers"]["report"]
+#|        if lay.get("input") != inp or lay.get("expect") != exp:
+#|            lay["input"], lay["expect"] = inp, exp
+#|            p.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+#|            changed.append(n)
+#|    return changed
+#|
+#|
+#|if __name__ == "__main__":
+#|    print("다시 쓴 사례:", write())
 #@FILE tests/fixtures/income/mappers/IncomeMapper.xml 8503a34fe42fd05d1322e65fbb45edbb1c7cc69c274c9ef6e2344e4efc1fa1b3
 #|<mapper namespace="Income">
 #|  <select id="findInputs">
@@ -150406,6 +152372,195 @@ if __name__ == "__main__":
 #|    args = [a for a in sys.argv[1:] if not a.startswith("--")]
 #|    print(json.dumps(main(args[0], int(args[1]), int(args[2]) if len(args) > 2 else None, "--reuse" in sys.argv),
 #|                     ensure_ascii=False, indent=1))
+#@FILE tests/scale/measure_report.py 6b55574902048c018c7d8ee188d7aede05c665b2a895ab7c243e747224c1dd7e
+#|"""보고서 규모 실측(설계도 §10.6, §18 M7). 사람·개발자용, 시험 묶음에 들지 않는다.
+#|
+#|    python -X utf8 -m tests.scale.measure_report [판정 수=100000] [규칙군 수=2000] [내보낼 HTML 경로]
+#|
+#|판정을 합성해(판정 유형·경고·제외 영역·반례·지침 인용·코드 경로 근거를 실제 기록 모양대로) 보고서 모형 조립 시간,
+#|HTML 만들기 시간, 파일 크기, 덩어리 확인 시간, 가장 큰 규칙군 덩어리를 풀어 JSON으로 읽는 시간을 잰다.
+#|브라우저가 처음 그리는 시간·펼치는 시간은 이 도구가 재지 않는다(브라우저 없음). 내보낸 HTML을 브라우저로 열어 잰다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|import random
+#|import sys
+#|import time
+#|from pathlib import Path
+#|from types import SimpleNamespace
+#|
+#|from rulekit.engine import pipeline as pl
+#|from rulekit.engine import verdict as vd
+#|from rulekit.engine.stage3 import html as hm
+#|from rulekit.engine.stage3.run import assemble, check_html, render
+#|
+#|KINDS = [(vd.V_MATCH, 40), (vd.V_WIDE, 6), (vd.V_NARROW, 6), (vd.V_UNKNOWN, 12), (pl.V_UNIMPL, 8),
+#|         (pl.V_CODE_ONLY, 8), (vd.V_ENTRY_NARROW, 4), (vd.V_VALUE_MISMATCH, 4), (pl.V_NOT_COMPARED, 6),
+#|         (vd.V_UPPER_OK, 3), (vd.V_NO_EFFECT, 3)]
+#|WARNINGS = ["폐쇄 세계 전제", "상태 이탈 순서 전제", "수동 상태 변경 경로 있음", vd.W_JOINT]
+#|QUOTE = "소득인정액이 기준 중위소득 32% 이하인 가구로서 부양의무자 기준을 충족하는 경우에 한하여 생계급여를 지급한다."
+#|
+#|
+#|def synth(n: int, n_fam: int, seed: int = 0):
+#|    rnd = random.Random(seed)
+#|    kinds = [k for k, w in KINDS for _ in range(w)]
+#|    out, members, rules, groups = [], {}, {}, [{"outline": f"{i + 1}. 규칙군 {i + 1}", "effect": f"T:E{i % 97}@DECIDE",
+#|                                                 "program": f"P{i % 13}", "rules": []} for i in range(n_fam)]
+#|    for i in range(n):
+#|        kind = rnd.choice(kinds)
+#|        fn = f"T:E{i % 97}=V{i}@DECIDE" if kind != pl.V_CODE_ONLY else f"code:T:E{i % 97}=V{i}@DECIDE"
+#|        o = {"function": fn, "verdict": kind, "subtypes": [], "warnings": [], "proof": "exact"}
+#|        if kind == vd.V_MATCH and rnd.random() < 0.3:
+#|            o["warnings"] = rnd.sample(WARNINGS, rnd.randint(1, 2))
+#|        if kind == vd.V_MATCH and rnd.random() < 0.05:
+#|            o["excluded"] = ["특칙 충돌"]
+#|        if kind in (vd.V_WIDE, vd.V_NARROW):
+#|            o["counterexamples"] = [{"what": kind, "entry": f"E{i}", "household": {
+#|                "members": [{"rel": None, "values": {"T:AGE": 64 + i % 3, "T:INC": 1_000_000 + i}}], "house": {}, "atoms": {}}}]
+#|            o["counterexample_ok"] = True
+#|        if kind == vd.V_UNKNOWN:
+#|            o["subtypes"] = ["미분류 조건 의존"]
+#|            o["notes"] = [f"opaque: C:COL{i % 50}"]
+#|        out.append(o)
+#|        g, c = [], []
+#|        if kind != pl.V_CODE_ONLY:
+#|            gid = f"D1#{i}.r1"
+#|            rules[gid] = SimpleNamespace(id=gid, kind="ELIGIBILITY", role="GRANT", data={
+#|                "id": gid, "kind": "ELIGIBILITY", "role": "GRANT", "target": {"value": "SYSTEM"},
+#|                "context": {"program": f"P{i % 13}", "stage": "DECIDE"},
+#|                "evidence": {"doc": "D1", "page": 1 + i // 40, "fragment": f"D1/p{1 + i // 40:04d}.{i:06x}",
+#|                             "seq": f"D1#{i}", "quote": QUOTE}})
+#|            g.append(gid)
+#|            groups[i % n_fam]["rules"].append(gid)
+#|        if kind not in (pl.V_UNIMPL, pl.V_NOT_COMPARED):
+#|            cid = f"code.{i}"
+#|            rules[cid] = SimpleNamespace(id=cid, kind="ELIGIBILITY", role="GRANT", data={
+#|                "id": cid, "entry": f"event:main:ui/S{i % 900}#btn.click", "context": {"program": f"P{i % 13}",
+#|                                                                                     "stage": "DECIDE"}})
+#|            c.append(cid)
+#|        members[fn] = {"guide": g, "code": c}
+#|    code_ev = {cid: [{"entry": r.data["entry"], "statement": f"sql:main:M{k % 400}.upd", "statement_at": f"main:m{k % 400}.xml:{k % 300}",
+#|                      "steps": [{"node": r.data["entry"], "via": "handler", "at": f"main:ui/S{k % 900}.clx:12"},
+#|                                {"node": f"java:main:Svc{k % 700}.run(1)", "via": "dao_call", "at": f"main:Svc{k % 700}.java:{k % 500}"}]}]
+#|               for k, (cid, r) in enumerate(rules.items()) if cid.startswith("code.")}
+#|    return out, members, rules, groups, code_ev
+#|
+#|
+#|def main(n=100_000, n_fam=2000, out_path=None):
+#|    t = time.perf_counter()
+#|    out, members, rules, groups, code_ev = synth(n, n_fam)
+#|    t_syn = time.perf_counter() - t
+#|    t = time.perf_counter()
+#|    model = assemble(out, members, rules, groups=groups, code_ev=code_ev, config={"title": f"규모 시험 {n:,}건"})
+#|    t_model = time.perf_counter() - t
+#|    t = time.perf_counter()
+#|    text = render(model)
+#|    t_render = time.perf_counter() - t
+#|    size = len(text.encode("utf-8"))
+#|    t = time.perf_counter()
+#|    bad = check_html(model, text)
+#|    t_check = time.perf_counter() - t
+#|    big = max(model["families"], key=lambda f: f["total"] + f["shared"])
+#|    blob = text.split(f'id="d-{big["id"]}">', 1)[1].split("</script>", 1)[0]
+#|    t = time.perf_counter()
+#|    recs = hm.unchunk(blob)
+#|    t_open = time.perf_counter() - t
+#|    first = text.index("<script type=\"application/octet-stream\"") if model["families"] else len(text)
+#|    res = {"verdicts": n, "families": len(model["families"]), "synth_s": round(t_syn, 2), "model_s": round(t_model, 2),
+#|           "render_s": round(t_render, 2), "check_s": round(t_check, 2), "bytes": size, "mb": round(size / 2**20, 1),
+#|           "first_paint_bytes": first, "largest_family": {"id": big["id"], "records": len(recs),
+#|                                                          "chunk_bytes": len(blob), "decode_s": round(t_open, 4)},
+#|           "html_check": bad or "통과", "alerts": model["alerts"], "by_category": model["summary"]["by_category"]}
+#|    if out_path:
+#|        Path(out_path).write_text(text, encoding="utf-8")
+#|        res["written"] = str(out_path)
+#|    print(json.dumps(res, ensure_ascii=False, indent=1))
+#|    return res
+#|
+#|
+#|if __name__ == "__main__":
+#|    a = sys.argv[1:]
+#|    main(int(a[0]) if a else 100_000, int(a[1]) if len(a) > 1 else 2000, a[2] if len(a) > 2 else None)
+#@FILE tests/scale/score_corpus.py a2513f2fa5b689e2afe7d31571fad1e783c6440439e21287803920c2706fc0fc
+#|"""합성 코퍼스 판정 유형별 정밀도·재현율(설계도 §13.3, §18 M7 완료 기준). 사람·개발자용.
+#|
+#|    python -X utf8 -m tests.scale.score_corpus
+#|
+#|판정을 내는 층(IR·코드·지침·정렬·끝까지)의 정답이 있는 사례마다 엔진을 돌리고, 사례·층·변형을 붙인 판정 이름으로
+#|정답표와 맞춰 `stage3.score`로 센다. 연결(`code-link-1`)·DB층·장부 줄처럼 판정이 아닌 결과는 세지 않는다.
+#|이 값은 정답과 같아지도록 만든 합성 사례에서 잰 것이다. 실제 지침·코드의 정확도는 시범 운영(M11)에서 사람이 만든
+#|독립 정답표로 잰다(§13.4).
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|from pathlib import Path
+#|
+#|from rulekit.engine import corpus_runner as cr
+#|from rulekit.engine.stage3 import score
+#|
+#|CASES = Path(__file__).resolve().parent.parent / "corpus" / "cases"
+#|LAYERS = ("ir", "code", "guideline", "align", "e2e")
+#|NOT_VERDICT_FORMATS = ("code-link-1",)
+#|NOT_VERDICT_ROWS = ("지침 장부",)
+#|
+#|
+#|def _variants(exp):
+#|    if isinstance(exp, dict):
+#|        return [[exp]]
+#|    if exp and isinstance(exp[0], list):
+#|        return exp
+#|    return [exp]
+#|
+#|
+#|def collect() -> tuple[list, list]:
+#|    """(엔진 판정, 정답) 목록. 이름은 `사례/층/변형/판정 이름`."""
+#|    pred, gold = [], []
+#|    for p in sorted(CASES.glob("*.json")):
+#|        d = json.loads(p.read_text(encoding="utf-8"))
+#|        for layer in LAYERS:
+#|            s = d["layers"].get(layer)
+#|            if not s or not s.get("input") or s.get("expect") is None:
+#|                continue
+#|            ins = s["input"] if isinstance(s["input"], list) else [s["input"]]
+#|            exps = _variants(s["expect"])
+#|            if len(ins) != len(exps):
+#|                raise ValueError(f"사례 {d['id']} {layer}: 입력 {len(ins)}개, 정답 {len(exps)}개")
+#|            for vi, (i, ex) in enumerate(zip(ins, exps)):
+#|                if i.get("format") in NOT_VERDICT_FORMATS:
+#|                    continue
+#|                got = cr.run(layer, i)
+#|                got = got if isinstance(got, list) else [got]
+#|                pre = f"{d['id']}/{layer}/{vi}/"
+#|                names = {g["function"]: g["verdict"] for g in got
+#|                         if isinstance(g, dict) and g.get("function") and g["function"] not in NOT_VERDICT_ROWS}
+#|                for n, v in names.items():
+#|                    pred.append({"function": pre + n, "verdict": v})
+#|                for e in ex:
+#|                    fn = e.get("function")
+#|                    if fn in NOT_VERDICT_ROWS:
+#|                        continue
+#|                    if fn is None:                         # 판정 하나인 사례는 이름 없이 적었다
+#|                        fn = next(iter(names)) if len(names) == 1 else "(이름 없음)"
+#|                    gold.append({"function": pre + fn, "verdict": e["verdict"]})
+#|    return pred, gold
+#|
+#|
+#|def main():
+#|    pred, gold = collect()
+#|    s = score.score(pred, gold)
+#|    print(f"정답과 같은 판정 {s['agree']}/{s['total']}, 정답에만 {len(s['missing'])}, 엔진에만 {len(s['extra'])}")
+#|    print("판정 유형\t참 양성\t거짓 양성\t거짓 음성\t정밀도\t재현율")
+#|    for k, v in s["by_kind"].items():
+#|        print(f"{k}\t{v['tp']}\t{v['fp']}\t{v['fn']}\t{v['precision']}\t{v['recall']}")
+#|    for c in s["confusion"]:
+#|        print(f"혼동: 정답 {c['gold']} → 엔진 {c['engine']} {c['n']}건")
+#|    return s
+#|
+#|
+#|if __name__ == "__main__":
+#|    main()
 #@FILE tests/scale/synth.py fd546d2ca953c0d1af15019072c223f198567f8f6f9f4d8b9f793d0517d4b414
 #|"""합성 소스 생성기(설계도 §18 M2 규모 실측용). 이름·구조는 모두 합성이고 사내 소스를 본뜨지 않는다.
 #|
@@ -151894,7 +154049,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_corpus.py 88d42aa11b3976a2e7793538bc281cee8abf9dee0cfb91c6bdb4abf79edc685b
+#@FILE tests/test_corpus.py 115cfda6c95a16eb836c55e6bea24dc0731432fe1700a54ac98aa3e9f9893a5a
 #|"""코퍼스 사례 시험(설계도 §13.2, §18 M0).
 #|
 #|사례마다 층·통과 단계 표지가 있다. 입력·정답을 채운 층과 끝난 단계의 층은 정답과 같아야 하고, 끝나지 않은 단계의
@@ -152123,6 +154278,18 @@ if __name__ == "__main__":
 #|        for n in sorted(code_m4_cases.CASE_FNS):
 #|            inp, exp = code_m4_cases.build(n)
 #|            lay = cases[n]["layers"]["code"]
+#|            self.assertEqual(lay["input"], inp, n)
+#|            self.assertEqual(lay["expect"], exp, n)
+#|
+#|    def test_report_cases_match_builder(self):
+#|        try:
+#|            from tests.corpus import report_cases
+#|        except ImportError:
+#|            self.skipTest("만드는 스크립트가 없는 설치(반입본)")
+#|        cases = dict((c["id"], c) for _, c in load_cases())
+#|        for n in sorted(report_cases.CASE_FNS):
+#|            inp, exp = report_cases.build(n)
+#|            lay = cases[n]["layers"]["report"]
 #|            self.assertEqual(lay["input"], inp, n)
 #|            self.assertEqual(lay["expect"], exp, n)
 #|
@@ -158000,6 +160167,340 @@ if __name__ == "__main__":
 #|            self.assertEqual(p.returncode, 0, p.stdout)
 #|        finally:
 #|            shutil.rmtree(tmp, ignore_errors=True)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_stage3.py b3a589c1a8a0c409837e2ceaf757dd65e055cdd84db1c1f06f0bdbd89de24f45
+#|"""3단계 대조·보고서(설계도 §10.2 3-9·3-10, §10.4~§10.6, §18 M7) 시험.
+#|
+#|- 분류: 판정 유형마다 보고서 구분 하나, 일치 네 갈래, 모르는 유형은 "분류 없음"
+#|- 판정에 든 규칙(`Pipeline.members`)이 모든 판정 이름을 덮고, 모든 코퍼스 판정이 분류된다
+#|- 1·2단계 → 3단계 사슬: 보고서 입력의 세 길(묶음·정렬·지침(+코드))이 각 층을 따로 돌린 판정과 같다
+#|- 기록 근거(지침 인용·쪽, 코드 진입점 → 효과 경로 파일:줄), 규칙군 대응표, 정밀도·재현율
+#|- HTML: 같은 모형이면 같은 바이트, 글자 이스케이프, 덩어리 확인, 크기 상한 경고, 브라우저 압축 풀기(node가 있으면)
+#|"""
+#|import importlib
+#|import json
+#|import os
+#|import re
+#|import shutil
+#|import subprocess
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit.engine import corpus_runner as cr
+#|from rulekit.engine import pipeline as pl
+#|from rulekit.engine import stage3
+#|from rulekit.engine import verdict as vd
+#|from rulekit.engine.stage3 import base, families, html as hm, records, score
+#|
+#|s3run = importlib.import_module("rulekit.engine.stage3.run")
+#|
+#|HERE = Path(__file__).resolve().parent
+#|CASES = HERE / "corpus" / "cases"
+#|
+#|
+#|def _cases():
+#|    for p in sorted(CASES.glob("*.json")):
+#|        yield json.loads(p.read_text(encoding="utf-8"))
+#|
+#|
+#|def _inputs(layer):
+#|    if not layer or not layer.get("input"):
+#|        return []
+#|    return layer["input"] if isinstance(layer["input"], list) else [layer["input"]]
+#|
+#|
+#|def _key(rows):
+#|    return sorted((r.get("function"), r.get("verdict"), tuple(sorted(r.get("warnings") or ())))
+#|                  for r in rows if r.get("function") not in (s3run.REPORT_ROW, "지침 장부"))
+#|
+#|
+#|def _ir_bundles():
+#|    for c in _cases():
+#|        for i in _inputs(c["layers"].get("ir")):
+#|            if i.get("format") == "ir-case-1":
+#|                yield c["id"], i
+#|
+#|
+#|def _case(n):
+#|    return json.loads((CASES / f"{n:03d}.json").read_text(encoding="utf-8"))
+#|
+#|
+#|class ClassifyTest(unittest.TestCase):
+#|    def test_every_known_kind_has_one_category(self):
+#|        for kind, cat in base.KIND_CATEGORY.items():
+#|            self.assertIn(cat, base.CATEGORIES, kind)
+#|            self.assertEqual(base.classify({"verdict": kind}), cat, kind)
+#|
+#|    def test_match_four_ways(self):
+#|        self.assertEqual(base.classify({"verdict": vd.V_MATCH}), base.C_MATCH)
+#|        self.assertEqual(base.classify({"verdict": vd.V_MATCH, "warnings": ["폐쇄 세계 전제"]}), base.C_MATCH_WARNED)
+#|        self.assertEqual(base.classify({"verdict": vd.V_MATCH, "proof": "sampled"}), base.C_MATCH_SAMPLED)
+#|        self.assertEqual(base.classify({"verdict": vd.V_MATCH_SAMPLED}), base.C_MATCH_SAMPLED)
+#|        self.assertEqual(base.classify({"verdict": vd.V_MATCH, "warnings": [vd.W_SAMPLED]}), base.C_MATCH_SAMPLED)
+#|        # 제외 영역이 가장 앞: 제외 영역 밖에서만 일치
+#|        self.assertEqual(base.classify({"verdict": vd.V_MATCH, "excluded": ["특칙 충돌"], "proof": "sampled",
+#|                                        "warnings": ["x"]}), base.C_MATCH_EXCL)
+#|
+#|    def test_unknown_kind_is_kept(self):
+#|        self.assertEqual(base.classify({"verdict": "새 판정"}), base.C_OTHER)
+#|
+#|    def test_label(self):
+#|        self.assertEqual(base.label({"verdict": vd.V_WIDE, "subtypes": ["a"], "excluded": ["e"]}),
+#|                         "제외 영역 밖에서 넓음(a)")
+#|        self.assertEqual(base.label({"verdict": vd.V_UNKNOWN, "excluded": ["e"]}), vd.V_UNKNOWN)
+#|        self.assertEqual(base.label({"verdict": vd.V_MATCH, "label": "엔진 이름"}), "엔진 이름")
+#|
+#|
+#|class MembersTest(unittest.TestCase):
+#|    def test_members_cover_every_verdict_and_every_verdict_is_classified(self):
+#|        n = 0
+#|        for cid, b in _ir_bundles():
+#|            with self.subTest(case=cid):
+#|                p = pl.Pipeline(pl.load(b))
+#|                out = p.run()
+#|                mem = p.members()
+#|                ids = {r.id for r in p.b.rules}
+#|                for o in out:
+#|                    n += 1
+#|                    self.assertNotEqual(base.classify(o), base.C_OTHER, (cid, o["function"], o["verdict"]))
+#|                    if o["function"].startswith("병합:"):
+#|                        continue
+#|                    self.assertIn(o["function"], mem, (cid, o["function"]))
+#|                    m = mem[o["function"]]
+#|                    self.assertTrue(m["guide"] or m["code"], (cid, o["function"]))
+#|                    self.assertLessEqual(set(m["guide"]) | set(m["code"]), ids)
+#|                    if o["verdict"] == pl.V_CODE_ONLY:
+#|                        self.assertFalse(m["guide"])
+#|                    if o["verdict"] == pl.V_UNIMPL:
+#|                        self.assertFalse(m["code"])
+#|        self.assertGreater(n, 100)
+#|
+#|    def test_members_do_not_change_verdicts(self):
+#|        for cid, b in list(_ir_bundles())[:40]:
+#|            p = pl.Pipeline(pl.load(b))
+#|            p.members()
+#|            self.assertEqual(p.run(), pl.Pipeline(pl.load(b)).run(), cid)
+#|
+#|
+#|class ChainTest(unittest.TestCase):
+#|    """보고서 입력의 세 길이 각 층을 따로 돌린 판정과 같다(1·2단계 → 3단계)."""
+#|
+#|    def test_report_equals_layer_outputs(self):
+#|        n = 0
+#|        for c in _cases():
+#|            ways = (("align", lambda i: {"align": i}), ("guideline", lambda i: {"guide": i, "code": i.get("code")}),
+#|                    ("ir", lambda i: {"bundle": i}))
+#|            for layer, mk in ways:
+#|                for i in _inputs(c["layers"].get(layer)):
+#|                    if layer == "guideline" and not i.get("code"):
+#|                        continue
+#|                    if layer == "ir" and i.get("format") != "ir-case-1":
+#|                        continue
+#|                    direct = cr.run(layer, i)
+#|                    rows = stage3.run(dict({"format": base.FORMAT}, **mk(i)))
+#|                    n += 1
+#|                    with self.subTest(case=c["id"], layer=layer):
+#|                        self.assertEqual(_key(direct if isinstance(direct, list) else [direct]), _key(rows))
+#|                        self.assertEqual(rows[-1]["value"]["HTML 확인"], "통과")
+#|                        self.assertNotIn(base.C_OTHER, rows[-1]["value"]["구분별"])
+#|        self.assertGreater(n, 140)
+#|
+#|    def test_guide_and_code_sources_end_to_end(self):
+#|        """사례 1: 지침 글(1단계)과 합성 소스(2단계)에서 바로 보고서. IR층 정답과 같은 판정·반례, 근거가 양쪽에 있다."""
+#|        c = _case(1)
+#|        g = dict(_inputs(c["layers"]["guideline"])[0])
+#|        g.pop("code")
+#|        code = _inputs(c["layers"]["code"])[0]
+#|        m = stage3.build({"format": base.FORMAT, "guide": g, "code": code})
+#|        want = _inputs(c["layers"]["ir"]) and c["layers"]["ir"]["expect"]
+#|        want = want[0] if isinstance(want, list) else want
+#|        r = [x for x in m["records"] if x["function"] == want["function"]][0]
+#|        self.assertEqual(r["verdict"], want["verdict"])
+#|        self.assertTrue(r["counterexample_ok"])
+#|        self.assertTrue(all(x.get("quote") and x.get("page") for x in r["guide"]))
+#|        ev = r["code"][0]["evidence"][0]
+#|        self.assertEqual(ev["entry"], r["code"][0]["entry"])
+#|        self.assertTrue(ev["statement_at"])
+#|        self.assertTrue(any(re.search(r"\.java:\d+$", s["at"]) for s in ev["steps"]), ev)
+#|        self.assertTrue(any(n.startswith("지침 장부") for n in m["notes"]))
+#|
+#|    def test_one_source_only(self):
+#|        b = next(_ir_bundles())[1]
+#|        with self.assertRaises(stage3.Stage3Error):
+#|            stage3.build({"format": base.FORMAT, "bundle": b, "guide": {}})
+#|        with self.assertRaises(stage3.Stage3Error):
+#|            stage3.build({"format": "x", "bundle": b})
+#|
+#|
+#|class RecordsTest(unittest.TestCase):
+#|    def test_sorted_by_category_then_name_and_duplicate_names_numbered(self):
+#|        outs = [{"function": "b", "verdict": vd.V_MATCH}, {"function": "a", "verdict": vd.V_WIDE},
+#|                {"function": "a", "verdict": vd.V_WIDE}, {"function": "c", "verdict": "새 판정"}]
+#|        recs = records.make(outs, {}, {})
+#|        self.assertEqual([r["id"] for r in recs], ["a", "a#2", "b", "c"])
+#|        self.assertEqual(recs[-1]["category"], base.C_OTHER)
+#|        self.assertNotIn("guide", recs[0])                 # 규칙에 없는 근거는 지어내지 않는다
+#|
+#|    def test_contradictions_become_guide_internal_records(self):
+#|        cid, b = next(_ir_bundles())
+#|        rid = [r["id"] for r in b["rules"] if r.get("side") == "guide"][0]
+#|        m = stage3.build({"format": base.FORMAT, "bundle": b, "contradictions": [[rid, "없는 규칙"]]})
+#|        r = [x for x in m["records"] if x["verdict"] == s3run.V_CONTRADICTION][0]
+#|        self.assertEqual(r["category"], base.C_GUIDE)
+#|        self.assertEqual([g["rule"] for g in r["guide"]], [rid])
+#|
+#|
+#|class FamiliesTest(unittest.TestCase):
+#|    def _rec(self, fn, cat, guide=(), code=()):
+#|        return {"function": fn, "category": cat, "guide": [{"rule": x} for x in guide] or None,
+#|                "code": [{"rule": x} for x in code] or None}
+#|
+#|    def test_groups_coverage_and_shared(self):
+#|        recs = [self._rec("T:PAY=Y@DECIDE", base.C_MATCH, ["g1", "g2"], ["c1"]),
+#|                self._rec("T:SUP=Y@DECIDE", base.C_UNIMPL, ["g3"]),
+#|                self._rec("T:SUP=N@DECIDE", base.C_NOT_COMPARED, ["g4"]),
+#|                self._rec("code:T:SUP=H@DECIDE", base.C_CODE_ONLY, (), ["c2"])]
+#|        for r in recs:
+#|            r.update({k: v for k, v in r.items() if v is not None})
+#|            for k in ("guide", "code"):
+#|                if r[k] is None:
+#|                    del r[k]
+#|        groups = [{"outline": "가", "effect": "T:PAY@DECIDE", "program": "P", "rules": ["g1"]},
+#|                  {"outline": "나", "effect": "T:PAY@DECIDE", "program": "P", "rules": ["g2"]},
+#|                  {"outline": "다", "effect": "T:SUP@DECIDE", "program": "", "rules": ["g3", "g4"]}]
+#|        fams = families.make(recs, groups, {})
+#|        by = {f["name"]: f for f in fams}
+#|        self.assertEqual(by["가"]["total"], 1)
+#|        self.assertEqual((by["나"]["total"], by["나"]["shared"]), (0, 1))      # 판정은 앞 묶음에서만 센다
+#|        self.assertIsNone(by["나"]["guide_rate"])
+#|        # 다: 지침 함수 둘 중 적용 제외는 분모에서 빼고, 미구현 후보는 덮이지 않음. 코드 단독은 같은 효과로 들어온다
+#|        self.assertEqual((by["다"]["guide_functions"], by["다"]["guide_covered"]), (1, 0))
+#|        self.assertEqual((by["다"]["code_functions"], by["다"]["code_covered"], by["다"]["code_rate"]), (1, 0, 0.0))
+#|        self.assertEqual(recs[0]["families"], [by["나"]["id"]])
+#|        mem = families.members(recs, fams)
+#|        self.assertEqual(mem[by["나"]["id"]], [recs[0]])
+#|        tot = families.totals(fams)
+#|        self.assertEqual((tot["guide_functions"], tot["guide_covered"], tot["code_functions"]), (2, 1, 2))
+#|
+#|    def test_fallback_by_effect_and_program(self):
+#|        recs = [{"function": "T:PAY=Y@DECIDE", "category": base.C_MATCH, "guide": [{"rule": "g"}],
+#|                 "code": [{"rule": "c"}]},
+#|                {"function": "code:T:PAY=N@DECIDE", "category": base.C_CODE_ONLY, "code": [{"rule": "c2"}]}]
+#|        rule_data = {"g": {"context": {"program": "P"}}, "c": {"context": {"program": "P"}},
+#|                     "c2": {"context": {"program": "P"}}}
+#|        fams = families.make(recs, None, rule_data)
+#|        self.assertEqual(len(fams), 1)
+#|        self.assertEqual((fams[0]["effect"], fams[0]["program"], fams[0]["total"]), ("T:PAY@DECIDE", "P", 2))
+#|
+#|
+#|class ScoreTest(unittest.TestCase):
+#|    def test_precision_recall_by_kind(self):
+#|        pred = [{"function": "a", "verdict": "넓음"}, {"function": "b", "verdict": "일치"},
+#|                {"function": "c", "verdict": "넓음"}, {"function": "x", "verdict": "일치"}]
+#|        gold = [{"function": "a", "verdict": "넓음"}, {"function": "b", "verdict": "좁음"},
+#|                {"function": "c", "verdict": "넓음"}, {"function": "d", "verdict": "좁음"}]
+#|        s = score.score(pred, gold)
+#|        self.assertEqual(s["by_kind"]["넓음"], {"tp": 2, "fp": 0, "fn": 0, "precision": 1.0, "recall": 1.0})
+#|        self.assertEqual(s["by_kind"]["좁음"], {"tp": 0, "fp": 0, "fn": 2, "precision": None, "recall": 0.0})
+#|        self.assertEqual(s["by_kind"]["일치"]["fp"], 2)
+#|        self.assertEqual((s["agree"], s["total"], s["missing"], s["extra"]), (2, 5, ["d"], ["x"]))
+#|        with self.assertRaises(ValueError):
+#|            score.score(pred + pred[:1], gold)
+#|
+#|    def test_report_scores_corpus_gold(self):
+#|        """보고서층 사례의 정답표로 판정 유형별 지표가 모형과 HTML에 들어간다."""
+#|        c = _case(119)
+#|        i = dict(_inputs(c["layers"]["report"])[0])
+#|        gold = [{"function": e["function"], "verdict": e["verdict"]} for e in c["layers"]["report"]["expect"][0]
+#|                if e["function"] != s3run.REPORT_ROW]
+#|        m = stage3.build(dict(i, gold=gold))
+#|        self.assertEqual(m["score"]["agree"], len(gold))
+#|        self.assertIn("정답표 대조", stage3.render(m))
+#|
+#|
+#|class CorpusScoreTest(unittest.TestCase):
+#|    def test_every_verdict_kind_scored_on_the_corpus(self):
+#|        """M7 완료 기준의 측정 경로: 코퍼스 전체를 판정 유형별로 센다(합성 사례라 모두 맞아야 한다)."""
+#|        from tests.scale import score_corpus
+#|        pred, gold = score_corpus.collect()
+#|        s = score.score(pred, gold)
+#|        self.assertEqual(s["agree"], s["total"], s["confusion"])
+#|        self.assertGreaterEqual(len(s["by_kind"]), 15)
+#|
+#|
+#|class HtmlTest(unittest.TestCase):
+#|    def _model(self, **cfg):
+#|        return stage3.build(dict(_inputs(_case(119)["layers"]["report"])[0], config=cfg))
+#|
+#|    def test_same_model_same_bytes(self):
+#|        a, b = stage3.render(self._model()), stage3.render(self._model())
+#|        self.assertEqual(a, b)
+#|        self.assertEqual(s3run.check_html(self._model(), a), [])
+#|
+#|    def test_text_is_escaped(self):
+#|        m = self._model(title='<script>alert("x")</script>', subtitle="a&b")
+#|        t = stage3.render(m)
+#|        self.assertNotIn('<script>alert', t)
+#|        self.assertIn("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;", t)
+#|        self.assertIn("a&amp;b", t)
+#|        # 덩어리는 base64라 </script>가 끼어들 수 없다
+#|        for blob in re.findall(r'id="d-[^"]+">([^<]*)</script>', t):
+#|            self.assertRegex(blob, r"^[A-Za-z0-9+/=]*$")
+#|
+#|    def test_check_html_finds_missing_or_changed_chunks(self):
+#|        m = self._model()
+#|        t = stage3.render(m)
+#|        fid = m["families"][0]["id"]
+#|        cut = re.sub(rf'<script type="application/octet-stream" id="d-{fid}">[^<]*</script>', "", t)
+#|        self.assertIn(f"덩어리 없음: {fid}", s3run.check_html(m, cut))
+#|        other = hm.chunk([{"function": "다른 것"}])
+#|        swapped = re.sub(rf'(id="d-{fid}">)[^<]*', lambda x: x.group(1) + other, t)
+#|        self.assertIn(f"덩어리 내용 다름: {fid}", s3run.check_html(m, swapped))
+#|
+#|    def test_size_cap_alert(self):
+#|        m = self._model()
+#|        t = stage3.render(m, max_bytes=100)
+#|        self.assertIn("상한 100바이트를 넘음", t)
+#|        self.assertEqual(len(m["alerts"]), 1)
+#|
+#|    def test_chunk_round_trip(self):
+#|        recs = [{"function": "한글 <b>&", "n": 1, "x": [1, 2]}]
+#|        self.assertEqual(hm.unchunk(hm.chunk(recs)), recs)
+#|
+#|
+#|def _node():
+#|    return os.environ.get("RULEKIT_NODE") or shutil.which("node")
+#|
+#|
+#|@unittest.skipUnless(_node(), "node 없음: 브라우저 압축 풀기 시험 건너뜀")
+#|class BrowserDecodeTest(unittest.TestCase):
+#|    """보고서 스크립트가 문법에 맞고, 그 `load`가 덩어리를 브라우저 API(atob·Blob·DecompressionStream)로 풀어
+#|    모형과 같은 기록을 낸다(node 18+는 같은 API를 갖는다)."""
+#|
+#|    def test_page_script_parses_and_load_decodes(self):
+#|        m = stage3.build(dict(_inputs(_case(119)["layers"]["report"])[0]))
+#|        t = stage3.render(m)
+#|        js = re.findall(r"<script>(.*?)</script>", t, re.S)[-1]
+#|        fid = m["families"][0]["id"]
+#|        blob = re.search(rf'id="d-{fid}">([^<]*)</script>', t).group(1)
+#|        load = re.search(r"async function load\(id\)\{.*?\n\}\n", js, re.S).group(0)
+#|        prog = ("var document={getElementById:function(i){return i==='d-%s'?{textContent:%s}:null;}};\n%s\n"
+#|                "load('%s').then(function(r){process.stdout.write(JSON.stringify(r));});\n"
+#|                % (fid, json.dumps(blob), load, fid))
+#|        with tempfile.TemporaryDirectory() as td:
+#|            page = Path(td, "page.js")
+#|            page.write_text(js, encoding="utf-8")
+#|            chk = subprocess.run([_node(), "--check", str(page)], capture_output=True, text=True)
+#|            self.assertEqual(chk.returncode, 0, chk.stderr)
+#|            f = Path(td, "load.js")
+#|            f.write_text(prog, encoding="utf-8")
+#|            r = subprocess.run([_node(), str(f)], capture_output=True, text=True, encoding="utf-8")
+#|        self.assertEqual(r.returncode, 0, r.stderr)
+#|        self.assertEqual(json.loads(r.stdout), m["records_by_family"][fid])
 #|
 #|
 #|if __name__ == "__main__":

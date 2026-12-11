@@ -11,6 +11,6 @@
 - `run`: `align-1` 입력 → 정렬 기록·판정
 """
 from .base import FORMAT, AlignError
-from .run import build, run
+from .run import build, finish, run
 
-__all__ = ["FORMAT", "AlignError", "build", "run"]
+__all__ = ["FORMAT", "AlignError", "build", "finish", "run"]

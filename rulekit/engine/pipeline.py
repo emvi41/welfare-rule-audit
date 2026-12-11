@@ -211,6 +211,7 @@ class Pipeline:
         self._subs: dict = {}
         self._gbool: dict = {}
         self._opened: list = []
+        self._members: dict | None = None
 
     # -------- 짝
     def to_guide(self, key) -> tuple:
@@ -407,6 +408,8 @@ class Pipeline:
         out = []
         for ck, rs in sorted(combos.items()):
             lab = label if not ck else f"{label}[{_premise_label(ck)}]"
+            if ck and self._members is not None:
+                self._member(lab, self.gg.bool_fns[gkey], rs)      # 전제 조합별 판정: 그 조합의 코드 규칙만
             self._opened = []
             try:
                 gmap, rs2, warn, ctxs, unres, _ = self.sides(gkey, rs, judge, False)
@@ -497,8 +500,32 @@ class Pipeline:
             out += self._merge()
         return out
 
+    def members(self) -> dict:
+        """판정 이름 → 그 결정 함수에 든 규칙 ID(지침·코드). 판정 근거(§10.5)와 규칙군 대응표(§10.2 3-9)가 쓴다.
+        `run`이 판정과 함께 같은 열쇠·짝·이름으로 채운다(판정을 다시 하지 않음). 예외 규칙은 부모가 든 함수에 붙는다."""
+        if self._members is None:
+            self._judge_all()
+        return self._members
+
+    def _member_ids(self, rules) -> list:
+        exc: dict = {}
+        for parent, rs in self.gg.exceptions.items():
+            exc.setdefault(parent, []).extend(r.id for r in rs)
+        out = []
+        for r in rules:
+            for x in [r.id] + exc.get(r.id, []):
+                if x not in out:
+                    out.append(x)
+        return out
+
+    def _member(self, label, guide=(), code=()):
+        m = self._members.setdefault(label, {"guide": [], "code": []})
+        m["guide"] += [x for x in self._member_ids(guide) if x not in m["guide"]]
+        m["code"] += [r.id for r in code if r.id not in m["code"]]
+
     def _judge_all(self) -> list:
         out = []
+        self._members = {}
         paired_code = set()
         unpaired_guide = []
         for kind, gfns, cfns in (("bool", self.gg.bool_fns, self.cg.bool_fns),
@@ -509,10 +536,12 @@ class Pipeline:
                 label = _label(gkey)
                 if not ckeys:
                     unpaired_guide.append((kind, gkey))
+                    self._member(label, gfns[gkey])
                     continue
                 crules = []
                 for k in ckeys:
                     crules += [r for r in cfns[k] if r not in crules]
+                self._member(label, gfns[gkey], crules)
                 out += (self.judge_bool_fn if kind == "bool" else self.judge_value_fn)(gkey, crules, label)
         unpaired_code = [(kind, k) for kind, cfns in (("bool", self.cg.bool_fns), ("value", self.cg.value_fns))
                          for k in sorted(cfns, key=lambda k: canon_json(list(k))) if (kind, k) not in paired_code]
@@ -521,6 +550,7 @@ class Pipeline:
         used_g = {g for g, _, _ in effect_pairs}
         used_c = {c for _, c, _ in effect_pairs}
         for gk, ck, hh in effect_pairs:
+            self._member(_label(gk[1]), (), (self.cg.bool_fns if ck[0] == "bool" else self.cg.value_fns)[ck[1]])
             out.append({"function": _label(gk[1]), "verdict": V_EFFECT, "subtypes": [], "warnings": [],
                         "notes": [f"코드 효과: {_label(ck[1])}"],
                         "counterexamples": [{"what": V_EFFECT, "household": hh.to_json()}] if hh is not None else []})
@@ -549,6 +579,8 @@ class Pipeline:
             if len(seen[lab]) > 1 and ckey[3] is not None:
                 # 같은 이름의 코드 효과가 여러 사업·기간에 있으면 사업(·기간)을 붙여 구별한다
                 lab += f"#{ckey[3]}" + (f"~{ckey[5]}" if ckey[5] is not None else "")
+            self._member(_label(ckey, "code") if ckey[3] is None else lab, (),
+                         (self.cg.bool_fns if kind == "bool" else self.cg.value_fns)[ckey])
             if ckey[3] is None:
                 # 사업을 정하지 못한 코드 효과(§12.2): 같은 쓰기 대상의 다른 맥락이 없으면 맥락 미상 목록
                 out.append({"function": _label(ckey, "code"), "verdict": vd.V_UNKNOWN,
@@ -556,6 +588,7 @@ class Pipeline:
                 continue
             out.append({"function": lab, "verdict": V_CODE_ONLY, "subtypes": [], "warnings": []})
         for rid, tgt in self.gg.not_compared:
+            self._member(f"rule:{rid}", [self.by_id[rid]])
             out.append({"function": f"rule:{rid}", "verdict": V_NOT_COMPARED, "subtypes": [tgt], "warnings": []})
         return out
 

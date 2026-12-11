@@ -353,8 +353,373 @@
   },
   "report": {
    "stage": "M7",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "stage3-1",
+    "bundle": {
+     "format": "ir-case-1",
+     "terms": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:DIS",
+       "domain": "code",
+       "codes": [
+        "N",
+        "M",
+        "S"
+       ]
+      },
+      {
+       "id": "T:INC",
+       "domain": "money",
+       "null": {
+        "nullable": true
+       }
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ]
+      }
+     ],
+     "rules": [
+      {
+       "id": "g",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:INC",
+        "subject": "self",
+        "op": "<=",
+        "value": 100
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "gr",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:INC",
+        "subject": "self",
+        "op": "<=",
+        "value": 100
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "s1",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:INC",
+        "subject": "self",
+        "op": "<=",
+        "value": 150
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       },
+       "overrides": [
+        "g"
+       ],
+       "population": {
+        "term": "T:DIS",
+        "subject": "self",
+        "op": "=",
+        "value": "S"
+       },
+       "specificity": "special"
+      },
+      {
+       "id": "s1r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:INC",
+        "subject": "self",
+        "op": "<=",
+        "value": 150
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       },
+       "overrides": [
+        "gr"
+       ],
+       "population": {
+        "term": "T:DIS",
+        "subject": "self",
+        "op": "=",
+        "value": "S"
+       },
+       "specificity": "special"
+      },
+      {
+       "id": "s2",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:INC",
+        "subject": "self",
+        "op": "<=",
+        "value": 200
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       },
+       "overrides": [
+        "g"
+       ],
+       "population": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "specificity": "special"
+      },
+      {
+       "id": "s2r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:INC",
+        "subject": "self",
+        "op": "<=",
+        "value": 200
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       },
+       "overrides": [
+        "gr"
+       ],
+       "population": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "specificity": "special"
+      },
+      {
+       "id": "c",
+       "side": "code",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "or": [
+         {
+          "and": [
+           {
+            "term": "T:DIS",
+            "subject": "self",
+            "op": "!=",
+            "value": "S"
+           },
+           {
+            "term": "T:AGE",
+            "subject": "self",
+            "op": "<",
+            "value": 65
+           },
+           {
+            "term": "T:INC",
+            "subject": "self",
+            "op": "<=",
+            "value": 100
+           }
+          ]
+         },
+         {
+          "and": [
+           {
+            "term": "T:DIS",
+            "subject": "self",
+            "op": "=",
+            "value": "S"
+           },
+           {
+            "term": "T:AGE",
+            "subject": "self",
+            "op": "<",
+            "value": 65
+           },
+           {
+            "term": "T:INC",
+            "subject": "self",
+            "op": "<=",
+            "value": 150
+           }
+          ]
+         },
+         {
+          "and": [
+           {
+            "term": "T:DIS",
+            "subject": "self",
+            "op": "!=",
+            "value": "S"
+           },
+           {
+            "term": "T:AGE",
+            "subject": "self",
+            "op": ">=",
+            "value": 65
+           },
+           {
+            "term": "T:INC",
+            "subject": "self",
+            "op": "<=",
+            "value": 200
+           }
+          ]
+         },
+         {
+          "and": [
+           {
+            "term": "T:DIS",
+            "subject": "self",
+            "op": "=",
+            "value": "S"
+           },
+           {
+            "term": "T:AGE",
+            "subject": "self",
+            "op": ">=",
+            "value": 65
+           },
+           {
+            "term": "T:INC",
+            "subject": "self",
+            "op": "<=",
+            "value": 150
+           }
+          ]
+         }
+        ]
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       },
+       "entry": "E1"
+      }
+     ],
+     "pairs": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y",
+        "paths": []
+       }
+      }
+     ]
+    },
+    "config": {
+     "title": "보고서층 사례"
+    }
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "일치",
+     "value": {
+      "보고서 판정": "제외 영역 밖에서 일치",
+      "구분": "일치(제외 영역 있음)"
+     },
+     "excluded": [
+      "특칙 충돌"
+     ]
+    },
+    {
+     "function": "보고서",
+     "verdict": "작성",
+     "value": {
+      "구분별": {
+       "일치(제외 영역 있음)": 1
+      },
+      "일치로 셈": 0,
+      "HTML 확인": "통과"
+     }
+    }
+   ]
   }
  }
 }

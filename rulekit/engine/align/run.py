@@ -108,11 +108,9 @@ def _walk(c):
     return walk(c)
 
 
-def run(data):
-    if isinstance(data, list):
-        return [run(x) for x in data]
-    rec = build(data)
-    got = pipeline.run(rec["bundle"])
+def finish(rec: dict, got: list) -> list:
+    """정렬 기록과 그 묶음의 판정(`pipeline` 출력)에 정의 비교(3-8)를 더한다: 정의가 다른 용어를 쓰는 판정에 경고,
+    끝에 정의 비교 판정."""
     if rec["definition_warnings"]:
         terms = _fn_terms(rec["bundle"])
         for r in got:
@@ -127,4 +125,11 @@ def run(data):
     return got + rec["definitions"]
 
 
-__all__ = ["build", "run", "AlignError", "FORMAT"]
+def run(data):
+    if isinstance(data, list):
+        return [run(x) for x in data]
+    rec = build(data)
+    return finish(rec, pipeline.run(rec["bundle"]))
+
+
+__all__ = ["build", "finish", "run", "AlignError", "FORMAT"]
