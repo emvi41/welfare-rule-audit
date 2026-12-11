@@ -331,5 +331,75 @@ class ActionMappingTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+PLSQL_CALLER = """CREATE OR REPLACE PROCEDURE P_CHECK(P_INC NUMBER, P_SIZE NUMBER) IS
+  V_LIM NUMBER;
+BEGIN
+  V_LIM := F_LIMIT(P_SIZE) * 0.32;
+  IF P_INC <= V_LIM THEN NULL; END IF;
+END;
+/
+"""
+ALL_SOURCE = [
+    {"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 2, "TEXT": "RETURN NUMBER IS V NUMBER;\n"},
+    {"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 1, "TEXT": "FUNCTION F_LIMIT(P_SIZE NUMBER)\n"},
+    {"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 3, "TEXT": "BEGIN\n"},
+    {"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 4,
+     "TEXT": "  WHILE V < P_SIZE LOOP V := V + 1; EXIT WHEN V >= 10; END LOOP;\n"},
+    {"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 5,
+     "TEXT": "  RETURN DECODE(P_SIZE, 1, 820556, 1343773);\n"},
+    {"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 6, "TEXT": "END;\n"},
+]
+
+
+class DbSourceTest(unittest.TestCase):
+    """PL/SQL and functions with no source file: listed by the scan, read from ALL_SOURCE, then scanned (M2)."""
+
+    def test_called_function_listed_then_read_from_the_database(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rkp-"))
+        try:
+            (tmp / "src").mkdir()
+            (tmp / "src" / "P_CHECK.prc").write_text(PLSQL_CALLER, encoding="utf-8")
+            (tmp / "w").mkdir()
+            res = api.code_scan(tmp / "w", tmp / "src")
+            self.assertEqual(res["db_objects_without_source"], {"F_LIMIT": ["plsql:P_CHECK"]})
+            self.assertFalse(api.code_db_source_put(tmp / "w", ALL_SOURCE, "")["ok"])  # when it was read: required
+            put = api.code_db_source_put(tmp / "w", ALL_SOURCE, "2026-12-11T15:00:00+09:00",
+                                         "SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE WHERE NAME = 'F_LIMIT'")
+            self.assertEqual(put["written"][0]["file"], "SSIS.F_LIMIT.fnc.sql")
+            res = api.code_scan(tmp / "w", tmp / "src")
+            self.assertEqual(res["db_objects_without_source"], {})
+            g = store.read_json(store.path(tmp / "w", "code_graph"))
+            self.assertIn({"from": "plsql:P_CHECK", "to": "plsql:F_LIMIT", "via": "plsql_call"}, g["edges"])
+            kinds = {a["kind"]: a for a in store.read_jsonl(store.path(tmp / "w", "code_atoms"))
+                     if a["owner"] == "plsql:F_LIMIT"}
+            self.assertEqual(set(kinds), {"plsql_loop", "plsql_exit", "plsql_compute", "sql_case"})
+            self.assertEqual(kinds["plsql_loop"]["file"], "@db/SSIS.F_LIMIT.fnc.sql")
+            caller = [a for a in store.read_jsonl(store.path(tmp / "w", "code_atoms")) if a["owner"] == "plsql:P_CHECK"]
+            self.assertEqual(sorted(a["kind"] for a in caller), ["plsql_compute", "plsql_condition"])
+            man = store.read_json(store.path(tmp / "w", "code_db_source") / "manifest.json")
+            self.assertEqual(man["objects"]["SSIS.F_LIMIT|FUNCTION"]["queried_at"], "2026-12-11T15:00:00+09:00")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class SourceCacheTest(unittest.TestCase):
+    """Files read through the GitLab MCP are kept by commit; bad paths are refused."""
+
+    def test_cache_by_commit(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rks-"))
+        try:
+            files = [{"path": "src/main/resources/m/Inc.xml", "content": INC},
+                     {"path": "../escape.xml", "content": "x"}]
+            self.assertFalse(api.code_source_put(tmp, files, "git.ssis.or.kr/sys/ssis", "main", fetched_at="t")["ok"])
+            res = api.code_source_put(tmp, files, "git.ssis.or.kr/sys/ssis", "a1b2c3d4e5f6a7b8", "main",
+                                      "2026-12-11T15:00:00+09:00")
+            self.assertEqual((res["written"], [r["path"] for r in res["refused"]]), (1, ["../escape.xml"]))
+            self.assertTrue(Path(res["root"], "src/main/resources/m/Inc.xml").is_file())
+            self.assertEqual(api.source_config()["repo"], "git.ssis.or.kr/sys/ssis")
+            self.assertTrue(api.source_config()["gitlab_mcp"]["read_only"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

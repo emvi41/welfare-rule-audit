@@ -80,6 +80,17 @@ TOOLS = [
     _tool("code_scan", "전체 소스의 원자(비교·조건·SQL 조건) 장부와 호출 그래프를 만든다. 파일 지문 캐시로 바뀐 파일만 다시 읽는다. "
           "큰 트리는 background:true.", {"root": S, "include": SL, "exclude": SL}, ["root"],
           lambda w, a: api.code_scan(w, a["root"], a.get("include"), a.get("exclude"))),
+    _tool("code_db_source_put", "SQL이 부르는데 소스 파일이 없는 함수·프로시저(code_scan 결과 db_objects_without_source)의 원문을 "
+          "오라클 MCP로 읽기 전용 조회(SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE WHERE NAME IN (...) ORDER BY "
+          "OWNER, NAME, TYPE, LINE)한 행을 저장한다. 조회 시각·조회문 필수. 다음 code_scan이 '@db/' 파일로 읽는다.",
+          {"rows": OBJ_LIST, "file": S, "queried_at": S, "query": S}, ["queried_at"],
+          lambda w, a: api.code_db_source_put(w, _rows(a, "rows"), a["queried_at"], a.get("query", ""))),
+    _tool("code_source_put", "GitLab MCP의 읽기 도구(파일 내용 조회)로 가져온 소스 파일을 커밋 SHA별 캐시에 둔다. 각 항목 {path, "
+          "content | content_base64}. 결과의 root로 code_scan한다. 로컬 클론이 있으면 이 도구 대신 클론을 스캔한다.",
+          {"files": OBJ_LIST, "file": S, "repo": S, "commit_sha": S, "ref": S, "fetched_at": S},
+          ["repo", "commit_sha", "fetched_at"],
+          lambda w, a: api.code_source_put(w, _rows(a, "files"), a["repo"], a["commit_sha"], a.get("ref", ""),
+                                           a["fetched_at"])),
     _tool("code_scope", "규칙화 범위: 지정 진입점과, 용어·컬럼·테이블을 읽고 쓰는 코드에서 역추적한 진입점의 합집합 아래 원자. "
           "지정했으나 못 찾은 것, 역추적됐으나 지정하지 않은 진입점을 함께 낸다.",
           {"entries": SL, "entries_file": S, "terms": SL, "columns": SL, "tables": SL, "all_terms": B, "all_code": B,

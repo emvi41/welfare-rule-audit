@@ -84,6 +84,16 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--root", required=True)
     x.add_argument("--include", action="append")
     x.add_argument("--exclude", action="append")
+    x = c.add_parser("db-source", help="오라클 MCP로 읽은 ALL_SOURCE 행(PL/SQL·FUNCTION) 저장")
+    x.add_argument("--from", dest="src", required=True, help="행 JSON/JSONL(OWNER?, NAME, TYPE, LINE, TEXT)")
+    x.add_argument("--queried-at", required=True, help="조회 시각(ISO 8601)")
+    x.add_argument("--query", default="", help="실행한 조회문")
+    x = c.add_parser("source-put", help="GitLab MCP(읽기 전용)로 읽은 소스 파일을 커밋별 캐시에 저장")
+    x.add_argument("--from", dest="src", required=True, help="파일 JSON/JSONL(path, content 또는 content_base64)")
+    x.add_argument("--repo", required=True)
+    x.add_argument("--commit", required=True, help="읽은 커밋 SHA")
+    x.add_argument("--ref", default="")
+    x.add_argument("--fetched-at", required=True)
     x = c.add_parser("scope", help="업무 의미 규칙을 만들 범위")
     x.add_argument("--entry", action="append", help="지정 진입점(화면·URL·클래스.메서드)")
     x.add_argument("--entries-file")
@@ -153,6 +163,9 @@ def dispatch(ns) -> dict:
                 "scope": lambda: api.code_scope(w, ns.entry, ns.entries_file, ns.term, ns.column, ns.table, ns.all_terms,
                                             ns.all_code, ns.rule_terms),
                 "next": lambda: api.code_next(w, ns.programs),
+                "db-source": lambda: api.code_db_source_put(w, _load_rows(ns.src), ns.queried_at, ns.query),
+                "source-put": lambda: api.code_source_put(w, _load_rows(ns.src), ns.repo, ns.commit, ns.ref,
+                                                          ns.fetched_at),
                 "mark": lambda: api.code_mark(w, _load_rows(ns.src)),
                 "coverage": lambda: api.code_coverage(w)}[c]()
     if g == "rules":

@@ -24,6 +24,8 @@ LAYOUT = {
     "code_technical_sample": "code/technical_sample.jsonl",
     "code_graph": "code/graph.json",
     "code_cache": "code/cache",
+    "code_db_source": "code/db_source",
+    "code_source_cache": "code/source_cache",
     "code_scope": "code/scope.json",
     "code_rules": "code/rules.jsonl",
     "boundary": "config/boundary.json",

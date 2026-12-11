@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-7"
+PARSER_VERSION = "atoms-9"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -913,6 +913,13 @@ _SQL_BUILTIN = {"NVL", "NVL2", "DECODE", "COALESCE", "TO_CHAR", "TO_DATE", "TO_N
                 "COUNT", "XMLAGG", "XMLELEMENT", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "STDDEV", "VARIANCE", "MEDIAN"}
 
 
+_PLSQL_BUILTIN = {"RAISE_APPLICATION_ERROR", "DBMS_OUTPUT.PUT_LINE", "SQLERRM", "SQLCODE", "TO_CLOB", "EMPTY_CLOB",
+                  "SYS_GUID", "USER", "UID", "NUMBER", "VARCHAR2", "CHAR", "DATE", "INTEGER", "BOOLEAN",
+                  "PLS_INTEGER", "RETURN", "LOOP", "WHILE", "IF", "ELSIF", "EXIT", "OPEN", "FETCH", "CLOSE",
+                  "EXECUTE", "IMMEDIATE", "DBMS_LOB.SUBSTR", "TABLE", "VARCHAR", "NVARCHAR2", "RAW", "CLOB",
+                  "BLOB", "TIMESTAMP", "INTERVAL", "NUMERIC", "DECIMAL", "FLOAT", "SUBSTRB", "LENGTHB"}
+
+
 def _sql_function_calls(sql: str) -> list[str]:
     """Names called like functions in SQL that are not Oracle built-ins: user functions/procedures, whose
     source is in the database (fetched read-only through the Oracle MCP when no .sql file holds them)."""
@@ -1108,6 +1115,27 @@ def scan_plsql(src: bytes, rel: str) -> dict:
                 pl = line_of(len(text[:a + cs].encode("utf-8")))
                 _sql_atom(out, rel, pl, nid, "plsql_condition", pred, 1000 * i + k, or_joined="OR" in joins,
                           has_else=bool(re.search(r"\bELSE\b", body[ce:], re.I)) and len(preds) == 1)
+        # review M2: loop conditions, EXIT WHEN, ':=' that compares or computes, DECODE/CASE in the body
+        for i, m in enumerate(re.finditer(r"\bWHILE\b(.*?)\bLOOP\b|\bEXIT\s+WHEN\b(.*?);", body, re.I | re.S)):
+            g = 1 if m.group(1) is not None else 2
+            cs, ce = m.start(g), m.end(g)
+            joins = []
+            preds = _split_top(nocomment[a + cs:a + ce], joins=joins)
+            for k, pred in enumerate(preds):
+                _sql_atom(out, rel, line_of(len(text[:a + cs].encode("utf-8"))), nid,
+                          "plsql_loop" if g == 1 else "plsql_exit", pred, 3000 + 10 * i + k, or_joined="OR" in joins)
+        for i, m in enumerate(re.finditer(r"(?<![\w$#.])([A-Za-z_][\w$#.]*)\s*:=\s*([^;]+);", body)):
+            rhs = nocomment[a + m.start(2):a + m.end(2)].strip()
+            pl = line_of(len(text[:a + m.start()].encode("utf-8")))
+            if _top_op(rhs):  # V_OK := V_INCOME <= V_LIMIT;
+                _sql_atom(out, rel, pl, nid, "plsql_assign_compare", rhs, 4000 + i)
+                out["atoms"][-1]["assigns"] = m.group(1).upper()
+            elif re.search(r"[-+*/]|\b(ROUND|TRUNC|FLOOR|CEIL|MOD)\s*\(", _plsql_blank(rhs), re.I):
+                _sql_atom(out, rel, pl, nid, "plsql_compute", f"{m.group(1)} := {rhs}", 4000 + i)
+                out["atoms"][-1].update(op=":=", assigns=m.group(1).upper())
+        for i, m in enumerate(re.finditer(r"\bDECODE\s*\([^()]*(?:\([^()]*\)[^()]*)*\)", body, re.I)):
+            _sql_atom(out, rel, line_of(len(text[:a + m.start()].encode("utf-8"))), nid, "sql_case",
+                      nocomment[a + m.start():a + m.end()], 8000 + i)
         n = 0
         for ss, se in _plsql_statements(body):
             for p, has_or in _clause_items(nocomment[a + ss:a + se]):
@@ -1151,12 +1179,14 @@ def _sql_atom(out, rel, ln, node, kind, text, n, or_joined=False, has_else=False
             "identifiers": facts["columns"] + facts["binds"],
             "literals": [a or b for a, b in re.findall(r"'([^']*)'|(?<![\w.])(\d+(?:\.\d+)?)\b", t)],
             "binds": facts["binds"]}
-    if m and kind != "sql_case":
+    if m and kind not in ("sql_case", "plsql_compute"):
         atom["left"], atom["right"] = t[:m.start()].strip(), t[m.end():].strip()
         # a WHERE / IF predicate holds for the rows (branch) it lets through, unless OR joins it to others;
         # the ELSE of a single-predicate PL/SQL IF is its negation
-        atom["cond"] = {"kind": "sql" if kind != "plsql_condition" else "plsql_if",
-                        "then": None if or_joined else True,
+        ckind = {"plsql_condition": "plsql_if", "plsql_loop": "loop", "plsql_exit": "exit",
+                 "plsql_assign_compare": "expression"}.get(kind, "sql")
+        atom["cond"] = {"kind": ckind,
+                        "then": None if or_joined or ckind == "expression" else True,
                         "else": False if has_else and not or_joined else None,
                         "logic": ["||"] if or_joined else []}
     if test is not None:
@@ -1230,6 +1260,47 @@ def stable_ids(r: dict, rel: str) -> None:
         a["id"] = base if seen[base] == 1 else f"{base}~{seen[base]}"
 
 
+_DB_TYPE_EXT = {"PACKAGE BODY": "pkb", "PACKAGE": "pks", "FUNCTION": "fnc", "PROCEDURE": "prc", "TRIGGER": "trg",
+                "TYPE BODY": "plb", "TYPE": "pls"}
+
+
+def db_source_put(work, rows: list, queried_at: str, query: str = "", source: str = "oracle-mcp") -> dict:
+    """PL/SQL fetched read-only from the database (ALL_SOURCE / USER_SOURCE rows: OWNER?, NAME, TYPE, LINE,
+    TEXT) written as code/db_source/<OWNER.>NAME.<ext>.sql, with a manifest of when and how it was read, so
+    the next scan reads it as '@db/<file>'. The rows are the user's database's own text: kept in the work
+    folder only."""
+    if not queried_at:
+        raise ValueError("queried_at(조회 시각)이 필요합니다: 언제 DB에서 읽었는지 남깁니다")
+    groups = {}
+    for r in rows:
+        k = {str(x).upper(): v for x, v in r.items()}
+        missing = [x for x in ("NAME", "TYPE", "LINE", "TEXT") if x not in k]
+        if missing:
+            raise ValueError(f"ALL_SOURCE 행에 {missing} 열이 없습니다")
+        key = (str(k.get("OWNER") or "").upper(), str(k["NAME"]).upper(), str(k["TYPE"]).upper())
+        groups.setdefault(key, []).append((int(k["LINE"]), str(k["TEXT"] or "")))
+    d = store.path(work, "code_db_source")
+    d.mkdir(parents=True, exist_ok=True)
+    mp = d / "manifest.json"
+    manifest = store.read_json(mp) or {"objects": {}}
+    written = []
+    for (owner, name, typ), lines in sorted(groups.items()):
+        lines.sort()
+        nums = [n for n, _ in lines]
+        gaps = sorted(set(range(1, max(nums) + 1)) - set(nums))
+        body = "".join(t if t.endswith("\n") else t + "\n" for _, t in lines)
+        text = "CREATE OR REPLACE " + body.lstrip() + ("/\n" if not body.rstrip().endswith("/") else "")
+        obj = f"{owner}.{name}" if owner else name
+        fname = f"{obj}.{_DB_TYPE_EXT.get(typ, 'sql')}.sql"
+        (d / fname).write_text(text, encoding="utf-8")
+        manifest["objects"][f"{obj}|{typ}"] = {"file": fname, "type": typ, "lines": len(lines), "line_gaps": gaps,
+                                               "sha256": store.file_digest(d / fname), "queried_at": queried_at,
+                                               "query": query, "source": source}
+        written.append({"object": obj, "type": typ, "file": fname, "lines": len(lines), "line_gaps": gaps})
+    store.write_json(mp, manifest)
+    return {"written": written, "manifest": str(mp), "next": "code scan을 다시 실행하면 '@db/' 파일로 읽습니다"}
+
+
 def scan_file(path: Path, rel: str) -> dict:
     raw = _open_path(path).read_bytes()
     src, enc = _decode_source(raw)
@@ -1282,6 +1353,11 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
                 excluded[hit] = excluded.get(hit, 0) + 1
                 continue
             files.append((p, rel))
+    # PL/SQL fetched read-only from the database (Oracle MCP, ALL_SOURCE) by db_source_put: scanned as '@db/...'
+    dbdir = store.path(work, "code_db_source")
+    if dbdir.is_dir():
+        for p in sorted(dbdir.glob("*.sql")):
+            files.append((p, f"@db/{p.name}"))
     hits = 0
     for i, (p, rel) in enumerate(files, 1):
         digest = store.file_digest(_open_path(p))
@@ -1331,6 +1407,8 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
                                 "normalized": graph["link_stats"]["actions"]["normalized"],
                                 "unmatched": len(graph["link_stats"]["actions"]["unmatched"]),
                                 "unmatched_examples": graph["link_stats"]["actions"]["unmatched"][:50]},
+        "db_objects_without_source": dict(list(graph["link_stats"]["db_objects_without_source"].items())[:200]),
+        "db_objects_without_source_count": len(graph["link_stats"]["db_objects_without_source"]),
         "include_edges": sum(1 for e in graph["edges"] if e["via"] == "include"),
         "unresolved_includes": dict(list(graph["link_stats"]["unresolved_includes"].items())[:100]),
         "ibatis_sqlmap_files": sum(1 for r in results.values() if r.get("ibatis_sqlmap")),
@@ -1653,6 +1731,24 @@ def link(results: dict) -> tuple[dict, list]:
         t = plsql_target(j["target"])
         if t:
             edges.append({"from": j["id"], "to": t, "via": "db_job"})
+    # functions/procedures that SQL or PL/SQL calls with no source in the scan: fetch them read-only from the
+    # database (Oracle MCP, ALL_SOURCE) and put them with db_source_put; array element reads look the same,
+    # so these are candidates
+    unit_locals = {}
+    no_source = {}
+    for rel, r in results.items():
+        callers = [(s_["id"], s_.get("calls", [])) for s_ in r.get("statements", [])]
+        callers += [(u["id"], u.get("calls", [])) for u in r.get("plsql_units", [])]
+        for cid, calls in callers:
+            pkg = cid[6:].split(".")[0] if cid.startswith("plsql:") and "." in cid[6:] else None
+            for c in calls:
+                c = c.upper()
+                if c.split(".")[-1] in _SQL_BUILTIN or c in _SQL_KEYWORDS or c in _PLSQL_BUILTIN:
+                    continue
+                if plsql_target(c) or (pkg and plsql_target(f"{pkg}.{c}")) or f"plsql:{c}" == cid:
+                    continue
+                no_source.setdefault(c, set()).add(cid)
+    stats["db_objects_without_source"] = {k: sorted(v) for k, v in sorted(no_source.items())}
     _BATCH_METHODS = ("execute", "executeInternal", "read", "process", "write", "run", "doExecute")
     for j in batch_jobs:
         for cls in j["classes"]:

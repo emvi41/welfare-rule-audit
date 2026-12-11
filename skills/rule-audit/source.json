@@ -1,0 +1,11 @@
+{
+  "_설명": "2단계 소스 가져오기 설정. 도구는 저장소에 직접 접속하지 않는다. 사용자가 값을 정하고 Qwen이 읽는다.",
+  "repo": "git.ssis.or.kr/sys/ssis",
+  "local_clone": "",
+  "ref": "",
+  "gitlab_mcp": {
+    "read_only": true,
+    "read_tools": [],
+    "_read_tools_설명": "GitLab MCP 도구 이름 중 읽기 계열(파일 트리·파일 내용·검색·커밋/브랜치 조회)만 사람이 확인해 적는다. 비어 있으면 Qwen은 도구 목록을 보여 주고 사람에게 확인받기 전까지 GitLab MCP를 쓰지 않는다."
+  }
+}

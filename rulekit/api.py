@@ -4,6 +4,7 @@ Each function takes the work folder first and returns a JSON-serialisable dict.
 """
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -216,6 +217,58 @@ def code_scan(work, root, include=None, exclude=None):
     t0 = time.time()
     res = codeatoms.scan(root, work, include=_list(include) or None, exclude=_list(exclude) or None)
     return res | {"seconds": round(time.time() - t0, 2)}
+
+
+def code_db_source_put(work, rows, queried_at, query=""):
+    """PL/SQL text read with the Oracle MCP (SELECT ... FROM ALL_SOURCE, read-only) for the functions and
+    procedures that SQL calls with no source file: kept with when and how it was read, scanned next time."""
+    try:
+        return {"ok": True} | codeatoms.db_source_put(work, _list(rows), queried_at, query)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+
+
+def source_config(kit_root=None):
+    """skills/rule-audit/source.json: where stage 2 gets the source (a local clone first, else the GitLab MCP,
+    read-only). A value set by the user; the tool never connects to the repository itself."""
+    p = Path(kit_root or Path(__file__).resolve().parent.parent) / "skills" / "rule-audit" / "source.json"
+    return store.read_json(p) or {}
+
+
+def code_source_put(work, files, repo, commit_sha, ref="", fetched_at=""):
+    """Files read through the GitLab MCP (read-only tools) kept under code/source_cache/<commit>/<path> with a
+    manifest (repo, ref, commit, when, digest), so a scan of that folder names the exact commit it read."""
+    import base64
+    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", str(commit_sha or "")):
+        return {"ok": False, "error": "commit_sha(커밋 SHA)가 필요합니다: 어느 커밋을 읽었는지 남깁니다"}
+    if not fetched_at:
+        return {"ok": False, "error": "fetched_at(가져온 시각)이 필요합니다"}
+    root = store.path(work, "code_source_cache") / str(commit_sha)[:12]
+    mp = root.parent / f"{root.name}.manifest.json"
+    manifest = store.read_json(mp) or {"repo": repo, "ref": ref, "commit_sha": commit_sha, "files": {}}
+    if manifest.get("commit_sha") != commit_sha or manifest.get("repo") != repo:
+        return {"ok": False, "error": "같은 폴더에 다른 저장소·커밋이 있습니다"}
+    out, refused = [], []
+    for f in _list(files):
+        rel = str(f.get("path") or "").replace("\\", "/").lstrip("/")
+        if not rel or any(part in ("", ".", "..") for part in rel.split("/")) or ":" in rel:
+            refused.append({"path": f.get("path"), "why": "경로가 올바르지 않습니다"})
+            continue
+        if "content" in f:
+            data = str(f["content"]).encode("utf-8")
+        elif "content_base64" in f:
+            data = base64.b64decode(f["content_base64"])
+        else:
+            refused.append({"path": rel, "why": "content 또는 content_base64가 없습니다"})
+            continue
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+        manifest["files"][rel] = {"sha256": store.file_digest(dst), "bytes": len(data), "fetched_at": fetched_at}
+        out.append(rel)
+    store.write_json(mp, manifest)
+    return {"ok": not refused, "root": str(root), "written": len(out), "refused": refused,
+            "files_total": len(manifest["files"]), "next": f"code scan --root {root}"}
 
 
 def code_scope(work, entries=None, entries_file=None, terms=None, columns=None, tables=None, all_terms=False,
