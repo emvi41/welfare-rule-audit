@@ -414,12 +414,28 @@ class Judge:
     def witness(self, R: list, check) -> Check:
         """영역 R 안에서 check(가구)가 참인 구체 가구를 찾는다. ok=False는 찾음(반례), True는 없음."""
         extra = {t: tuple(v) for t, v in self._consts.items()}
+        wide = None                        # 묶음 원자용: 상수 양옆 칸의 대표 값까지 넣은 후보
         limit = unverified = False
-        for b in self._drop(R, self.is_bundle):
+        for b0 in R:
+            if b0.empty():
+                continue
+            # 묶음 원자 차원은 지우고, 그 술어는 구체 가구 검사(accept)로 맞춘다. 증인 가구원을 한 명씩 더 허용한다.
+            nb = sum(1 for d, _ in b0.dims if d[0] == "atom" and d[1] in self._bundles)
+            b = bx.Box(tuple((d, s) for d, s in b0.dims if not (d[0] == "atom" and d[1] in self._bundles)))
             if b.empty():
                 continue
+            if nb and wide is None:
+                wide = self._neighbours(extra)
             r = sj.realize(b, self.space, rel_codes=self.cfg.rel_codes, single_rels=self.cfg.single_rels,
-                           extra=extra, limits=self.cfg.realize, house_terms=sorted(self._house))
+                           extra=wide if nb else extra, limits=self.cfg.realize, house_terms=sorted(self._house),
+                           accept=check if nb else None, more_members=nb)
+            if r.status == sj.INFEASIBLE and nb:
+                # 구체 검사를 걸친 탐색이 못 찾은 것은 증명이 아니다. 상자 자체가 실현 불가일 때만 빈 것으로 본다.
+                r0 = sj.realize(b, self.space, rel_codes=self.cfg.rel_codes, single_rels=self.cfg.single_rels,
+                                extra=extra, limits=self.cfg.realize, house_terms=sorted(self._house))
+                if r0.status != sj.INFEASIBLE:
+                    unverified = True
+                continue
             if r.status == sj.INFEASIBLE:
                 continue
             if r.status == sj.LIMIT:
@@ -437,6 +453,22 @@ class Judge:
         if unverified:
             return Check(None, reason=R_REALIZE)
         return Check(True)
+
+    def _neighbours(self, extra: dict) -> dict:
+        """묶음 술어는 상자 차원이 없어 후보에 그 경계 밖 값이 빠진다. 수 상수마다 양옆 칸의 대표 값을 더한다."""
+        out = {}
+        for t, vals in extra.items():
+            dom = bx.term_domain(self.space.terms.get(t))
+            got = list(vals)
+            if dom.kind == "num":
+                e = 1 if dom.integer else (dom.eps or 1)
+                for v in vals:
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        for w in (bx._shift(v, -e), bx._shift(v, e)):
+                            if w not in got:
+                                got.append(w)
+            out[t] = tuple(got)
+        return out
 
     def subset(self, lhs, rhs, D: Domain | None = None) -> Check:
         """lhs ∧ D ⊆ rhs. lhs·rhs: 영역 식, 또는 잎 목록(lhs는 모두, rhs는 어느 하나)."""
@@ -461,15 +493,32 @@ class Judge:
             return c
         return Check(not c.ok, c.household, c.reason)
 
+    def _relevant(self, R: list, aid) -> bool:
+        """영역이 원자에 실제로 기대는가: 원자를 참·거짓으로 고정한 두 영역이 다르면 기댄다(상자 수준, 넘치면 기댐)."""
+        sp = self.space
+        t = sj._bool(("atom", aid), True)
+        f = sj._bool(("atom", aid), False)
+        only = (lambda a: a == aid)
+        RT = self._drop(sp.intersect(R, t), only)
+        RF = self._drop(sp.intersect(R, f), only)
+        return not (sp.is_empty(sp.minus(RT, RF)) and sp.is_empty(sp.minus(RF, RT)))
+
     def bound_atoms(self, *bounds) -> dict:
-        """식들에 걸린 원자(ID → 종류). 묶음 원자 포함."""
+        """식들이 실제로 기대는 opaque 원자(ID → 종류). 묶음 원자와 흡수되어 결과를 바꾸지 않는 원자는 뺀다."""
         out = {}
         for b in bounds:
-            for c in {b.lo, b.hi}:
+            for c in {b.lo.key(): b.lo, b.hi.key(): b.hi}.values():
                 clauses = self._normalize(c, b.side)
-                for aid in self._atoms_of(clauses, b.side):
-                    if aid not in self._bundles:
-                        out[aid] = self.atom_kinds.get(aid, "unknown")
+                ids = [a for a in self._atoms_of(clauses, b.side) if a not in self._bundles and a not in out]
+                if not ids:
+                    continue
+                try:
+                    R = self.full(c, b.side)
+                    rel = [a for a in ids if self._relevant(R, a)]
+                except (JudgeLimit, bx.TooLarge):
+                    rel = ids
+                for aid in rel:
+                    out[aid] = self.atom_kinds.get(aid, "unknown")
         return out
 
 
@@ -833,6 +882,7 @@ def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep
     any_area = False
     # 합 판정: 지침만 정함
     m = judge.nonempty(EAnd(((G, "lo"), ENot((Call, "hi")))), D)
+    guide_only_open = m.ok is None and dep is not None
     if m.ok is None:
         unknowns.append(m.reason)
     elif m.ok:
@@ -862,6 +912,8 @@ def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep
         vd.reasons.append(R_NO_DOMAIN)
     if unknowns and vd.kind == V_MATCH:
         return _unknown(unknowns, **base)
+    if guide_only_open and order.index(top) > order.index(V_GUIDE_ONLY):
+        vd.kind, vd.reasons = V_UNKNOWN, _uniq(vd.reasons + unknowns)
     return _finish(judge, vd)
 
 
@@ -875,21 +927,24 @@ def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep) -> Verdict:
     Cv = {k: any_of(cside, bs) for k, bs in Cv.items()}
     vd = Verdict(V_NO_AREA)
     reasons: list = []
+    order = [V_VALUE_MISMATCH, V_ENTRY_ONLY, V_VALUE_MISMATCH_NODOM, R_VALUE_CONFLICT, S_OPAQUE, R_NO_DOMAIN, V_MATCH]
+    pending: list = []                     # 확인하지 못한 검사가 찾으려던 결과(우선순위 비교용)
 
-    def found(x, dom):
+    def found(x, dom, key):
         chk = judge.nonempty(x, dom)
         if chk.ok is None:
             reasons.append(chk.reason)
+            pending.append(order.index(key))
         return chk
 
     # 1 코드 내부 값 충돌: 진입점 안에서 guard가 겹치고 값이 다른 영역
     pairs = [b1.and_(b2) for (_, b1), (_, b2) in itertools.combinations(sorted(Cv.items()), 2)]
     for b in pairs:
-        if found((b, "hi"), D).ok and R_VALUE_CONFLICT not in vd.findings:
+        if found((b, "hi"), D, R_VALUE_CONFLICT).ok and R_VALUE_CONFLICT not in vd.findings:
             vd.findings.append(R_VALUE_CONFLICT)
     rest = Domain(D.include, D.exclude + tuple((R_VALUE_CONFLICT, b) for b in pairs))
     # 2 진입점만 정함: C_i,lo ∧ ¬G_hi
-    only = found(EAnd(((Ci, "lo"), ENot((G, "hi")))), rest)
+    only = found(EAnd(((Ci, "lo"), ENot((G, "hi")))), rest, V_ENTRY_ONLY if has_dep else R_NO_DOMAIN)
     if only.ok:
         vd.findings.append(V_ENTRY_ONLY if has_dep else R_NO_DOMAIN)
         if has_dep:
@@ -898,7 +953,8 @@ def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep) -> Verdict:
     area = EAnd(((G, "lo"), (Ci, "lo")))
     keys = sorted(set(Gv) & set(Cv))
     same = [EAnd(((Gv[k], "hi"), (Cv[k], "hi"))) for k in keys]
-    mism = found(EAnd((area, ENot(EOr(tuple(same))))), rest)      # V_G ∩ V_C = ∅
+    mism = found(EAnd((area, ENot(EOr(tuple(same))))), rest,      # V_G ∩ V_C = ∅
+                 V_VALUE_MISMATCH if has_dep else V_VALUE_MISMATCH_NODOM)
     if mism.ok:
         vd.findings.append(V_VALUE_MISMATCH if has_dep else V_VALUE_MISMATCH_NODOM)
         vd.counterexamples.append(_cx(V_VALUE_MISMATCH, Check(False, mism.household), e.id))
@@ -906,20 +962,23 @@ def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep) -> Verdict:
     for k in keys:
         others = tuple(ENot((Gv[j], "hi")) for j in Gv if j != k) + tuple(ENot((Cv[j], "hi")) for j in Cv if j != k)
         singles.append(EAnd((same[keys.index(k)],) + others))   # V_G = V_C = {k}
-    if singles and found(EAnd((area, EOr(tuple(singles)))), rest).ok:
+    if singles and found(EAnd((area, EOr(tuple(singles)))), rest, V_MATCH).ok:
         vd.findings.append(V_MATCH)
     # 그 밖의 값 비교 영역(값이 opaque에 따라 갈림)
-    if same and found(EAnd((area, EOr(tuple(same)), ENot(EOr(tuple(singles))))), rest).ok:
+    if same and found(EAnd((area, EOr(tuple(same)), ENot(EOr(tuple(singles))))), rest, S_OPAQUE).ok:
         vd.findings.append(S_OPAQUE)
     # 4 정의 여부가 opaque에 달린 영역
     defined = EOr(((G, "hi"), (Ci, "hi")))
     settled = EOr((area, EAnd(((Ci, "lo"), ENot((G, "hi")))), EAnd(((G, "lo"), ENot((Ci, "hi"))))))
-    if found(EAnd((defined, ENot(settled))), rest).ok and S_OPAQUE not in vd.findings:
+    if found(EAnd((defined, ENot(settled))), rest, S_OPAQUE).ok and S_OPAQUE not in vd.findings:
         vd.findings.append(S_OPAQUE)
-    order = [V_VALUE_MISMATCH, V_ENTRY_ONLY, V_VALUE_MISMATCH_NODOM, R_VALUE_CONFLICT, S_OPAQUE, R_NO_DOMAIN, V_MATCH]
     top = next((k for k in order if k in vd.findings), None)
     if top is None:
         return _unknown(reasons) if reasons else vd
+    if pending and min(pending) < order.index(top):
+        # 더 앞선 결과를 찾으려던 검사를 확인하지 못했다: 찾은 것은 남기되 진입점 판정은 판단 불가
+        vd.kind, vd.reasons = V_UNKNOWN, _uniq(reasons)
+        return vd
     if top in (R_VALUE_CONFLICT, S_OPAQUE, R_NO_DOMAIN):
         vd.kind, vd.reasons = V_UNKNOWN, [top]
     else:

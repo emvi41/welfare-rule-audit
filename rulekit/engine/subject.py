@@ -528,12 +528,23 @@ def candidates_for(term, box: bx.Box, space: bx.Space, extra=()) -> list:
     return vals
 
 
+def _least_count(s, base: int) -> int:
+    """정수 구간 집합 s에서 base 이상인 가장 작은 값(없으면 0)."""
+    for lo, li, hi, hi_in in s.ivs:
+        x = base if lo is None else max(base, lo if li else lo + 1)
+        if hi is None or x < hi or (x == hi and hi_in):
+            return x
+    return 0
+
+
 def realize(box: bx.Box, space: bx.Space, *, rel_codes=None, single_rels=(), extra: dict | None = None,
-            limits: RealizeLimits | None = None, house_terms=()) -> Realization:
+            limits: RealizeLimits | None = None, house_terms=(), accept=None, more_members: int = 0) -> Realization:
     """상자를 만족하는 구체 가구를 찾는다(§10.0.6 실현 가능성).
 
     rel_codes: 관계 코드 그룹(없으면 상자에 나온 관계만), 그 밖에 어느 R에도 들지 않는 관계 "*"를 늘 더한다.
     single_rels: 1인 관계 코드(인원 ≤ 1). extra: 용어 → 더 넣을 후보 값(양쪽 식의 상수 등).
+    accept: 상자 밖 조건(지운 묶음 원자 등)을 구체 가구로 확인하는 함수. 거짓이면 다음 가구를 찾는다.
+    more_members: 상자에 드러나지 않은 증인 가구원 수(지운 묶음 원자마다 한 명).
     """
     limits = limits or RealizeLimits()
     extra = extra or {}
@@ -584,8 +595,9 @@ def realize(box: bx.Box, space: bx.Space, *, rel_codes=None, single_rels=(), ext
         elif d[0] in ("has", "exists") and not s.contains(False):
             need += 1
         elif d[0] == "cnt" and isinstance(s, bx.NumSet) and s.ivs:
-            lo = s.ivs[0][0]
-            need += lo if isinstance(lo, int) else 0
+            # 가능한 가장 작은 인원: 전체 인원(관계·조건 없음)은 본인 때문에 1 이상
+            need += _least_count(s, 1 if d[1] is None and d[3] is None else 0)
+    need += more_members
     n_hi = min(need, limits.max_members)
     if need > limits.max_members:
         notes = [f"가구원 수 상한 {limits.max_members} < 필요 {need}"]
@@ -599,7 +611,13 @@ def realize(box: bx.Box, space: bx.Space, *, rel_codes=None, single_rels=(), ext
 
     def check(members):
         hh = Household(tuple(members), tuple(house_vals), tuple(atom_vals))
-        return all(s.contains(dim_value(d, hh, space.terms)) for d, s in box.dims), hh
+        ok = all(s.contains(dim_value(d, hh, space.terms)) for d, s in box.dims)
+        if ok and accept is not None:
+            try:
+                ok = bool(accept(hh))
+            except SubjectError:
+                ok = False
+        return ok, hh
 
     def prune(members):
         hh = Household(tuple(members), tuple(house_vals), tuple(atom_vals))
