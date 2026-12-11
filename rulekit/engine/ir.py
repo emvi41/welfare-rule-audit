@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Iterable
 
 IR_VERSION = 1
@@ -88,6 +89,9 @@ def canon_json(obj) -> str:
 def _json_default(o):
     if o is BOTTOM:
         return None
+    if isinstance(o, Decimal):
+        n = o.normalize()
+        return {"$dec": format(n, "f")}
     if isinstance(o, (set, frozenset, tuple)):
         return list(o)
     raise TypeError(f"JSON으로 바꿀 수 없음: {type(o).__name__}")
