@@ -651,6 +651,8 @@ class StatePath:
     - `current`: 현재 행 대조(§9.7). mode = new_latest·same_current·all_by_key·filter(현재 행 열 술어 `current_filter`)·unknown·none(현재 행 개념 없음).
     - `row_subject`: 쓰는 행의 사람(self 본인 행, member 가구원 행마다, household 가구 행). member이면 `cond`의 주체 self 술어는 그 행의 사람 m에 대한 것이다.
     - `resolved`: 경로를 해석했는지. False면 치환하지 않는다(단계 간 미해석).
+    - `inserts`: 행을 새로 만드는 INSERT인지. 이력 없는 행을 만들며 Σ 밖의 값(⊥ 포함)을 넣는 것은 이탈이 아니다(그 행에
+      나중에 쓰는 쓰기 경로보다 앞선다). 새 차수 행 삽입(`current = new_latest`)은 이탈이 될 수 있다. MERGE는 False.
     """
     id: str
     column: str
@@ -667,6 +669,7 @@ class StatePath:
     row_subject: str = "self"
     resolved: bool = True
     sites: tuple = ()
+    inserts: bool = False
 
     def __post_init__(self):
         if self.action not in PATH_ACTIONS:
@@ -707,7 +710,8 @@ class StatePath:
         return cls(pid, d["column"], d.get("action", "write"), d.get("values", []) if "values" in d else (),
                    vo, d.get("via", "const"), _stamp_side(cond_from_json(d.get("cond"), f"{pid}.cond"), "code"),
                    d.get("source_state"), d.get("keys"), ko, d.get("current", "none"), cf,
-                   d.get("row_subject", "self"), bool(d.get("resolved", True)), tuple(d.get("sites", [])))
+                   d.get("row_subject", "self"), bool(d.get("resolved", True)), tuple(d.get("sites", [])),
+                   bool(d.get("inserts", False)))
 
     def to_dict(self) -> dict:
         d = {"id": self.id, "column": self.column, "action": self.action,
@@ -726,4 +730,6 @@ class StatePath:
             d["current_filter"] = cond_to_json(self.current_filter)
         if self.sites:
             d["sites"] = list(self.sites)
+        if self.inserts:
+            d["inserts"] = True
         return d

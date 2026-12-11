@@ -8494,7 +8494,7 @@ if __name__ == "__main__":
 #|    if pos and has_bot:
 #|        s = s.union(_bottom_only(dom))
 #|    return s
-#@FILE rulekit/engine/ir.py c78f00e33df83d7b50ae38941b9d1276567c0e11d69eb4dd29b3ff4b68c36c9e
+#@FILE rulekit/engine/ir.py 181cd4866e32e0281ed690b9629d7b4db80ffd62221bb369a5fa6a12446e2b21
 #|"""공통 규칙 표현 IR-1(설계도 4.8판 §6, §9.7).
 #|
 #|- 조건식: 술어(`Pred`), 존재(`Exists`), 인원(`Count`), 미분류 원자(`Atom`), 논리(`And`·`Or`·`Not`), 상수(`TRUE`·`FALSE`).
@@ -9148,6 +9148,8 @@ if __name__ == "__main__":
 #|    - `current`: 현재 행 대조(§9.7). mode = new_latest·same_current·all_by_key·filter(현재 행 열 술어 `current_filter`)·unknown·none(현재 행 개념 없음).
 #|    - `row_subject`: 쓰는 행의 사람(self 본인 행, member 가구원 행마다, household 가구 행). member이면 `cond`의 주체 self 술어는 그 행의 사람 m에 대한 것이다.
 #|    - `resolved`: 경로를 해석했는지. False면 치환하지 않는다(단계 간 미해석).
+#|    - `inserts`: 행을 새로 만드는 INSERT인지. 이력 없는 행을 만들며 Σ 밖의 값(⊥ 포함)을 넣는 것은 이탈이 아니다(그 행에
+#|      나중에 쓰는 쓰기 경로보다 앞선다). 새 차수 행 삽입(`current = new_latest`)은 이탈이 될 수 있다. MERGE는 False.
 #|    """
 #|    id: str
 #|    column: str
@@ -9164,6 +9166,7 @@ if __name__ == "__main__":
 #|    row_subject: str = "self"
 #|    resolved: bool = True
 #|    sites: tuple = ()
+#|    inserts: bool = False
 #|
 #|    def __post_init__(self):
 #|        if self.action not in PATH_ACTIONS:
@@ -9204,7 +9207,8 @@ if __name__ == "__main__":
 #|        return cls(pid, d["column"], d.get("action", "write"), d.get("values", []) if "values" in d else (),
 #|                   vo, d.get("via", "const"), _stamp_side(cond_from_json(d.get("cond"), f"{pid}.cond"), "code"),
 #|                   d.get("source_state"), d.get("keys"), ko, d.get("current", "none"), cf,
-#|                   d.get("row_subject", "self"), bool(d.get("resolved", True)), tuple(d.get("sites", [])))
+#|                   d.get("row_subject", "self"), bool(d.get("resolved", True)), tuple(d.get("sites", [])),
+#|                   bool(d.get("inserts", False)))
 #|
 #|    def to_dict(self) -> dict:
 #|        d = {"id": self.id, "column": self.column, "action": self.action,
@@ -9223,6 +9227,8 @@ if __name__ == "__main__":
 #|            d["current_filter"] = cond_to_json(self.current_filter)
 #|        if self.sites:
 #|            d["sites"] = list(self.sites)
+#|        if self.inserts:
+#|            d["inserts"] = True
 #|        return d
 #@FILE rulekit/engine/metrics.py e71a4c02a3de3b377d7852618d770b0a7f424127a1b3746c53adb1a7f4e3ef2d
 #|"""측정 틀(설계도 §10.4, §13.4, §13.5, §18 M0-c).
@@ -11125,6 +11131,528 @@ if __name__ == "__main__":
 #|__all__ = ["Household", "Member", "evaluate", "dim_value", "household_point", "Converter", "region_of",
 #|           "realize", "Realization", "RealizeLimits", "INFEASIBLE", "LIMIT", "bundle_atom", "constant_candidates",
 #|           "TRUE", "FALSE"]
+#@FILE rulekit/engine/substitute.py 62983a106af9c0c9ec64a8ffda7bcb59fd96157b4e57687a56d791465bc11208
+#|"""상태 치환(설계도 4.8판 §9.7 상태 불변식, §10.0.6 원자, §13.2 116~133).
+#|
+#|뒤 단계가 상태 열 S를 읽으면(`StateRead`), 앞 단계가 S를 바꾸는 경로(`StatePath`)로 그 읽기를 조건식으로 바꾼다.
+#|
+#|1. 읽기 값 집합 Σ: `=`·`in`은 그 값, `!=`·`not_in`은 값 범위 V에서 뺀 것, `is_null`은 {⊥}, `not_null`은 V.
+#|   ⊥은 Σ에 들지 않는다(SQL 3값 논리). V는 코드 그룹, 없으면 관측된 모든 상태 값.
+#|2. 읽는 행: 읽는 쪽의 키 같음 조건 R과 현재 행 조건. 키 값마다(정해진 유한 집합) 행을 나눈다.
+#|3. 경로마다 그 행에 대해: 키 양립(모르면 맥락·행 원자), 현재 행 대조(모순이면 빠짐, 모르면 행 원자),
+#|   쓰기(Σ 안의 값) / 이탈(Σ 밖의 값·⊥·삭제·현재 행에서 뺌)로 나누고, 이탈은 수동 → 전이 → 순서 미정 순서로 분류.
+#|4. 행마다 χ(m) = W(m) ∧ ¬O_전이(m) ∧ ¬(O_순서미정(m) ∧ τ)를 만든 뒤 한 번만 양화한다.
+#|   본인 행은 χ(본인), ∃ 읽기는 ∨_키 ∃m∈R χ(m), NOT EXISTS는 그 부정. ∃m은 절마다 나누고,
+#|   한 절에 가구원 m의 업무 잎이 둘 이상이면 묶음 opaque 원자(§9.6).
+#|5. 치환 조건: 관련 경로가 모두 해석돼야 하고(아니면 단계 간 미해석), 쓰기 경로가 하나 이상(아니면 작성자 없음).
+#|   치환을 쓰면 경고: 폐쇄 세계 전제, 전이 이탈이 있으면 상태 이탈 순서 전제, 수동 이탈이 있으면 수동 상태 변경 경로 있음.
+#|
+#|치환 수준(상태 수준 비교 / 같은 깊이 펼침, §10.1)은 decision이 정한다. 여기서는 그 판단에 필요한 사실(쓰기 경로,
+#|이탈 종류, 붙은 원자 종류)을 함께 돌려준다.
+#|
+#|경로 표기(추출기와의 약속):
+#|- `keys`에 없는 키 열은 그 경로가 거르지 않는다(UPDATE가 그 열 조건 없이 모든 행을 고름). INSERT가 키 열을 비우면
+#|  `{키: [null]}`로 적는다.
+#|- `row_subject = member` 경로의 `cond`에서 주체 self 술어는 그 행의 사람 m에 대한 것이고, household 술어는 m에 매이지 않는다.
+#|- 원래 상태 조건은 `cond`에 넣지 않고 `source_state`에 둔다(쓰기 경로는 그것을 상태 술어로 다시 남겨, 한 단계씩 펼친다).
+#|"""
+#|from __future__ import annotations
+#|
+#|import itertools
+#|from dataclasses import dataclass, field
+#|from typing import Any
+#|
+#|from . import box as bx
+#|from . import normal
+#|from .ir import (BOTTOM, FALSE, TRUE, And, Atom, Cond, Count, Exists, IRError, Not, Or, Origin, Pred, RowBinding,
+#|                 StatePath, canon_json, cond_to_json, walk)
+#|
+#|READ_OPS = ("=", "!=", "in", "not_in", "is_null", "not_null")
+#|READ_MODES = ("row", "exists", "not_exists")
+#|NON_BUSINESS = ("procedure", "technical", "permission")
+#|
+#|W_CLOSED = "폐쇄 세계 전제"
+#|W_ORDER = "상태 이탈 순서 전제"
+#|W_MANUAL = "수동 상태 변경 경로 있음"
+#|W_TIME = "전이 시점 조건"
+#|
+#|R_UNRESOLVED = "단계 간 미해석"
+#|R_NO_WRITER = "상태 값 작성자 없음"
+#|R_TOO_LARGE = "절 수 상한"
+#|
+#|
+#|class SubstError(IRError):
+#|    pass
+#|
+#|
+#|@dataclass(frozen=True)
+#|class StateRead:
+#|    """상태 열을 읽는 술어 하나와 그 행 선택."""
+#|    id: str
+#|    column: str
+#|    op: str
+#|    value: Any = None
+#|    term: str | None = None          # 상태 용어(코드 그룹, 원래 상태 조건을 다시 술어로 남길 때)
+#|    mode: str = "row"                # row | exists | not_exists
+#|    rel: str | None = None           # exists·not_exists의 가구원 관계(rel:c). None = 모든 가구원 행(본인 포함)
+#|    keys: Any = None                 # 키 같음 조건 {용어: [값…] 또는 None(조건 없음: 관측된 모든 키 값)}
+#|    current: Cond | None = None      # 현재 행 조건. None이면 현재 행만 고르지 않음
+#|    row_subject: str = "self"        # row 읽기의 행: self(본인 행) | household(가구 행)
+#|    members: bool = True             # exists·not_exists가 가구원 행을 도는지(False면 신청자의 여러 키 행만 돈다)
+#|
+#|    def __post_init__(self):
+#|        if self.op not in READ_OPS:
+#|            raise SubstError(f"read {self.id}.op: {self.op!r}")
+#|        if self.mode not in READ_MODES:
+#|            raise SubstError(f"read {self.id}.mode: {self.mode!r}")
+#|        if self.row_subject not in ("self", "household"):
+#|            raise SubstError(f"read {self.id}.row_subject: {self.row_subject!r}")
+#|        if self.op in ("in", "not_in") and not isinstance(self.value, (list, tuple)):
+#|            raise SubstError(f"read {self.id}: {self.op}에는 값 목록")
+#|        if self.op in ("in", "not_in"):
+#|            object.__setattr__(self, "value", tuple(self.value))
+#|        keys = self.keys or {}
+#|        object.__setattr__(self, "keys", tuple(sorted((k, None if v is None else tuple(v)) for k, v in dict(keys).items())))
+#|
+#|
+#|@dataclass
+#|class SubstConfig:
+#|    business_keys: tuple = ()        # 사업 맥락을 정하는 키 용어(프로필 §9.2). 모르는 값이면 맥락 원자
+#|    observed: dict = field(default_factory=dict)   # 열 → 관측 값(DB SELECT DISTINCT 등)
+#|    volatile_terms: tuple = ()       # 전이 사이에 바뀔 수 있는 용어(소득 등). 치환식에 있으면 "전이 시점 조건"
+#|    limits: normal.Limits | None = None
+#|
+#|
+#|@dataclass
+#|class PathRole:
+#|    path: str
+#|    row: tuple                       # 키 값 배정((용어, 값), ...)
+#|    role: str                        # write | exit_manual | exit_transition | exit_order | dropped_key | dropped_current | not_exit | unresolved
+#|    atoms: tuple = ()                # 붙은 원자 종류
+#|
+#|
+#|@dataclass
+#|class Substitution:
+#|    read: str
+#|    status: str                      # ok | unresolved
+#|    cond: Cond | None = None
+#|    sigma: tuple = ()
+#|    reasons: list = field(default_factory=list)
+#|    warnings: list = field(default_factory=list)
+#|    roles: list = field(default_factory=list)
+#|    manual_paths: tuple = ()
+#|    write_paths: tuple = ()
+#|    exit_kinds: tuple = ()
+#|    nested_reads: tuple = ()         # 쓰기 경로의 원래 상태 조건(다음 깊이에서 다시 치환)
+#|
+#|    @property
+#|    def ok(self):
+#|        return self.status == "ok"
+#|
+#|
+#|# ---------------------------------------------------------------- 작은 식 도구
+#|
+#|def conj(*xs) -> Cond:
+#|    items = []
+#|    for x in xs:
+#|        if x is None or x == TRUE:
+#|            continue
+#|        if x == FALSE:
+#|            return FALSE
+#|        items.extend(x.items if isinstance(x, And) else (x,))
+#|    if not items:
+#|        return TRUE
+#|    return items[0] if len(items) == 1 else And(tuple(items))
+#|
+#|
+#|def disj(*xs) -> Cond:
+#|    items = []
+#|    for x in xs:
+#|        if x is None or x == FALSE:
+#|            continue
+#|        if x == TRUE:
+#|            return TRUE
+#|        items.extend(x.items if isinstance(x, Or) else (x,))
+#|    if not items:
+#|        return FALSE
+#|    return items[0] if len(items) == 1 else Or(tuple(items))
+#|
+#|
+#|def neg(x: Cond) -> Cond:
+#|    if x == TRUE:
+#|        return FALSE
+#|    if x == FALSE:
+#|        return TRUE
+#|    return x.item if isinstance(x, Not) else Not(x)
+#|
+#|
+#|def _vk(v):
+#|    return (v is BOTTOM, str(v))
+#|
+#|
+#|# ---------------------------------------------------------------- Σ와 값 범위
+#|
+#|def universe(read: StateRead, paths, terms: dict, cfg: SubstConfig) -> tuple:
+#|    """상태 값 범위 V: 코드 그룹, 없으면 관측된 모든 값(경로의 쓰기 값, DEFAULT, DB 관측 값, 읽는 값)."""
+#|    t = terms.get(read.term) if read.term else None
+#|    if t is not None and t.codes is not None:
+#|        return tuple(t.codes)
+#|    vals = set()
+#|    for p in paths:
+#|        for v in (p.values or ()):
+#|            if v is not BOTTOM:
+#|                vals.add(v)
+#|        for v in (p.source_state or ()):
+#|            if v is not BOTTOM:
+#|                vals.add(v)
+#|    for v in cfg.observed.get(read.column, ()):
+#|        if v is not None and v is not BOTTOM:
+#|            vals.add(v)
+#|    if read.op in ("=", "!="):
+#|        vals.add(read.value)
+#|    elif read.op in ("in", "not_in"):
+#|        vals |= {v for v in read.value if v is not BOTTOM}
+#|    return tuple(sorted(vals, key=_vk))
+#|
+#|
+#|def read_sigma(read: StateRead, V: tuple) -> frozenset:
+#|    """읽기 값 집합 Σ(§9.7). ⊥은 is_null에만."""
+#|    op, v = read.op, read.value
+#|    if op == "=":
+#|        return frozenset() if v is BOTTOM else frozenset({v})
+#|    if op == "in":
+#|        return frozenset(v)                    # 목록에 ⊥을 명시했으면 IS NULL을 포함한 목록
+#|    if op == "!=":
+#|        return frozenset(x for x in V if x != v)
+#|    if op == "not_in":
+#|        return frozenset(x for x in V if x not in v)
+#|    if op == "is_null":
+#|        return frozenset({BOTTOM})
+#|    return frozenset(V)                        # not_null
+#|
+#|
+#|# ---------------------------------------------------------------- 행·키·현재 행
+#|
+#|def _row_assignments(read: StateRead, paths) -> list:
+#|    """읽는 쪽이 받을 수 있는 키 값 배정. 키 조건이 없으면(None) 경로들이 쓴 알려진 값 모두."""
+#|    terms_vals = []
+#|    rk = dict(read.keys)
+#|    for p in paths:                            # 경로가 정하는 키 열은 표의 키다: 읽는 쪽이 걸지 않았으면 모든 값
+#|        for k in p.key_map:
+#|            rk.setdefault(k, None)
+#|    for k, vals in sorted(rk.items()):
+#|        if vals is None:
+#|            seen = set()
+#|            for p in paths:
+#|                pv = p.key_map.get(k, "absent")
+#|                if pv not in ("absent", None):
+#|                    seen |= set(pv)
+#|            vals = tuple(sorted(seen, key=_vk))
+#|            if not vals:
+#|                vals = ("*",)                  # 어떤 경로도 이 키를 정하지 않음: 한 행으로 본다
+#|        terms_vals.append([(k, v) for v in vals])
+#|    return [tuple(x) for x in itertools.product(*terms_vals)] if terms_vals else [()]
+#|
+#|
+#|def _key_atom(path: StatePath, term: str, value, cfg: SubstConfig) -> Atom:
+#|    origin = dict(path.key_origins).get(term) or Origin(f"key:{path.id}:{term}")
+#|    kind = "context" if term in cfg.business_keys else "row"
+#|    return Atom(kind, f"{term}={value}", origin, side="code")
+#|
+#|
+#|def key_compat(path: StatePath, row: tuple, cfg: SubstConfig):
+#|    """(양립 여부, 붙일 원자 목록). 키 값을 모르면 원자를 붙여 상한 쪽에만 든다."""
+#|    atoms = []
+#|    km = path.key_map
+#|    for term, value in row:
+#|        if term not in km:
+#|            continue                           # 그 키를 거르지 않는 경로(모든 행)
+#|        pv = km[term]
+#|        if pv is None:
+#|            atoms.append(_key_atom(path, term, value, cfg))
+#|        elif value == "*":
+#|            continue
+#|        elif value not in pv:
+#|            return False, []
+#|    return True, atoms
+#|
+#|
+#|def _row_atom(path: StatePath, read: StateRead, why: str) -> Atom:
+#|    return Atom("row", f"현재 행:{why}", Origin(f"current:{path.id}|{read.id}", RowBinding("current")), side="code")
+#|
+#|
+#|def current_compat(path: StatePath, read: StateRead, terms: dict):
+#|    """현재 행 대조(§9.7). (양립 여부, 원자 목록)."""
+#|    if read.current is None or path.current in ("none", "new_latest", "same_current", "all_by_key"):
+#|        return True, []
+#|    if path.current == "unknown":
+#|        return True, [_row_atom(path, read, "미상")]
+#|    # filter: 쓰는 행 선택의 현재 행 열 술어와 읽는 쪽 현재 행 조건을 상자로 대조
+#|    sp = bx.Space(terms)
+#|    try:
+#|        a = sp.region(_clauses(path.current_filter, terms))
+#|        b = sp.region(_clauses(read.current, terms))
+#|    except (bx.NotSimple, bx.BoxError, normal.NormalError, normal.TooLarge, TypeError):
+#|        return True, [_row_atom(path, read, "대조 불가")]
+#|    if sp.is_empty(sp.intersect(a, b)):
+#|        return False, []
+#|    if sp.subset(b, a):
+#|        return True, []
+#|    return True, [_row_atom(path, read, "일부 겹침")]
+#|
+#|
+#|def _clauses(c, terms):
+#|    cl, _ = normal.normalize(c, terms)
+#|    if cl is None:
+#|        raise normal.TooLarge("current")
+#|    return cl
+#|
+#|
+#|# ---------------------------------------------------------------- 쓰기·이탈 분류
+#|
+#|def is_business(c: Cond, terms: dict) -> bool:
+#|    """업무 조건이 있는가. 선택 원자·절차·권한·기술 술어만 있으면 업무 조건이 없다(§9.7 수동 이탈)."""
+#|    for x in walk(c):
+#|        if isinstance(x, Atom):
+#|            if x.kind != "choice":
+#|                return True
+#|        elif isinstance(x, Pred):
+#|            t = terms.get(x.term)
+#|            if t is None or t.category not in NON_BUSINESS:
+#|                return True
+#|        elif isinstance(x, (Exists, Count)):
+#|            return True
+#|    return False
+#|
+#|
+#|def _value_atom(path: StatePath, read: StateRead, sigma, inside: bool) -> Atom:
+#|    """값이 여럿인 경로에서 '쓰는 값 ∈ Σ'를 나타내는 원자(선택이면 choice). 이탈 쪽은 같은 원자의 부정."""
+#|    kind = "choice" if path.via == "choice" else "unknown"
+#|    origin = path.value_origin or Origin(f"value:{path.id}")
+#|    text = f"{path.column}∈{canon_json(sorted(('⊥' if v is BOTTOM else v) for v in sigma))}"
+#|    return Atom(kind, text, origin, side="code")
+#|
+#|
+#|def _timing_atom(path: StatePath, read: StateRead) -> Atom:
+#|    return Atom("timing", f"τ({path.id}→{read.id})", Origin(f"timing:{path.id}|{read.id}", RowBinding("state")),
+#|                side="code")
+#|
+#|
+#|def _state_pred(read: StateRead, path: StatePath, vals) -> Cond | None:
+#|    if not read.term:
+#|        return None
+#|    vals = tuple(vals)
+#|    if vals == (BOTTOM,):
+#|        return Pred(read.term, "self", "is_null")
+#|    return Pred(read.term, "self", "in", vals)
+#|
+#|
+#|# ---------------------------------------------------------------- 주체: 행마다 χ 후 한 번 양화
+#|
+#|def _m_dependent(lit) -> bool:
+#|    x = lit.item if isinstance(lit, Not) else lit
+#|    if isinstance(x, Pred):
+#|        return x.subject == "self"
+#|    if isinstance(x, Atom):
+#|        return x.origin is not None and x.origin.row is not None and x.origin.row.role == "member"
+#|    return False
+#|
+#|
+#|def _quant_subject(rel):
+#|    return "any" if rel is None else "any:" + rel
+#|
+#|
+#|def exists_member(chi: Cond, rel, read: StateRead, paths_key: str, terms: dict, limits=None):
+#|    """∃m∈R χ(m). 절마다 m에 매인 잎과 아닌 잎으로 나눈다. m 잎이 하나면 양화 술어, 둘 이상이면 묶음 원자."""
+#|    clauses, notes = normal.normalize(chi, terms, limits=limits)
+#|    if clauses is None:
+#|        return None
+#|    out = []
+#|    subj = _quant_subject(rel)
+#|    for cl in clauses:
+#|        dep = [x for x in cl if _m_dependent(x)]
+#|        ind = [x for x in cl if not _m_dependent(x)]
+#|        if not dep:
+#|            q = Exists(rel) if rel else TRUE
+#|        elif len(dep) == 1 and isinstance(dep[0], Pred):
+#|            p = dep[0]
+#|            q = Pred(p.term, subj, p.op, p.value, unit=p.unit)
+#|        elif len(dep) == 1 and isinstance(dep[0], Not) and isinstance(dep[0].item, Pred) \
+#|                and normal._negatable(dep[0].item, terms.get(dep[0].item.term)):
+#|            p = dep[0].item
+#|            q = Pred(p.term, subj, normal.NEGATE[p.op], p.value, unit=p.unit)
+#|        else:
+#|            body = sorted(canon_json(cond_to_json(x)) for x in dep)
+#|            text = "∃" + (rel or "member") + ":" + "∧".join(body)
+#|            q = Atom("unknown", text, Origin(f"chi:{read.id}|{paths_key}", RowBinding(rel or "member")), side="code")
+#|        out.append(conj(*ind, q))
+#|    return disj(*out)
+#|
+#|
+#|# ---------------------------------------------------------------- 치환
+#|
+#|def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = None) -> Substitution:
+#|    cfg = cfg or SubstConfig()
+#|    paths = [p for p in paths if p.column == read.column]
+#|    V = universe(read, paths, terms, cfg)
+#|    sigma = read_sigma(read, V)
+#|    res = Substitution(read.id, "ok", sigma=tuple(sorted(sigma, key=_vk)))
+#|    rows = _row_assignments(read, paths)
+#|    if read.mode == "row" and len(rows) > 1:
+#|        res.status = "unresolved"
+#|        res.reasons.append("행 미결정: 읽는 행이 키로 하나로 정해지지 않음(∃ 읽기로만 치환)")
+#|        return res
+#|
+#|    manual, writes, exit_kinds, nested = set(), set(), set(), []
+#|    per_row = []
+#|    unresolved = []
+#|    for row in rows:
+#|        W, O_tr, O_ou = [], [], []
+#|        for p in paths:
+#|            ok, katoms = key_compat(p, row, cfg)
+#|            if not ok:
+#|                res.roles.append(PathRole(p.id, row, "dropped_key"))
+#|                continue
+#|            ok, catoms = current_compat(p, read, terms)
+#|            if not ok:
+#|                res.roles.append(PathRole(p.id, row, "dropped_current"))
+#|                continue
+#|            if not _subject_ok(p, read):
+#|                unresolved.append(f"{p.id}: 쓰는 행의 사람과 읽는 행의 주체 관계 미정")
+#|                res.roles.append(PathRole(p.id, row, "unresolved"))
+#|                continue
+#|            if not p.resolved or (p.action == "write" and p.values is None):
+#|                unresolved.append(f"{p.id}: 경로 미해석" if not p.resolved else f"{p.id}: 쓰는 값 집합 미상")
+#|                res.roles.append(PathRole(p.id, row, "unresolved"))
+#|                continue
+#|            extra = tuple(katoms) + tuple(catoms)
+#|            kinds = tuple(sorted({a.kind for a in extra}))
+#|            src_overlap = p.source_state is not None and bool(set(p.source_state) & sigma)
+#|            src_outside = p.source_state is not None and not src_overlap
+#|            if p.action == "write":
+#|                vin = [v for v in p.values if v in sigma]
+#|                vout = [v for v in p.values if v not in sigma]
+#|                mixed = bool(vin) and bool(vout)
+#|                vatom = _value_atom(p, read, sigma, True) if mixed else None
+#|                if vin:
+#|                    sp_ = _state_pred(read, p, p.source_state) if p.source_state is not None else None
+#|                    if p.source_state is not None and sp_ is None:
+#|                        unresolved.append(f"{p.id}: 원래 상태 조건을 남길 상태 용어 없음")
+#|                        res.roles.append(PathRole(p.id, row, "unresolved"))
+#|                        continue
+#|                    if sp_ is not None:
+#|                        nested.append((p.id, tuple(p.source_state)))
+#|                    W.append(conj(p.cond, sp_, vatom, *extra))
+#|                    writes.add(p.id)
+#|                    res.roles.append(PathRole(p.id, row, "write", kinds + (("value",) if vatom else ())))
+#|                if vout:
+#|                    if p.inserts and p.current != "new_latest":
+#|                        res.roles.append(PathRole(p.id, row, "not_exit"))   # 행을 새로 만드는 INSERT(첫 값)
+#|                        continue
+#|                    if read.current is None and p.current == "new_latest":
+#|                        res.roles.append(PathRole(p.id, row, "not_exit"))   # 옛 행이 남는다(현재 행을 읽지 않음)
+#|                        continue
+#|                    if src_outside:
+#|                        res.roles.append(PathRole(p.id, row, "not_exit"))
+#|                        continue
+#|                    ocond = conj(p.cond, neg(vatom) if vatom else None, *extra)
+#|                    kind = _exit_kind(p, ocond, src_overlap, terms, chosen=(p.via == "choice"))
+#|                    _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds)
+#|                    res.roles.append(PathRole(p.id, row, "exit_" + kind, kinds))
+#|            else:
+#|                if src_outside:
+#|                    res.roles.append(PathRole(p.id, row, "not_exit"))
+#|                    continue
+#|                if p.action == "end_current" and read.current is None:
+#|                    res.roles.append(PathRole(p.id, row, "not_exit"))
+#|                    continue
+#|                ocond = conj(p.cond, *extra)
+#|                kind = _exit_kind(p, ocond, src_overlap, terms, chosen=False)
+#|                _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds)
+#|                res.roles.append(PathRole(p.id, row, "exit_" + kind, kinds))
+#|        per_row.append((row, W, O_tr, O_ou))
+#|
+#|    # 같은 경로가 다른 값을 쓰는 것은 자기 이탈로 세지 않는다: 쓰기 경로가 자기 하나뿐인 선택 경로는 수동 이탈 아님
+#|    if manual and manual <= writes and len(writes) == len(manual) == 1:
+#|        manual = set()
+#|    if unresolved:
+#|        res.status = "unresolved"
+#|        res.reasons.append(R_UNRESOLVED)
+#|        res.reasons.extend(sorted(set(unresolved)))
+#|        return res
+#|    if not writes:
+#|        res.status = "unresolved"
+#|        res.reasons.append(R_NO_WRITER)
+#|        return res
+#|
+#|    paths_key = ",".join(sorted(p.id for p in paths))
+#|    parts = []
+#|    for row, W, O_tr, O_ou in per_row:
+#|        if not W:
+#|            continue
+#|        chi = conj(disj(*W), *(neg(o) for o in O_tr), *(neg(o) for o in O_ou))
+#|        if read.mode == "row" or not read.members:
+#|            parts.append(chi)
+#|        else:
+#|            q = exists_member(chi, read.rel, read, paths_key + "|" + canon_json([list(r) for r in row]), terms,
+#|                              cfg.limits)
+#|            if q is None:
+#|                res.status = "unresolved"
+#|                res.reasons.append(R_TOO_LARGE)
+#|                return res
+#|            parts.append(q)
+#|    cond = disj(*parts)
+#|    if read.mode == "not_exists":
+#|        cond = neg(cond)
+#|    res.cond = cond
+#|    res.write_paths = tuple(sorted(writes))
+#|    res.manual_paths = tuple(sorted(manual))
+#|    res.exit_kinds = tuple(sorted(exit_kinds))
+#|    res.nested_reads = tuple(sorted(set(nested)))
+#|    res.warnings.append(W_CLOSED)
+#|    if "transition" in exit_kinds:
+#|        res.warnings.append(W_ORDER)
+#|    if res.manual_paths:
+#|        res.warnings.append(W_MANUAL)
+#|    if cfg.volatile_terms and any(isinstance(x, Pred) and x.term in cfg.volatile_terms for x in walk(cond)):
+#|        res.warnings.append(W_TIME)
+#|    return res
+#|
+#|
+#|def _subject_ok(p: StatePath, read: StateRead) -> bool:
+#|    if read.mode == "row" or not read.members:
+#|        if read.row_subject == "household":
+#|            return p.row_subject == "household"
+#|        return p.row_subject in ("self", "member")
+#|    return p.row_subject == "member"
+#|
+#|
+#|def _exit_kind(p: StatePath, ocond: Cond, src_overlap: bool, terms: dict, chosen: bool) -> str:
+#|    """수동 → 전이 → 순서 미정(앞의 것에 들면 뒤의 것으로 보지 않는다)."""
+#|    if chosen or not is_business(ocond, terms):
+#|        return "manual"
+#|    if src_overlap:
+#|        return "transition"
+#|    return "order"
+#|
+#|
+#|def _add_exit(kind, p, read, ocond, O_tr, O_ou, manual, exit_kinds):
+#|    exit_kinds.add(kind)
+#|    if kind == "manual":
+#|        manual.add(p.id)
+#|    elif kind == "transition":
+#|        O_tr.append(ocond)
+#|    else:
+#|        O_ou.append(conj(ocond, _timing_atom(p, read)))
+#|
+#|
+#|def substitute_all(reads, paths, terms: dict, cfg: SubstConfig | None = None) -> dict:
+#|    return {r.id: substitute(r, paths, terms, cfg) for r in reads}
+#|
+#|
+#|__all__ = ["StateRead", "SubstConfig", "Substitution", "PathRole", "substitute", "substitute_all", "read_sigma",
+#|           "universe", "key_compat", "current_compat", "is_business", "exists_member", "conj", "disj", "neg",
+#|           "W_CLOSED", "W_ORDER", "W_MANUAL", "W_TIME", "R_UNRESOLVED", "R_NO_WRITER", "R_TOO_LARGE"]
 #@FILE rulekit/guideline.py 7f75c5d7659f7855aaec4330d3780076c2c8f616e35561ed353b6ddd2f1f27d7
 #|"""Stage 1 ledger: every piece of the guideline text, its markers, and whether it was closed.
 #|
@@ -18449,6 +18977,296 @@ if __name__ == "__main__":
 #|                            self.assertEqual(r.status, "found")
 #|                        checked += 1
 #|        self.assertGreater(checked, 40)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_engine_substitute.py 970ecf45252d507adecde8576b95b9941b93bba3b89f18ab7dbff4cd4df10430
+#|"""M1-e: 상태 치환(설계도 §9.7, §13.2 116~133의 치환 부분). 판정까지의 사례 통과는 M1-f·M1-h에서 코퍼스로 본다."""
+#|import itertools
+#|import random
+#|import unittest
+#|
+#|from rulekit.engine import box as bx
+#|from rulekit.engine import normal
+#|from rulekit.engine import subject as sj
+#|from rulekit.engine import substitute as su
+#|from rulekit.engine.ir import BOTTOM, TRUE, And, Atom, Not, Or, Origin, Pred, RowBinding, StatePath, TermDef, walk
+#|
+#|X = 100
+#|TERMS = {
+#|    "T:AGE": TermDef("T:AGE", "int"),
+#|    "T:INC": TermDef("T:INC", "money", nullable=True),
+#|    "T:DIS": TermDef("T:DIS", "bool"),
+#|    "T:STAT": TermDef("T:STAT", "code", codes=("01", "03", "09", "Y", "N"), nullable=True, category="business"),
+#|    "T:BIZ": TermDef("T:BIZ", "code", codes=("K", "P2")),
+#|    "T:KIND": TermDef("T:KIND", "code", codes=("1", "2")),
+#|    "T:SEQ": TermDef("T:SEQ", "int"),            # 차수 − MAX(차수): 0이면 최종 차수
+#|    "T:AUTH": TermDef("T:AUTH", "bool", category="permission"),
+#|    "T:HH": TermDef("T:HH", "int", default_subject="household"),
+#|}
+#|CFG = su.SubstConfig(business_keys=("T:BIZ",))
+#|PICK = Atom("choice", "대상 선택", Origin("ui:stop#ds.chk", RowBinding("self")))
+#|
+#|
+#|def P(t, op, v=None, s="self"):
+#|    return Pred(t, s, op, v)
+#|
+#|
+#|AGE65, AGE70, AGE18, INCX = P("T:AGE", ">=", 65), P("T:AGE", ">=", 70), P("T:AGE", ">=", 18), P("T:INC", ">", X)
+#|
+#|
+#|def W(pid, vals, cond=TRUE, **kw):
+#|    return StatePath(pid, "STAT", "write", vals, cond=cond, **kw)
+#|
+#|
+#|def R(op, value=None, **kw):
+#|    return su.StateRead("P", "STAT", op, value, term="T:STAT", **kw)
+#|
+#|
+#|def same(c1, c2):
+#|    """두 식이 같은 영역인가(코드 쪽 의미)."""
+#|    sp = bx.Space(TERMS)
+#|    a = sj.Converter(sp, "code").region(normal.normalize(c1, TERMS)[0])
+#|    b = sj.Converter(sp, "code").region(normal.normalize(c2, TERMS)[0])
+#|    return sp.equal(a, b)
+#|
+#|
+#|class Sigma(unittest.TestCase):
+#|
+#|    def test_read_sets(self):
+#|        V = ("01", "03", "09")
+#|        self.assertEqual(su.read_sigma(R("=", "03"), V), {"03"})
+#|        self.assertEqual(su.read_sigma(R("!=", "09"), V), {"01", "03"})        # ⊥은 들지 않음(128)
+#|        self.assertEqual(su.read_sigma(R("not_in", ("01", "09")), V), {"03"})
+#|        self.assertEqual(su.read_sigma(R("is_null"), V), {BOTTOM})
+#|        self.assertEqual(su.read_sigma(R("not_null"), V), set(V))
+#|
+#|    def test_universe_without_codes(self):
+#|        terms = dict(TERMS, **{"T:S2": TermDef("T:S2", "code", nullable=True)})
+#|        rd = su.StateRead("P", "S2", "!=", "X", term="T:S2")
+#|        paths = [StatePath("a", "S2", "write", ("A",)), StatePath("b", "S2", "write", ("B",), source_state=("C",))]
+#|        cfg = su.SubstConfig(observed={"S2": ["D", None]})
+#|        self.assertEqual(su.universe(rd, paths, terms, cfg), ("A", "B", "C", "D", "X"))
+#|
+#|
+#|class StateCases(unittest.TestCase):
+#|
+#|    def test_116_shared_table_keys(self):
+#|        paths = [W("I_K", ("03",), AGE65, keys={"T:BIZ": ["K"]}), W("I_P2", ("03",), AGE18, keys={"T:BIZ": ["P2"]})]
+#|        a = su.substitute(R("=", "03", keys={"T:BIZ": ["K"]}), paths, TERMS, CFG)
+#|        self.assertTrue(a.ok)
+#|        self.assertTrue(same(a.cond, AGE65))
+#|        b = su.substitute(R("=", "03", mode="exists", members=False, keys={"T:BIZ": None}), paths, TERMS, CFG)
+#|        self.assertTrue(b.ok)
+#|        self.assertTrue(same(b.cond, AGE18))                     # P2 쓰기 경로를 받는다(넓음의 원인)
+#|        self.assertEqual(b.write_paths, ("I_K", "I_P2"))
+#|        c = su.substitute(R("=", "03"), paths, TERMS, CFG)        # 키 조건 없는 한 행 읽기는 행 미결정
+#|        self.assertFalse(c.ok)
+#|
+#|    def test_117_transition_exit(self):
+#|        paths = [W("W", ("Y",), AGE65), W("Z", ("09",), INCX, source_state=("Y",))]
+#|        s = su.substitute(R("=", "Y"), paths, TERMS, CFG)
+#|        self.assertTrue(s.ok)
+#|        self.assertTrue(same(s.cond, And((AGE65, Not(INCX)))))
+#|        self.assertIn(su.W_ORDER, s.warnings)
+#|        self.assertIn(su.W_CLOSED, s.warnings)
+#|        self.assertEqual(s.exit_kinds, ("transition",))
+#|
+#|    def test_118_order_undetermined_exit(self):
+#|        paths = [W("W", ("Y",), AGE65), W("Z", ("09",), INCX)]
+#|        s = su.substitute(R("=", "Y"), paths, TERMS, CFG)
+#|        self.assertEqual(s.exit_kinds, ("order",))
+#|        taus = [a for a in walk(s.cond) if isinstance(a, Atom) and a.kind == "timing"]
+#|        self.assertEqual(len(taus), 1)
+#|        self.assertNotIn(su.W_ORDER, s.warnings)
+#|
+#|    def test_119_manual_exit(self):
+#|        paths = [W("W", ("Y",), AGE65), W("M", ("09",), And((PICK, P("T:AUTH", "=", True))))]
+#|        s = su.substitute(R("=", "Y"), paths, TERMS, CFG)
+#|        self.assertTrue(same(s.cond, AGE65))
+#|        self.assertEqual(s.manual_paths, ("M",))
+#|        self.assertIn(su.W_MANUAL, s.warnings)
+#|
+#|    def test_128_bottom_not_in_negation(self):
+#|        paths = [W("INS", (BOTTOM,), TRUE, inserts=True), W("I", ("03",), AGE65), W("M", ("09",), PICK)]
+#|        s = su.substitute(R("!=", "09"), paths, TERMS, CFG)
+#|        self.assertTrue(same(s.cond, AGE65))                     # 상태 없는 64세 이하가 들어오지 않음
+#|        self.assertIn(su.W_MANUAL, s.warnings)
+#|        roles = {(r.path, r.role) for r in s.roles}
+#|        self.assertIn(("INS", "not_exit"), roles)
+#|
+#|    def test_130_read_value_set_and_manual(self):
+#|        paths = [W("W1", ("Y",), P("T:AGE", ">=", 55)), W("W2", ("N",), P("T:AGE", "<", 55)), W("M", ("09",), PICK)]
+#|        s = su.substitute(R("not_in", ("N", "09")), paths, TERMS, CFG)
+#|        self.assertTrue(s.ok)
+#|        self.assertTrue(same(s.cond, P("T:AGE", ">=", 55)))      # 지침 60세와 비교하면 넓음(57세)
+#|        self.assertEqual(s.manual_paths, ("M",))
+#|        self.assertFalse([a for a in walk(s.cond) if isinstance(a, Atom) and a.kind == "choice"])
+#|
+#|    def test_60_single_choice_path(self):
+#|        vo = Origin("ui:dec#ds.stat", RowBinding("self"))
+#|        paths = [StatePath("C", "STAT", "write", ("03", "09"), vo, "choice")]
+#|        s = su.substitute(R("=", "03"), paths, TERMS, CFG)
+#|        self.assertTrue(s.ok)
+#|        self.assertEqual(s.manual_paths, ())                     # 자기 이탈로 세지 않음
+#|        self.assertNotIn(su.W_MANUAL, s.warnings)
+#|        self.assertEqual([a.kind for a in walk(s.cond) if isinstance(a, Atom)], ["choice"])
+#|
+#|    def test_122_member_conjunction_is_bundle(self):
+#|        paths = [W("B", ("Y",), And((AGE65, P("T:DIS", "=", True))), row_subject="member")]
+#|        s = su.substitute(R("=", "Y", mode="exists"), paths, TERMS, CFG)
+#|        atoms = [a for a in walk(s.cond) if isinstance(a, Atom)]
+#|        self.assertEqual(len(atoms), 1)
+#|        self.assertEqual(atoms[0].kind, "unknown")
+#|        self.assertFalse([x for x in walk(s.cond) if isinstance(x, Pred) and x.subject.startswith("any")])
+#|
+#|    def test_member_single_leaf_rebinds(self):
+#|        paths = [W("B", ("Y",), AGE65, row_subject="member")]
+#|        own = su.substitute(R("=", "Y"), paths, TERMS, CFG)
+#|        self.assertEqual(own.cond, AGE65)                         # 본인 행: t(본인) ≥ 65, max가 아님
+#|        ex = su.substitute(R("=", "Y", mode="exists", rel="rel:child"), paths, TERMS, CFG)
+#|        self.assertEqual(ex.cond, P("T:AGE", ">=", 65, "any:rel:child"))
+#|        nx = su.substitute(R("=", "Y", mode="not_exists"), paths, TERMS, CFG)
+#|        self.assertEqual(nx.cond, Not(P("T:AGE", ">=", 65, "any")))
+#|
+#|    def test_129_chi_before_quantifying(self):
+#|        paths = [W("W", ("Y",), AGE65, row_subject="member"),
+#|                 W("Z", ("N",), INCX, source_state=("Y",), row_subject="member")]
+#|        s = su.substitute(R("=", "Y", mode="exists"), paths, TERMS, CFG)
+#|        atoms = [a for a in walk(s.cond) if isinstance(a, Atom)]
+#|        self.assertEqual([a.kind for a in atoms], ["unknown"])    # 한 가구원에 대한 묶음(판단 불가의 원인)
+#|        self.assertIn(su.W_ORDER, s.warnings)
+#|
+#|    def test_132_history_current_row(self):
+#|        cur = P("T:SEQ", "=", 0)
+#|        paths = [W("I", ("03",), AGE70, current="new_latest", inserts=True),
+#|                 W("B", ("03",), AGE65, current="filter", current_filter=P("T:SEQ", "<", 0))]
+#|        s = su.substitute(R("=", "03", current=cur), paths, TERMS, CFG)
+#|        self.assertTrue(same(s.cond, AGE70))
+#|        self.assertIn(("B", "dropped_current"), {(r.path, r.role) for r in s.roles})
+#|        paths[1] = W("B", ("03",), AGE65, current="unknown")
+#|        s = su.substitute(R("=", "03", current=cur), paths, TERMS, CFG)
+#|        self.assertEqual([a.kind for a in walk(s.cond) if isinstance(a, Atom)], ["row"])
+#|
+#|    def test_new_latest_insert_out_value_is_exit_only_for_current_reads(self):
+#|        paths = [W("I", ("03",), AGE65, current="new_latest", inserts=True),
+#|                 W("I2", ("09",), INCX, current="new_latest", inserts=True)]
+#|        cur = su.substitute(R("=", "03", current=P("T:SEQ", "=", 0)), paths, TERMS, CFG)
+#|        self.assertEqual(cur.exit_kinds, ("order",))
+#|        allrows = su.substitute(R("=", "03"), paths, TERMS, CFG)
+#|        self.assertEqual(allrows.exit_kinds, ())
+#|
+#|    def test_124_unknown_key_value(self):
+#|        ko = {"T:KIND": Origin("req:kindCd")}
+#|        paths = [W("I_K", ("03",), AGE65, keys={"T:BIZ": ["K"], "T:KIND": None}, key_origins=ko,
+#|                   current="new_latest", inserts=True),
+#|                 W("I_P2", ("03",), AGE18, keys={"T:BIZ": ["P2"], "T:KIND": ["1"]})]
+#|        s = su.substitute(R("=", "03", keys={"T:BIZ": ["K"], "T:KIND": ["1"]}, current=P("T:SEQ", "=", 0)),
+#|                          paths, TERMS, CFG)
+#|        kinds = [a.kind for a in walk(s.cond) if isinstance(a, Atom)]
+#|        self.assertEqual(kinds, ["row"])                         # 급여 종류는 사업 키가 아님: 행 원자
+#|        paths[0] = W("I_K", ("03",), AGE65, keys={"T:BIZ": None}, key_origins={"T:BIZ": Origin("req:bizCd")})
+#|        s = su.substitute(R("=", "03", keys={"T:BIZ": ["K"]}), paths, TERMS, CFG)
+#|        self.assertEqual([a.kind for a in walk(s.cond) if isinstance(a, Atom)], ["context"])
+#|
+#|    def test_unresolved_and_no_writer(self):
+#|        s = su.substitute(R("=", "03"), [W("A", None, AGE65)], TERMS, CFG)
+#|        self.assertEqual((s.status, s.reasons[0]), ("unresolved", su.R_UNRESOLVED))
+#|        s = su.substitute(R("=", "03"), [W("A", ("03",), AGE65, resolved=False)], TERMS, CFG)
+#|        self.assertEqual(s.reasons[0], su.R_UNRESOLVED)
+#|        s = su.substitute(R("=", "03"), [W("A", ("09",), AGE65)], TERMS, CFG)
+#|        self.assertEqual(s.reasons, [su.R_NO_WRITER])
+#|        s = su.substitute(R("=", "03"), [W("A", ("03",), AGE65, row_subject="household")], TERMS, CFG)
+#|        self.assertFalse(s.ok)                                   # 쓰는 행의 사람과 읽는 행의 주체 관계 미정
+#|
+#|    def test_source_state_outside_sigma_is_not_exit(self):
+#|        paths = [W("I", ("03",), AGE65), W("Z", ("09",), INCX, source_state=("01",))]
+#|        s = su.substitute(R("=", "03"), paths, TERMS, CFG)
+#|        self.assertTrue(same(s.cond, AGE65))
+#|        self.assertEqual(s.exit_kinds, ())
+#|
+#|    def test_write_from_prior_state_keeps_nested_read(self):
+#|        paths = [W("I", ("03",), AGE65, source_state=("01",))]
+#|        s = su.substitute(R("=", "03"), paths, TERMS, CFG)
+#|        self.assertEqual(s.nested_reads, (("I", ("01",)),))
+#|        self.assertIn(P("T:STAT", "in", ("01",)), list(walk(s.cond)))
+#|
+#|    def test_delete_and_end_current(self):
+#|        paths = [W("I", ("03",), AGE65), StatePath("D", "STAT", "delete", cond=INCX, source_state=("03",)),
+#|                 StatePath("E", "STAT", "end_current", cond=P("T:AGE", ">=", 90))]
+#|        s = su.substitute(R("=", "03"), paths, TERMS, CFG)
+#|        self.assertEqual(s.exit_kinds, ("transition",))         # 현재 행을 읽지 않으면 E는 이탈이 아님
+#|        s = su.substitute(R("=", "03", current=P("T:SEQ", "=", 0)), paths, TERMS, CFG)
+#|        self.assertEqual(s.exit_kinds, ("order", "transition"))
+#|
+#|    def test_volatile_terms_warning(self):
+#|        cfg = su.SubstConfig(volatile_terms=("T:INC",))
+#|        s = su.substitute(R("=", "Y"), [W("W", ("Y",), INCX)], TERMS, cfg)
+#|        self.assertIn(su.W_TIME, s.warnings)
+#|
+#|    def test_deterministic(self):
+#|        paths = [W("W", ("Y",), AGE65, row_subject="member"),
+#|                 W("Z", ("N",), INCX, source_state=("Y",), row_subject="member")]
+#|        a = su.substitute(R("=", "Y", mode="exists"), paths, TERMS, CFG)
+#|        b = su.substitute(R("=", "Y", mode="exists"), list(reversed(paths)), TERMS, CFG)
+#|        self.assertEqual(a.cond, b.cond)
+#|
+#|
+#|VALS = {"T:AGE": [10, 67, 70], "T:INC": [BOTTOM, X + 1], "T:DIS": [False, True]}
+#|FILL = {"T:AGE": 30, "T:INC": 0, "T:DIS": False}
+#|
+#|
+#|def households(used):
+#|    used = sorted(used)
+#|    combos = [dict(zip(used, vs)) for vs in itertools.product(*(VALS[t] for t in used))]
+#|
+#|    def m(rel, c):
+#|        v = dict(FILL)
+#|        v.update(c)
+#|        return sj.Member(rel, tuple(sorted(v.items())))
+#|    others = [m(r, c) for r in ("child", "other") for c in combos]
+#|    for c in combos:
+#|        for n in range(3):
+#|            for rest in itertools.combinations_with_replacement(range(len(others)), n):
+#|                for hv in (0, 2):
+#|                    yield sj.Household((m(None, c),) + tuple(others[i] for i in rest), (("T:HH", hv),))
+#|
+#|
+#|def rotated(hh, i):
+#|    ms = list(hh.members)
+#|    me = ms[i]
+#|    return sj.Household((sj.Member(None, me.values),) + tuple(ms[:i] + ms[i + 1:]), hh.house, hh.atoms)
+#|
+#|
+#|class ExistsMember(unittest.TestCase):
+#|    """∃m∈R χ(m)의 결과가 '가구원 m마다 χ를 평가한 OR'과 같은가(묶음 원자가 없는 경우, 작은 가구 전수)."""
+#|
+#|    def leaf(self, rnd):
+#|        if rnd.random() < 0.25:
+#|            return P("T:HH", ">=", 2, "household")          # m에 매이지 않는 ψ
+#|        return rnd.choice([AGE65, P("T:AGE", "<", 65), AGE70, INCX, P("T:INC", "is_null"), P("T:DIS", "=", True)])
+#|
+#|    def test_random_chi(self):
+#|        rnd = random.Random(7)
+#|        tested = 0
+#|        while tested < 120:
+#|            lits = [self.leaf(rnd) for _ in range(rnd.choice([1, 2, 3]))]
+#|            lits = [Not(x) if rnd.random() < 0.3 else x for x in lits]
+#|            chi = And(tuple(lits)) if rnd.random() < 0.5 else Or(tuple(lits))
+#|            rel = rnd.choice([None, "rel:child"])
+#|            read = R("=", "Y", mode="exists", rel=rel)
+#|            q = su.exists_member(chi, rel, read, "k", TERMS)
+#|            if any(isinstance(a, Atom) for a in walk(q)):
+#|                continue
+#|            tested += 1
+#|            for hh in households({"T:AGE", "T:INC", "T:DIS"}):
+#|                idx = [i for i, mm in enumerate(hh.members) if rel is None or (i > 0 and mm.rel == rel.split(":")[1])]
+#|                want = any(sj.evaluate(chi, rotated(hh, i), "code", TERMS) for i in idx)
+#|                got = sj.evaluate(q, hh, "code", TERMS)
+#|                if want != got:
+#|                    self.fail(f"χ={chi} rel={rel} q={q} hh={hh.to_json()} want={want}")
+#|        self.assertGreater(tested, 100)
 #|
 #|
 #|if __name__ == "__main__":
