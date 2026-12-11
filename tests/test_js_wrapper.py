@@ -88,5 +88,76 @@ class JsWrapperTest(unittest.TestCase):
         self.assertEqual(res["atoms"]["business_in_scope"], 3, paths)
 
 
+# the shape the user described (old kit profile, 2026-10-27): compiled screens are *.clx.js, the submission is made
+# in the script and called through util.submit.send(app, "id", null, function (e) {..}) from a common module
+CLX_JS = """(function(){
+  var app = new cpr.core.App("ui/income/Income", {
+    onPrepare: function(loader){},
+    onCreate: function(app, exports){
+      // Start - User Script
+      function onBtnSearchClick(e) {
+        util.submit.send(app, "subSearch", null, function(e) {
+          var cnt = app.lookup("dsResult").getRowCount();
+          if (cnt > 100) { util.msg.alert("too many"); }
+        });
+      }
+      // End - User Script
+      var submission_1 = new cpr.protocols.Submission("subSearch");
+      submission_1.action = "/income/search.do";
+      app.register(submission_1);
+      var button_1 = new cpr.controls.Button("btnSearch");
+      button_1.addEventListener("click", onBtnSearchClick);
+    }
+  });
+  cpr.core.Platform.INSTANCE.register(app);
+})();
+"""
+MODULE_JS = """cpr.core.Module.define("common/util", function(app, exports, globals) {
+  globals.util = {
+    submit: {
+      send: function(app, subId, param, callback) {
+        if (app.rowLimit > 500) { return; }
+        app.lookup(subId).send();
+      }
+    },
+    msg: { alert: function(text) { alert(text); } }
+  };
+});
+"""
+OTHER_JS = """var other = { send: function(x) { if (x.size > 7) { return; } } };"""
+
+
+class CompiledScreenTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        src = self.tmp / "src"
+        for rel, text in {"webapp/ui/income/Income.clx.js": CLX_JS, "webapp/ui/cpr-lib/user-modules.js": MODULE_JS,
+                          "webapp/ui/other/Other.js": OTHER_JS, "java/IncomeController.java": JAVA}.items():
+            p = src / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        self.work = self.tmp / "work"
+        self.assertEqual(api.code_scan(self.work, str(src))["errors"], 0)
+        g = json.loads(store.path(self.work, "code_graph").read_text(encoding="utf-8"))
+        self.edges = {(e["from"], e["to"], e["via"]) for e in g["edges"]}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_compiled_screen_trace(self):
+        scr = "webapp/ui/income/Income.clx.js"
+        self.assertIn((f"screen:{scr}", f"js:{scr}", "screen_script"), self.edges)
+        self.assertIn(("sub:subSearch", "url:/income/search.do", "action"), self.edges)  # var submission_1 paired
+        self.assertIn((f"js:{scr}#onBtnSearchClick", "js:webapp/ui/cpr-lib/user-modules.js#send", "call"), self.edges)
+        self.assertIn((f"js:{scr}#onCreate", f"js:{scr}#onBtnSearchClick", "callback"), self.edges)  # listener
+        # util.submit.send goes to the module's send, not to other.send of the same name
+        self.assertNotIn((f"js:{scr}#onBtnSearchClick", "js:webapp/ui/other/Other.js#send", "call"), self.edges)
+        res = api.code_scope(self.work, entries=[f"screen:{scr}"])
+        self.assertEqual(res["entries_reached"], [f"screen:{scr}"])
+        # cnt > 100 (anonymous callback, owned by its caller), rowLimit > 500 (module), income <= limit (controller)
+        self.assertEqual(res["atoms"]["business_in_scope"], 3, res)
+        self.assertEqual(res["atoms"]["business_out_of_scope"], 1, res)  # x.size > 7 in Other.js
+
+
 if __name__ == "__main__":
     unittest.main()

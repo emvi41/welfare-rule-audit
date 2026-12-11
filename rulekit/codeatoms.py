@@ -587,8 +587,11 @@ def _collection_value(src, n):
 def scan_js(src: bytes, rel: str) -> dict:
     tree = _jsparse.parse(src)
     line = _lines(src)
-    out = {"methods": [], "atoms": [], "calls": [], "strings": [], "submissions": [], "js_objects": []}
+    out = {"methods": [], "atoms": [], "calls": [], "strings": [], "submissions": [], "js_objects": {}}
     file_owner = f"js:{rel}"
+    sub_vars = {}  # submission_1 -> "subSearch" (var submission_1 = new cpr.protocols.Submission("subSearch"))
+    if rel.lower().endswith(".clx.js") or b"new cpr.core.App(" in src:
+        out["screen"] = f"screen:{rel}"  # a compiled eXBuilder6 screen: the file is the screen
     out["methods"].append({"id": file_owner, "class": rel, "name": "(file)", "file": rel, "line": 1, "urls": [],
                            "batch": False})
 
@@ -631,6 +634,10 @@ def scan_js(src: bytes, rel: str) -> dict:
             # a function handed to a wrapper by name (ComUtil.send(app, "subSearch", onSearchDone)): the wrapper
             # calls it back, so the caller reaches it. Linked only to a function defined in the same file.
             args = n.child_by_field_name("arguments")
+            if name == "setAction" and recv and args is not None and args.named_children \
+                    and args.named_children[0].type == "string":
+                out["submissions"].append({"id": None, "action": _strip_quotes(_text(src, args.named_children[0])),
+                                           "var": recv})
             for a in (args.named_children if args is not None else []):
                 if a.type == "identifier":
                     out["calls"].append({"from": owner_of(n), "name": _text(src, a), "receiver": "",
@@ -652,12 +659,23 @@ def scan_js(src: bytes, rel: str) -> dict:
                 _atom(out, src, v, owner_of(n), rel, line, "case", "==", (), context="switch")
         elif n.type in ("assignment_expression", "variable_declarator"):
             val = n.child_by_field_name("right" if n.type == "assignment_expression" else "value")
-            if val is not None and val.type == "object" and n.parent is not None and owner_of(n) == file_owner:
-                # var ComUtil = { send: function () {..} } at the top of a common script: other files call
-                # ComUtil.send(..), and its methods are named js:<this file>#send
+            lhs = n.child_by_field_name("left" if n.type == "assignment_expression" else "name")
+            if val is not None and val.type == "object" and lhs is not None and (
+                    owner_of(n) == file_owner or _text(src, lhs).startswith(("globals.", "window."))):
+                # var util = { submit: { send: function () {..} } } at the top of a common script: other files call
+                # util.submit.send(..); its method is named js:<this file>#send
                 nm = _text(src, n.child_by_field_name("left" if n.type == "assignment_expression" else "name"))
                 if re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", nm):
-                    out["js_objects"].append(nm)
+                    # globals.util = {..} in a user module (cpr.core.Module.define) is called as util.x()
+                    _object_paths(src, val, nm.removeprefix("window.").removeprefix("globals."), rel,
+                                  out["js_objects"])
+            if val is not None and n.type == "variable_declarator" and val.type == "new_expression":
+                ctor = val.child_by_field_name("constructor")
+                vargs = val.child_by_field_name("arguments")
+                if ctor is not None and _text(src, ctor).endswith("Submission") and vargs is not None \
+                        and vargs.named_children and vargs.named_children[0].type == "string":
+                    sub_vars[_text(src, n.child_by_field_name("name"))] = _strip_quotes(
+                        _text(src, vargs.named_children[0]))
             if val is not None and val.type == "binary_expression" and _op(src, val) in ARITH_OPS:
                 _atom(out, src, n, owner_of(n), rel, line, "compute", "=", (), context="assign")
             if n.type == "assignment_expression":
@@ -665,7 +683,28 @@ def scan_js(src: bytes, rel: str) -> dict:
                 if left.endswith(".action") and val is not None and val.type == "string":
                     out["submissions"].append({"id": None, "action": _strip_quotes(_text(src, val)),
                                                "var": left.rsplit(".", 1)[0]})
+    # submission_1.action = "/x.do" belongs to the submission that var was made with
+    for sub in out["submissions"]:
+        if sub.get("id") is None and sub.get("var") in sub_vars:
+            sub["id"] = sub_vars[sub["var"]]
     return out
+
+
+def _object_paths(src, obj, path, rel, out, depth=0):
+    """util.submit.send -> js:<rel>#send for each function in a (nested) object literal."""
+    if depth > 4:
+        return
+    for pair in obj.named_children:
+        if pair.type != "pair":
+            continue
+        key = _strip_quotes(_text(src, pair.child_by_field_name("key")))
+        v = pair.child_by_field_name("value")
+        if v is None:
+            continue
+        if v.type in ("function_expression", "arrow_function", "function"):
+            out[f"{path}.{key}"] = f"js:{rel}#{key}"
+        elif v.type == "object":
+            _object_paths(src, v, f"{path}.{key}", rel, out, depth + 1)
 
 
 # ------------------------------------------------------------------ XML: MyBatis mappers, eXBuilder6 .clx
@@ -1587,6 +1626,8 @@ def link(results: dict) -> tuple[dict, list]:
         for sub in r.get("submissions", []):
             if sub.get("id") and sub.get("action"):
                 sub_actions.setdefault(sub["id"], set()).add(sub["action"])
+        if r.get("screen") and rel.lower().endswith(".clx.js") and (results.get(rel[:-3]) or {}).get("screen"):
+            r.pop("screen")  # Income.clx is in the source too: one screen, Income.clx -> its script
         if r.get("screen"):
             nodes[r["screen"]] = {"type": "screen", "file": rel, "line": 1, "entry": "screen"}
         for u in r.get("plsql_units", []):
@@ -1648,11 +1689,10 @@ def link(results: dict) -> tuple[dict, list]:
     # calls
     known_types = set(methods_by_class) | set(supers_of)
     all_method_ids = {m["id"] for r in results.values() for m in r.get("methods", [])}
-    js_objects = {}  # ComUtil -> the files that define var ComUtil = {..}
+    js_object_methods = {}  # util.submit.send -> {js:ui/common/util.js#send}
     for rel, r in results.items():
-        for nm in r.get("js_objects", []):
-            js_objects.setdefault(nm, set()).add(rel)
-            js_objects.setdefault(nm.split(".")[-1], set()).add(rel)  # window.ComUtil / ns.ComUtil
+        for path, mid in (r.get("js_objects") or {}).items():
+            js_object_methods.setdefault(path, set()).add(mid)
     stats = {"library_calls": 0, "ambiguous_calls": 0, "actions": stats_url}
     for rel, r in results.items():
         if "skipped" in r or "error" in r:
@@ -1670,11 +1710,20 @@ def link(results: dict) -> tuple[dict, list]:
                 if t in all_method_ids and t != c["from"]:
                     edges.append({"from": c["from"], "to": t, "via": "callback", "line": c["line"]})
                 continue
-            if rel.endswith(".js") and not rtype and recv.split(".")[-1] in js_objects:
-                hit = {f"js:{o}#{c['name']}" for o in js_objects[recv.split(".")[-1]]} & all_method_ids
+            if rel.endswith(".js") and not rtype and recv:
+                hit = js_object_methods.get(f"{recv.removeprefix('window.')}.{c['name']}", set()) & all_method_ids
                 if hit:
                     for t in sorted(hit):
                         edges.append({"from": c["from"], "to": t, "via": "call", "line": c["line"]})
+                    continue
+                # app.lookup("x").send(), dsList.getRowCount(): a platform (cpr) object, not a function in the
+                # source. Linking it by name would join every send/clear the project defines.
+                stats["library_calls"] += 1
+                continue
+            if rel.endswith(".js") and not rtype and not recv:
+                own = f"js:{rel}#{c['name']}"  # a plain call goes to the function of that name in the same file
+                if own in all_method_ids and own != c["from"]:
+                    edges.append({"from": c["from"], "to": own, "via": "call", "line": c["line"]})
                     continue
             if not rtype and recv in known_types:  # static call Foo.bar()
                 rtype = recv
