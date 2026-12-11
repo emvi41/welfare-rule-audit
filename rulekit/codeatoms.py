@@ -31,13 +31,17 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-3"
-DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"]
+PARSER_VERSION = "atoms-4"
+PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
+DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
                    # third-party script libraries copied into web folders: not the audited business code
                    "*/ckeditor/*", "*/codemirror/*", "*jquery*", "*/bootstrap/*", "*/lodash*", "*/moment*"]
 REL_OPS = {"<", "<=", ">", ">=", "==", "!=", "===", "!=="}
 ARITH_OPS = {"+", "-", "*", "/", "%"}
+BIG_ARITH = {"multiply", "divide", "setScale", "subtract", "add", "remainder", "pow", "negate", "abs", "movePointLeft",
+             "movePointRight", "divideToIntegralValue"}
+_STATIC_UTIL = re.compile(r"^(?:[a-z_]\w*\.)*[A-Z]\w*$")
 MAPPING_ANNOTATIONS = {"RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"}
 
 _TECH_PATTERNS = [
@@ -129,10 +133,19 @@ def scan_java(src: bytes, rel: str) -> dict:
         if body is None:
             continue
         for fd in body.named_children:
-            if fd.type == "field_declaration":
+            if fd.type in ("field_declaration", "constant_declaration"):
                 t = fd.child_by_field_name("type")
+                fmods = next((c for c in fd.children if c.type == "modifiers"), None)
+                words = _text(src, fmods).split() if fmods is not None else []
+                const = fd.type == "constant_declaration" or ("static" in words and "final" in words)
                 for d in fd.children_by_field_name("declarator"):
-                    fields[_text(src, d.child_by_field_name("name"))] = _text(src, t).split("<")[0] if t else ""
+                    fname = _text(src, d.child_by_field_name("name"))
+                    fields[fname] = _text(src, t).split("<")[0] if t else ""
+                    val = d.child_by_field_name("value")
+                    if const and val is not None:
+                        lit = _literal_value(src, val)
+                        if lit is not None:
+                            out.setdefault("constants", {})[f"{cname}.{fname}"] = lit
         out["classes"].append({"name": cname, "kind": cls.type.split("_")[0], "supers": supers,
                                "fields": fields, "file": rel})
         for m in body.named_children:
@@ -192,14 +205,19 @@ def scan_java(src: bytes, rel: str) -> dict:
                         rtype = locals_.get(recv.replace("this.", ""), "")
                     out["calls"].append({"from": mid, "name": name, "receiver": recv, "receiver_type": rtype,
                                          "line": line(n.start_byte)})
-                    if name == "equals":
-                        _java_equals(src, n, mid, rel, line, out, loop_vars)
+                    if name in ("equals", "equalsIgnoreCase"):
+                        _java_equals(src, n, mid, rel, line, out, loop_vars, ignore_case=name == "equalsIgnoreCase")
+                    elif name == "contains":
+                        _java_contains(src, n, mid, rel, line, out, loop_vars)
+                    elif name in BIG_ARITH and _is_big_arith(src, n, name, rtype):
+                        _atom(out, src, n, mid, rel, line, "compute", name, loop_vars, context="bigdecimal")
                 elif n.type == "string_literal":
                     out["strings"].append({"from": mid, "value": _strip_quotes(_text(src, n)), "line": line(n.start_byte)})
                 elif n.type == "binary_expression":
                     op = _op(src, n)
                     if op in REL_OPS:
                         _atom(out, src, n, mid, rel, line, "compare", op, loop_vars)
+                        _compare_to(src, n, out["atoms"][-1])
                 elif n.type == "switch_label":
                     for v in n.named_children:
                         _atom(out, src, v, mid, rel, line, "case", "==", loop_vars, context="switch")
@@ -285,14 +303,82 @@ def _atom(out, src, n, mid, rel, line, kind, op, loop_vars, context=None):
     out["atoms"].append(atom)
 
 
-def _java_equals(src, n, mid, rel, line, out, loop_vars):
+def _java_equals(src, n, mid, rel, line, out, loop_vars, ignore_case=False):
+    """a.equals(b), StringUtils.equals(a, b), Objects.equals(a, b), a.equalsIgnoreCase(b): left and right are the
+    two values compared, never the utility class."""
     obj, args = n.child_by_field_name("object"), n.child_by_field_name("arguments")
     if obj is None or args is None or not args.named_children:
         return
     a, b = obj, args.named_children[0]
+    if len(args.named_children) >= 2 and _STATIC_UTIL.match(_text(src, obj)):
+        a, b = args.named_children[0], args.named_children[1]
     _atom(out, src, n, mid, rel, line, "compare", "==", loop_vars)
     out["atoms"][-1]["left"] = re.sub(r"\s+", " ", _text(src, a))
     out["atoms"][-1]["right"] = re.sub(r"\s+", " ", _text(src, b))
+    if ignore_case:
+        out["atoms"][-1]["ignore_case"] = True
+
+
+def _java_contains(src, n, mid, rel, line, out, loop_vars):
+    """CODES.contains(x) / list.contains(code) / "ABC".contains(x): membership, op 'contains' (rules use in)."""
+    obj, args = n.child_by_field_name("object"), n.child_by_field_name("arguments")
+    if obj is None or args is None or not args.named_children:
+        return
+    _atom(out, src, n, mid, rel, line, "compare", "contains", loop_vars)
+    out["atoms"][-1]["left"] = re.sub(r"\s+", " ", _text(src, args.named_children[0]))
+    out["atoms"][-1]["right"] = re.sub(r"\s+", " ", _text(src, obj))
+
+
+def _is_big_arith(src, n, name, rtype) -> bool:
+    """BigDecimal/BigInteger arithmetic (amt.multiply(rate).setScale(0, RoundingMode.DOWN)): one atom for the
+    outermost call of a chain."""
+    p = n.parent
+    if p is not None and p.type == "method_invocation" and p.child_by_field_name("object") == n:
+        pn = p.child_by_field_name("name")
+        if pn is not None and _text(src, pn) in BIG_ARITH:
+            return False
+    if rtype in ("BigDecimal", "BigInteger") or name == "setScale":
+        return True
+    text = _text(src, n)
+    obj = n.child_by_field_name("object")
+    inner = obj is not None and obj.type == "method_invocation" and _text(src, obj.child_by_field_name("name")) in BIG_ARITH
+    return name in ("multiply", "divide", "remainder", "pow", "divideToIntegralValue") and (
+        inner or "BigDecimal" in text or "RoundingMode" in text) or (inner and name in BIG_ARITH)
+
+
+def _compare_to(src, n, atom):
+    """a.compareTo(b) <op> 0 is a <op> b."""
+    left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+    if left is None or right is None or left.type != "method_invocation" or _text(src, right).strip() != "0":
+        return
+    if _text(src, left.child_by_field_name("name")) != "compareTo":
+        return
+    obj, args = left.child_by_field_name("object"), left.child_by_field_name("arguments")
+    if obj is None or args is None or not args.named_children:
+        return
+    atom["left"] = re.sub(r"\s+", " ", _text(src, obj))
+    atom["right"] = re.sub(r"\s+", " ", _text(src, args.named_children[0]))
+    atom["via"] = "compareTo"
+    atom["literals"] = [x for x in atom["literals"] if x != "0"] or atom["literals"]
+    if atom.get("technical_reason") == "건수 0 확인":
+        atom["technical"] = False
+        atom.pop("technical_reason")
+
+
+def _literal_value(src, n):
+    t = n.type
+    if t in ("decimal_integer_literal", "decimal_floating_point_literal", "hex_integer_literal"):
+        return re.sub(r"[lLdDfF_]", "", _text(src, n)) if t != "hex_integer_literal" else str(int(_text(src, n).rstrip("lL"), 16))
+    if t == "string_literal":
+        return _strip_quotes(_text(src, n))
+    if t == "unary_expression" and n.named_children and n.named_children[0].type.endswith("literal"):
+        v = _literal_value(src, n.named_children[0])
+        return ("-" + v) if v is not None and _text(src, n).strip().startswith("-") else v
+    if t == "object_creation_expression":  # new BigDecimal("0.4")
+        args = n.child_by_field_name("arguments")
+        if args is not None and len(args.named_children) == 1:
+            return _literal_value(src, args.named_children[0])
+    return None
 
 
 # ------------------------------------------------------------------ JavaScript (eXBuilder6 scripts)
@@ -373,11 +459,30 @@ _SQL_KEYWORDS = set("""SELECT FROM WHERE AND OR NOT IN IS NULL JOIN LEFT RIGHT I
 HAVING UNION ALL DISTINCT CASE WHEN THEN ELSE END INSERT INTO VALUES UPDATE SET DELETE MERGE USING MATCHED EXISTS
 BETWEEN LIKE ASC DESC NVL NVL2 DECODE TO_CHAR TO_DATE TO_NUMBER SUBSTR TRIM SYSDATE COUNT SUM MAX MIN AVG ROWNUM
 WITH OVER PARTITION ROW_NUMBER COALESCE LPAD RPAD ROUND TRUNC FLOOR CEIL ABS MOD LENGTH UPPER LOWER INSTR REPLACE
-ADD_MONTHS MONTHS_BETWEEN LAST_DAY DUAL TRUE FALSE""".split())
+ADD_MONTHS MONTHS_BETWEEN LAST_DAY DUAL TRUE FALSE LIMIT OFFSET FETCH FIRST NEXT ROWS ONLY CONNECT START PRIOR
+NOCYCLE LEVEL SIBLINGS INTERVAL DAY MONTH YEAR ESCAPE ANY SOME MINUS INTERSECT CROSS NATURAL LATERAL KEEP DENSE_RANK RANK
+LISTAGG WITHIN NULLS LAST CAST CALL BEGIN DECLARE IF ELSIF ELSE LOOP FOR WHILE RETURN RETURNING EXCEPTION RAISE OUT
+NUMBER VARCHAR2 VARCHAR CHAR DATE TIMESTAMP INTEGER BOOLEAN COMMIT ROLLBACK OTHERS NO_DATA_FOUND SQLERRM SQLCODE
+NEXTVAL CURRVAL SYSTIMESTAMP USER ROWID OF EACH ROW BEFORE AFTER INSTEAD TRIGGER REFERENCING NEW OLD MERGE
+PROCEDURE FUNCTION PACKAGE BODY IS REPLACE CREATE TYPE TABLE INDEX VIEW CURSOR OPEN CLOSE EXIT CONTINUE""".split())
+
+
+def _strip_overrides(text: str, overrides: str | None, at_start: bool) -> str:
+    if not overrides:
+        return text
+    t = text.strip()
+    for o in sorted((x.strip() for x in overrides.split("|") if x.strip()), key=len, reverse=True):
+        if at_start and t.upper().startswith(o.upper()):
+            return t[len(o):]
+        if not at_start and t.upper().endswith(o.upper()):
+            return t[:-len(o)]
+    return t
 
 
 def _mybatis_sql(el) -> tuple[str, list[str]]:
-    """SQL text of a statement with dynamic tags flattened; the test expressions separately."""
+    """SQL text of a statement with dynamic tags expanded the way MyBatis renders them (every branch kept):
+    <where> adds WHERE and drops a leading AND/OR, <set> adds SET and drops a trailing comma, <trim> applies
+    prefix/suffix and their overrides, <foreach> keeps open/close; the test expressions separately."""
     tests = []
     parts = [el.text or ""]
     for c in el:
@@ -388,6 +493,16 @@ def _mybatis_sql(el) -> tuple[str, list[str]]:
         tests += t2
         if tag == "include":
             inner = f" /*include {c.get('refid')}*/ "
+        elif tag == "where":
+            inner = " WHERE " + _strip_overrides(inner, "AND |OR |AND\n|OR\n|AND\t|OR\t", True) + " "
+        elif tag == "set":
+            inner = " SET " + _strip_overrides(inner, ",", False) + " "
+        elif tag == "trim":
+            body = _strip_overrides(inner, c.get("prefixOverrides"), True)
+            body = _strip_overrides(body, c.get("suffixOverrides"), False)
+            inner = f" {c.get('prefix') or ''} {body} {c.get('suffix') or ''} "
+        elif tag == "foreach":
+            inner = f" {c.get('open') or ''}{inner}{c.get('close') or ''} "
         parts.append(inner)
         parts.append(c.tail or "")
     return "".join(parts), tests
@@ -425,15 +540,47 @@ def _clauses(sql: str) -> list[str]:
     return preds
 
 
+_SQL_IDENT = re.compile(r"(?<![\w$#.:{])([A-Za-z_][\w$#]*)(?:\.([A-Za-z_][\w$#]*))?(?![\w$#])")
+
+
+def _sql_code_only(sql: str) -> str:
+    """SQL without string literals, comments and bind expressions (their words are not columns)."""
+    t = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
+    t = re.sub(r"--[^\n]*", " ", t)
+    t = re.sub(r"'(?:[^']|'')*'", " ", t)
+    t = re.sub(r"[#$]\{[^}]*\}", " ", t)
+    return re.sub(r"<!\[CDATA\[|\]\]>", " ", t)
+
+
 def sql_facts(sql: str) -> dict:
-    tables = sorted({t.upper() for t in _SQL_TABLE.findall(sql)} - {"DUAL"})
+    """Tables, columns and binds. Columns in any letter case, with or without a table alias; table names,
+    their aliases, column aliases (AS x), function names and keywords are not columns."""
+    code = _sql_code_only(sql)
+    tables = sorted({t.upper() for t in _SQL_TABLE.findall(code)} - {"DUAL"})
+    aliases = set()
+    for m in re.finditer(r"\b(?:FROM|JOIN|UPDATE|INTO|USING)\s+[A-Za-z_][\w$#.]*\s+(?:AS\s+)?([A-Za-z_][\w$#]*)", code, re.I):
+        aliases.add(m.group(1).upper())
+    for m in re.finditer(r",\s*[A-Za-z_][\w$#.]*\s+(?:AS\s+)?([A-Za-z_][\w$#]*)\s*(?=,|\bWHERE\b|$)", code, re.I):
+        aliases.add(m.group(1).upper())
+    for m in re.finditer(r"\bAS\s+([A-Za-z_][\w$#]*)", code, re.I):
+        aliases.add(m.group(1).upper())
+    aliases -= _SQL_KEYWORDS
+    short_tables = {t.split(".")[-1] for t in tables}
     cols = set()
-    for m in re.finditer(r"\b([A-Za-z_][\w$#]*)\.([A-Za-z_][\w$#]*)\b", sql):
-        cols.add(m.group(2).upper())
-    for m in re.finditer(r"\b([A-Z][A-Z0-9_$#]{2,})\b", sql):
-        w = m.group(1)
-        if w not in _SQL_KEYWORDS and w not in tables and "_" in w:
-            cols.add(w)
+    for m in _SQL_IDENT.finditer(code):
+        a, b = m.group(1), m.group(2)
+        after = code[m.end():m.end() + 2].lstrip()
+        if after.startswith("("):
+            continue  # function or procedure call
+        if b:
+            if b.upper() in short_tables or b.upper() in tables:
+                continue  # schema.table
+            cols.add(b.upper())
+            continue
+        w = a.upper()
+        if w in _SQL_KEYWORDS or w in short_tables or w in aliases or w.isdigit():
+            continue
+        cols.add(w)
     binds = sorted(set(re.findall(r"[#$]\{\s*([\w.]+)", sql)))
     return {"tables": tables, "columns": sorted(cols), "binds": binds}
 
@@ -463,7 +610,8 @@ def scan_xml(src: bytes, rel: str) -> dict | None:
             writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INTO|MERGE\s+INTO)\s+([A-Za-z_][\w$#]*)", sql, re.I)})
             out["statements"].append({"id": node, "kind": st, "file": rel, "line": ln, "tables": facts["tables"],
                                       "writes": writes, "columns": facts["columns"], "binds": facts["binds"],
-                                      "includes": re.findall(r"/\*include ([\w.]+)\*/", sql)})
+                                      "includes": re.findall(r"/\*include ([\w.]+)\*/", sql),
+                                      "calls": [c.upper() for c in re.findall(r"\bcall\s+([\w$#.]+)", sql, re.I)]})
             for i, p in enumerate(_clauses(sql)):
                 _sql_atom(out, rel, ln, node, "sql_predicate", p, i)
             for i, m in enumerate(re.finditer(r"\bCASE\b.*?\bEND\b|\b(?:DECODE|NVL2?|COALESCE)\s*\([^()]*(?:\([^()]*\)[^()]*)*\)", sql, re.I | re.S)):
@@ -478,7 +626,115 @@ def scan_xml(src: bytes, rel: str) -> dict | None:
             if et.lower() == "submission" and el.get("id"):
                 out["submissions"].append({"id": el.get("id"), "action": el.get("action")})
         return out
-    return None
+    return _batch_xml(root, tag, rel, line_of, text, out)
+
+
+_BATCH_TAGS = {"job", "step", "tasklet", "chunk", "batchlet", "job-detail", "jobdetail", "trigger", "scheduled-tasks",
+               "scheduled"}
+
+
+def _batch_xml(root, tag, rel, line_of, text, out):
+    """Spring Batch / JSR-352 job XML, Quartz job data, <task:scheduled>: each job is an entry point that leads to
+    the classes it names (bean class, ref, tasklet, reader/processor/writer, job-class)."""
+    local = lambda e: e.tag.split("}")[-1] if isinstance(e.tag, str) else ""  # noqa: E731
+    if not any(local(e).lower() in _BATCH_TAGS for e in root.iter()):
+        return None
+    beans = {}
+    for e in root.iter():
+        if local(e) == "bean" and e.get("id") and e.get("class"):
+            beans[e.get("id")] = e.get("class")
+    jobs = []
+    for e in root.iter():
+        lt = local(e).lower()
+        if lt == "job" and (e.get("id") or e.get("name")):
+            jobs.append((e.get("id") or e.get("name"), e))
+        elif lt in ("job-detail", "jobdetail"):
+            name = next((c.text for c in e if local(c) == "name" and c.text), None) or e.get("name") or e.get("id")
+            if name:
+                jobs.append((name.strip(), e))
+        elif lt == "scheduled":
+            jobs.append((f"{e.get('ref')}.{e.get('method')}", e))
+    out["batch_jobs"] = []
+    for jid, e in jobs:
+        classes, methods = set(), set()
+        for x in e.iter():
+            for k, v in x.attrib.items():
+                kk = k.split("}")[-1]
+                if kk in ("ref", "reader", "writer", "processor", "tasklet", "bean", "listener") and v in beans:
+                    classes.add(beans[v])
+                elif kk in ("class", "job-class", "jobClass") and "." in v:
+                    classes.add(v)
+            if local(x) in ("job-class", "jobClass") and x.text:
+                classes.add(x.text.strip())
+        if e.get("method") and e.get("ref") in beans:
+            classes.add(beans[e.get("ref")])
+            methods.add(e.get("method"))
+        pos = text.find(jid)
+        ln = line_of(len(text[:pos].encode("utf-8"))) if pos >= 0 else 1
+        out["batch_jobs"].append({"id": f"batchjob:{rel}#{jid}", "file": rel, "line": ln,
+                                  "classes": sorted(c.split(".")[-1] for c in classes), "methods": sorted(methods)})
+    return out if out["batch_jobs"] else None
+
+
+# ------------------------------------------------------------------ PL/SQL (packages, procedures, functions, triggers)
+_PLSQL_UNIT = re.compile(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:EDITIONABLE\s+|NONEDITIONABLE\s+)?"
+                         r"(PACKAGE\s+BODY|PACKAGE|PROCEDURE|FUNCTION|TRIGGER)\s+(?:\"?[\w$#]+\"?\.)?\"?([\w$#]+)\"?", re.I)
+_PLSQL_SUB = re.compile(r"^\s*(PROCEDURE|FUNCTION)\s+([\w$#]+)", re.I | re.M)
+
+
+def _plsql_blank(text: str) -> str:
+    """Comments and string contents replaced by spaces of the same length (offsets and lines stay put)."""
+    def blank(m):
+        return re.sub(r"[^\n]", " ", m.group(0))
+    t = re.sub(r"/\*.*?\*/|--[^\n]*", blank, text, flags=re.S)
+    return re.sub(r"'(?:[^']|'')*'", lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", t)
+
+
+def scan_plsql(src: bytes, rel: str) -> dict:
+    text = src.decode("utf-8", "replace")
+    code = _plsql_blank(text)  # for finding units and keywords: comments and string contents blanked
+    nocomment = re.sub(r"/\*.*?\*/|--[^\n]*", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    line_of = _lines(src)
+    out = {"methods": [], "atoms": [], "calls": [], "strings": [], "plsql_units": [], "jobs": []}
+    units = list(_PLSQL_UNIT.finditer(code))
+    segments = []
+    for i, m in enumerate(units):
+        kind, name = m.group(1).upper().split()[0], m.group(2).upper()
+        end = units[i + 1].start() if i + 1 < len(units) else len(code)
+        if kind == "PACKAGE" and "BODY" in m.group(1).upper():
+            subs = list(_PLSQL_SUB.finditer(code, m.end(), end))
+            for j, sm in enumerate(subs):
+                send = subs[j + 1].start() if j + 1 < len(subs) else end
+                segments.append((f"{name}.{sm.group(2).upper()}", "PROCEDURE", sm.start(), send))
+        elif kind == "PACKAGE":
+            continue  # specification: declarations only
+        else:
+            segments.append((name, kind, m.start(), end))
+    for name, kind, a, b in segments:
+        nid = f"plsql:{name}"
+        body = code[a:b]
+        ln = line_of(len(text[:a].encode("utf-8")))
+        facts = sql_facts(body)
+        writes = sorted({t.upper() for t in re.findall(r"\b(?:UPDATE|INSERT\s+INTO|MERGE\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][\w$#]*)", body, re.I)})
+        calls = sorted({c.upper() for c in re.findall(r"\b([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?)\s*\(", body)}
+                       - _SQL_KEYWORDS)
+        out["plsql_units"].append({"id": nid, "kind": kind, "file": rel, "line": ln, "tables": facts["tables"],
+                                   "writes": writes, "columns": facts["columns"], "calls": calls,
+                                   "entry": "trigger" if kind == "TRIGGER" else None})
+        for i, m in enumerate(re.finditer(r"\b(?:IF|ELSIF|WHEN)\b(.*?)\bTHEN\b", body, re.I | re.S)):
+            cond = nocomment[a + m.start(1):a + m.end(1)]  # same offsets, string literals kept
+            for k, pred in enumerate(_split_top(cond)):
+                pl = line_of(len(text[:a + m.start()].encode("utf-8")))
+                _sql_atom(out, rel, pl, nid, "plsql_condition", pred, 1000 * i + k)
+        for i, p in enumerate(_clauses(nocomment[a:b])):
+            _sql_atom(out, rel, ln, nid, "sql_predicate", p, 5000 + i)
+    for m in re.finditer(r"job_action\s*=>\s*'([^']+)'", text, re.I):
+        action = re.sub(r"^\s*(?:BEGIN\s+)?|;?\s*(?:END;?)?\s*$", "", m.group(1), flags=re.I)
+        target = re.match(r"([\w$#]+(?:\.[\w$#]+)?)", action)
+        if target:
+            out["jobs"].append({"id": f"dbjob:{rel}#{target.group(1).upper()}", "file": rel,
+                                "line": line_of(len(text[:m.start()].encode("utf-8"))), "target": target.group(1).upper()})
+    return out
 
 
 def _sql_atom(out, rel, ln, node, kind, text, n):
@@ -519,8 +775,47 @@ def _included(rel: str, include, exclude) -> bool:
         fnmatch.fnmatch(r, p) for p in exclude)
 
 
+def _decode_source(src: bytes) -> tuple[bytes, str]:
+    """Source as UTF-8 bytes. Korean sources saved as EUC-KR/CP949 are converted, so text and identifiers read
+    correctly; byte offsets are taken on the converted bytes."""
+    if src.startswith(b"\xef\xbb\xbf"):
+        return src[3:], "utf-8-sig"
+    try:
+        src.decode("utf-8")
+        return src, "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        return src.decode("cp949").encode("utf-8"), "cp949"
+    except UnicodeDecodeError:
+        return src.decode("utf-8", "replace").encode("utf-8"), "utf-8(깨진 바이트 대체)"
+
+
+def _open_path(path: Path) -> Path:
+    """Windows paths of 260 characters or more need the \\\\?\\ prefix to be opened."""
+    s = str(path.resolve())
+    if os.name == "nt" and len(s) >= 260 and not s.startswith("\\\\?\\"):
+        return Path("\\\\?\\" + s)
+    return path
+
+
+def stable_ids(r: dict, rel: str) -> None:
+    """Atom IDs from what the atom is, not where it sits: <file>:<owner>:<kind>:<hash of the normalized text>,
+    with ~2, ~3 for repeats inside the same owner. Editing other lines of the file keeps the IDs; the line
+    number stays a field."""
+    seen = {}
+    for a in r.get("atoms", []):
+        owner = a["owner"].split(":", 1)[-1]
+        if owner.startswith(rel):
+            owner = owner[len(rel):] or "(file)"
+        base = f"{rel}:{owner}:{a['kind']}:" + store.fingerprint(f"{a['op']}|{a['text']}", 8)
+        seen[base] = seen.get(base, 0) + 1
+        a["id"] = base if seen[base] == 1 else f"{base}~{seen[base]}"
+
+
 def scan_file(path: Path, rel: str) -> dict:
-    src = path.read_bytes()
+    raw = _open_path(path).read_bytes()
+    src, enc = _decode_source(raw)
     low = rel.lower()
     try:
         if low.endswith(".java"):
@@ -530,11 +825,19 @@ def scan_file(path: Path, rel: str) -> dict:
         elif low.endswith((".xml", ".clx")):
             r = scan_xml(src, rel)
             if r is None:
-                return {"skipped": "매퍼·화면이 아닌 XML"}
+                return {"skipped": "매퍼·화면·배치 작업이 아닌 XML"}
+        elif low.endswith(PLSQL_EXT):
+            r = scan_plsql(src, rel)
+            if not r["plsql_units"] and not r["jobs"]:
+                return {"skipped": "PL/SQL 단위가 없는 SQL 파일"}
         else:
             return {"skipped": "대상 확장자 아님"}
     except Exception as e:  # a file the parser cannot read is a recorded gap, not a crash
         return {"error": f"{type(e).__name__}: {e}"}
+    if "error" not in r:
+        stable_ids(r, rel)
+    if enc != "utf-8":
+        r["encoding"] = enc
     return r
 
 
@@ -545,16 +848,26 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
     cache_dir = store.path(work, "code_cache")
     cache_dir.mkdir(parents=True, exist_ok=True)
     files, results = [], {}
+    excluded, other_ext, long_paths = {}, 0, []
     for dp, dn, fn in os.walk(root):
         dn[:] = sorted(d for d in dn if d not in (".git", "node_modules"))
         for f in sorted(fn):
             p = Path(dp) / f
             rel = p.relative_to(root).as_posix()
-            if _included(rel, include, exclude):
-                files.append((p, rel))
+            if len(str(p)) >= 260:
+                long_paths.append(rel)
+            r = "/" + rel
+            if not any(fnmatch.fnmatch(r, "*" + x if not x.startswith("*") else x) for x in include):
+                other_ext += 1
+                continue
+            hit = next((x for x in exclude if fnmatch.fnmatch(r, x)), None)
+            if hit:
+                excluded[hit] = excluded.get(hit, 0) + 1
+                continue
+            files.append((p, rel))
     hits = 0
     for i, (p, rel) in enumerate(files, 1):
-        digest = store.file_digest(p)
+        digest = store.file_digest(_open_path(p))
         cp = cache_dir / (digest[:2]) / f"{digest}-{PARSER_VERSION}.json"
         cached = store.read_json(cp)
         if cached is not None and cached.get("rel") == rel:
@@ -567,9 +880,17 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
             progress(i, len(files))
     graph, atoms = link(results)
     errors = {rel: r["error"] for rel, r in results.items() if "error" in r}
+    skipped = {}
+    for r in results.values():
+        if "skipped" in r:
+            skipped[r["skipped"]] = skipped.get(r["skipped"], 0) + 1
     summary = {
         "root": str(root), "files": len(files), "cache_hits": hits,
         "parsed": sum(1 for r in results.values() if "skipped" not in r and "error" not in r),
+        "files_excluded_by_pattern": excluded, "files_other_extension": other_ext, "files_skipped": skipped,
+        "long_paths": len(long_paths), "long_path_examples": long_paths[:20],
+        "encodings": {e: sum(1 for r in results.values() if r.get("encoding") == e)
+                      for e in sorted({r.get("encoding") for r in results.values() if r.get("encoding")})},
         "errors": len(errors), "error_files": dict(list(errors.items())[:100]),
         "atoms": len(atoms), "technical_atoms": sum(1 for a in atoms if a.get("technical")),
         "nodes": len(graph["nodes"]), "edges": len(graph["edges"]),
@@ -577,11 +898,65 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
         "calls_to_library_types": graph["link_stats"]["library_calls"],
         "calls_ambiguous_unlinked": graph["link_stats"]["ambiguous_calls"],
         "entries": {k: sum(1 for n in graph["nodes"].values() if n.get("entry") == k)
-                    for k in ("screen", "batch", "url_unreferenced")},
+                    for k in ("screen", "batch", "url_unreferenced", "trigger", "db_job", "batch_job")},
     }
     store.write_jsonl(store.path(work, "code_atoms"), atoms)
+    AtomIndex.build(work, atoms)
     store.write_json(store.path(work, "code_graph"), graph | {"summary": summary})
     return summary
+
+
+class AtomIndex:
+    """code/atoms.sqlite: atom lookups by ID without loading the whole ledger (100,000-file sources)."""
+
+    def __init__(self, work):
+        import sqlite3
+        self.path = store.path(work, "code_atoms").with_suffix(".sqlite")
+        src = store.path(work, "code_atoms")
+        if not self.path.exists() or (src.exists() and src.stat().st_mtime > self.path.stat().st_mtime):
+            AtomIndex.build(work, store.read_jsonl(src))
+        self.db = sqlite3.connect(str(self.path))
+
+    @staticmethod
+    def build(work, atoms) -> None:
+        import json
+        import sqlite3
+        p = store.path(work, "code_atoms").with_suffix(".sqlite")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+        if tmp.exists():
+            tmp.unlink()
+        db = sqlite3.connect(str(tmp))
+        db.execute("CREATE TABLE atoms (id TEXT PRIMARY KEY, owner TEXT, body TEXT)")
+        db.executemany("INSERT OR REPLACE INTO atoms VALUES (?, ?, ?)",
+                       ((a["id"], a["owner"], json.dumps(a, ensure_ascii=False)) for a in atoms))
+        db.execute("CREATE INDEX atoms_owner ON atoms(owner)")
+        db.commit()
+        db.close()
+        os.replace(tmp, p)
+
+    # Windows cannot replace a database file another connection holds open: callers close it (with-block)
+    def close(self) -> None:
+        if getattr(self, "db", None) is not None:
+            self.db.close()
+            self.db = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __del__(self):
+        self.close()
+
+    def __contains__(self, atom_id) -> bool:
+        return self.db.execute("SELECT 1 FROM atoms WHERE id = ?", (atom_id,)).fetchone() is not None
+
+    def get(self, atom_id):
+        import json
+        row = self.db.execute("SELECT body FROM atoms WHERE id = ?", (atom_id,)).fetchone()
+        return json.loads(row[0]) if row else None
 
 
 def link(results: dict) -> tuple[dict, list]:
@@ -591,6 +966,8 @@ def link(results: dict) -> tuple[dict, list]:
     stmts_full, stmts_short = {}, {}
     url_to_methods = {}
     sub_actions = {}
+    plsql_units, batch_jobs, db_jobs = {}, [], []
+    constants, const_by_simple = {}, {}
     for rel, r in results.items():
         if "skipped" in r or "error" in r:
             continue
@@ -618,6 +995,21 @@ def link(results: dict) -> tuple[dict, list]:
                 sub_actions.setdefault(sub["id"], set()).add(sub["action"])
         if r.get("screen"):
             nodes[r["screen"]] = {"type": "screen", "file": rel, "line": 1, "entry": "screen"}
+        for u in r.get("plsql_units", []):
+            nodes[u["id"]] = {"type": "plsql", "kind": u["kind"], "file": u["file"], "line": u["line"],
+                              "tables": u["tables"], "writes": u["writes"], "columns": u["columns"]}
+            if u.get("entry"):
+                nodes[u["id"]]["entry"] = u["entry"]
+            plsql_units[u["id"][6:]] = u
+        for j in r.get("batch_jobs", []):
+            nodes[j["id"]] = {"type": "batch_job", "file": j["file"], "line": j["line"], "entry": "batch_job"}
+            batch_jobs.append(j)
+        for j in r.get("jobs", []):
+            nodes[j["id"]] = {"type": "db_job", "file": j["file"], "line": j["line"], "entry": "db_job"}
+            db_jobs.append(j)
+        for k, v in (r.get("constants") or {}).items():
+            constants[k] = v
+            const_by_simple.setdefault(k.split(".")[-1], set()).add(k)
         atoms.extend(r.get("atoms", []))
     for u, ms in url_to_methods.items():
         nodes[f"url:{u}"] = {"type": "url"}
@@ -628,12 +1020,11 @@ def link(results: dict) -> tuple[dict, list]:
         for a in acts:
             nodes.setdefault(f"url:{a}", {"type": "url"})
             edges.append({"from": f"sub:{sid}", "to": f"url:{a}", "via": "action"})
-    # screens -> their scripts (same stem) and submissions
+    # screens -> their script (exactly <name>.js or <stem>.js; a prefix would also catch Income2.js for Income.clx)
     for rel, r in results.items():
         if r.get("screen"):
-            stem = rel[:-4]
-            for other in results:
-                if other != rel and other.startswith(stem) and other.endswith(".js"):
+            for other in (rel + ".js", rel.rsplit(".", 1)[0] + ".js"):  # Income.clx.js or Income.js
+                if other in results:
                     edges.append({"from": r["screen"], "to": f"js:{other}", "via": "screen_script"})
             for sub in r.get("submissions", []):
                 if sub.get("id"):
@@ -684,6 +1075,58 @@ def link(results: dict) -> tuple[dict, list]:
                 edges.append({"from": s["from"], "to": f"sub:{v}", "via": "submission_id", "line": s["line"]})
             elif _URL.match(v) and f"url:{v}" in nodes:
                 edges.append({"from": s["from"], "to": f"url:{v}", "via": "url", "line": s["line"]})
+    # MyBatis mapper interface: IncomeMapper.findInputs() runs <mapper namespace="...IncomeMapper"> id="findInputs"
+    for full, sid in stmts_full.items():
+        if "." in full:
+            ns, stid = full.rsplit(".", 1)
+            jm = f"java:{ns.split('.')[-1]}.{stid}"
+            if jm in nodes:
+                edges.append({"from": jm, "to": sid, "via": "mapper_interface"})
+    # SQL statements and PL/SQL units calling PL/SQL units (CALL PKG.PROC, PKG.PROC(...) inside a body)
+    def plsql_target(name):
+        name = name.upper()
+        if name in plsql_units:
+            return f"plsql:{name}"
+        tail = name.split(".")[-1]
+        cand = [k for k in plsql_units if k == tail or k.endswith("." + tail)]
+        return f"plsql:{cand[0]}" if len(cand) == 1 else None
+    for rel, r in results.items():
+        for s_ in r.get("statements", []):
+            for c in s_.get("calls", []):
+                t = plsql_target(c)
+                if t:
+                    edges.append({"from": s_["id"], "to": t, "via": "plsql_call"})
+        for u in r.get("plsql_units", []):
+            pkg = u["id"][6:].split(".")[0] if "." in u["id"][6:] else None
+            for c in u.get("calls", []):
+                t = plsql_target(c) or (plsql_target(f"{pkg}.{c}") if pkg else None)
+                if t and t != u["id"]:
+                    edges.append({"from": u["id"], "to": t, "via": "plsql_call"})
+    for j in db_jobs:
+        t = plsql_target(j["target"])
+        if t:
+            edges.append({"from": j["id"], "to": t, "via": "db_job"})
+    _BATCH_METHODS = ("execute", "executeInternal", "read", "process", "write", "run", "doExecute")
+    for j in batch_jobs:
+        for cls in j["classes"]:
+            names = j["methods"] or _BATCH_METHODS
+            for mname in names:
+                for mid in methods_by_class.get(cls, {}).get(mname, ()):
+                    edges.append({"from": j["id"], "to": mid, "via": "batch_job"})
+    # constants: an atom naming a static final field gets its value (M3)
+    for a in atoms:
+        if not a["owner"].startswith("java:"):
+            continue
+        cls = a["owner"][5:].split(".")[0]
+        found = {}
+        for ident in a.get("identifiers", []):
+            key = ident if ident in constants else f"{cls}.{ident}" if f"{cls}.{ident}" in constants else None
+            if key is None and len(const_by_simple.get(ident.split(".")[-1], ())) == 1:
+                key = next(iter(const_by_simple[ident.split(".")[-1]]))
+            if key:
+                found[ident] = constants[key]
+        if found:
+            a["constants"] = found
     # unique edges
     seen, uniq = set(), []
     for e in edges:

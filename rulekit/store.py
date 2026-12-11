@@ -18,6 +18,8 @@ LAYOUT = {
     "guideline_ledger": "guideline/ledger.json",
     "guideline_assign": "guideline/assignments.jsonl",
     "guideline_rules": "guideline/rules.jsonl",
+    "page_confirmations": "guideline/page_confirmations.jsonl",
+    "guideline_assign_stale": "guideline/assignments.stale.jsonl",
     "code_atoms": "code/atoms.jsonl",
     "code_graph": "code/graph.json",
     "code_cache": "code/cache",

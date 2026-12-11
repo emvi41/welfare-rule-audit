@@ -59,13 +59,18 @@ TOOLS = [
           lambda w, a: api.terms_list(w, a.get("status"), a.get("limit", 200))),
     _tool("terms_check", "두 단계 규칙의 모든 용어가 등록된 ID인지, 한쪽 단계에서만 쓰인 용어가 무엇인지 검사.",
           {"rewrite": B}, [], lambda w, a: api.terms_check(w, a.get("rewrite", False))),
-    _tool("guideline_ingest", "1단계 시작: OCR·추출된 쪽 텍스트(JSON 파일 또는 txt/md 폴더)로 조각 장부를 만든다.",
-          {"pages": S, "previous_work": S}, ["pages"],
-          lambda w, a: api.guideline_ingest(w, a["pages"], a.get("previous_work"))),
+    _tool("guideline_ingest", "1단계 시작: local-ocr의 pages.json(권장: 쪽마다 글자 수·OCR 품질 관문이 같이 옴), 다른 JSON 또는 "
+          "txt/md 폴더로 조각 장부를 만든다. doc: 둘째 지침부터 이름을 준다(그 문서만 바뀜). 결과의 held_pages·missing_source_pages·"
+          "unmeasured_pages는 사람이 쪽을 확인해야(confirm-page, 사람 명령) 닫힌다. 너는 확인을 대신 기록하지 않는다.",
+          {"pages": S, "previous_work": S, "doc": S}, ["pages"],
+          lambda w, a: api.guideline_ingest(w, a["pages"], a.get("previous_work"), a.get("doc", ""))),
     _tool("guideline_next", "아직 배정하지 않은 지침 조각과 그 표지(수량·비교어·예외·양태·참조).",
-          {"limit": I, "page": I}, [], lambda w, a: api.guideline_next(w, a.get("limit", 20), a.get("page"))),
+          {"limit": I, "page": I, "doc": S}, [],
+          lambda w, a: api.guideline_next(w, a.get("limit", 20), a.get("page"), a.get("doc"))),
     _tool("guideline_assign", "조각 배정 저장. 각 항목 {fragment, class: rule|definition|reference|non_rule, rules:[규칙ID], "
-          "markers:{m1:'G-0001:atoms[0].value' 또는 'explained:이유'}, reason(non_rule)}. 많으면 file(JSON/JSONL).",
+          "markers:{m1:'G-0001:atoms[0].value' | 'G-0001:atoms[0].op'(비교어) | 'explained:이유' | 'ref:<조각ID>' | "
+          "'ref:page:<쪽>' | 'ref:external:<법령·문서 이름>'(참조)}, reason(non_rule)}. non_rule 조각의 수량·비교어·예외어는 "
+          "각각 explained:로 닫는다. 많으면 file(JSON/JSONL).",
           {"assignments": OBJ_LIST, "file": S}, [], lambda w, a: api.guideline_assign(w, _rows(a, "assignments"))),
     _tool("guideline_coverage", "지침 장부 닫힘 확인(모든 조각 배정·모든 표지 연결·글자 회계).", {}, [],
           lambda w, a: api.guideline_coverage(w)),
@@ -74,9 +79,11 @@ TOOLS = [
           lambda w, a: api.code_scan(w, a["root"], a.get("include"), a.get("exclude"))),
     _tool("code_scope", "규칙화 범위: 지정 진입점과, 용어·컬럼·테이블을 읽고 쓰는 코드에서 역추적한 진입점의 합집합 아래 원자. "
           "지정했으나 못 찾은 것, 역추적됐으나 지정하지 않은 진입점을 함께 낸다.",
-          {"entries": SL, "entries_file": S, "terms": SL, "columns": SL, "tables": SL, "all_terms": B, "all_code": B}, [],
+          {"entries": SL, "entries_file": S, "terms": SL, "columns": SL, "tables": SL, "all_terms": B, "all_code": B,
+                         "rule_terms": B}, [],
           lambda w, a: api.code_scope(w, a.get("entries"), a.get("entries_file"), a.get("terms"), a.get("columns"),
-                                      a.get("tables"), a.get("all_terms", False), a.get("all_code", False))),
+                                      a.get("tables"), a.get("all_terms", False), a.get("all_code", False),
+                                      a.get("rule_terms", False))),
     _tool("code_next", "아직 규칙이 되지 않은 범위 안 원자(프로그램별, 읽는 SQL 컬럼 포함).", {"programs": I}, [],
           lambda w, a: api.code_next(w, a.get("programs", 5))),
     _tool("code_mark", "업무 규칙이 아닌 원자 표시. 각 항목 {atom, reason}(사유 필수).", {"atoms": OBJ_LIST, "file": S}, [],
@@ -89,7 +96,9 @@ TOOLS = [
           lambda w, a: api.boundary_hints(w, a["text"])),
     _tool("db_snapshot_put", "오라클 MCP로 조회한 기준값 저장. 각 행 {table, column, key:{컬럼:값}, value, queried_at, sql}.",
           {"rows": OBJ_LIST, "file": S}, [], lambda w, a: api.db_snapshot_put(w, _rows(a, "rows"))),
-    _tool("compare_run", "3단계: 같은 용어 ID끼리 지침·코드 규칙을 대조해 판정한다.", {}, [], lambda w, a: api.compare_run(w)),
+    _tool("compare_run", "3단계: 같은 용어 ID끼리 지침·코드 규칙을 대조해 판정한다. 장부가 닫히지 않았으면 대조하지 않고 남은 항목을 돌려준다"
+          "(allow_incomplete:true면 미완료 표시를 달고 대조).", {"allow_incomplete": B}, [],
+          lambda w, a: api.compare_run(w, a.get("allow_incomplete", False))),
     _tool("report_build", "판정 보고서 HTML.", {}, [], lambda w, a: api.report_build(w)),
     _tool("status", "전체 진행 상황.", {}, [], lambda w, a: api.status(w)),
     _tool("job_status", "background로 시작한 작업의 상태. wait초(100 이하)까지 기다린다.", {"id": S, "wait": {"type": "number"}},
@@ -101,14 +110,15 @@ BY_NAME = {t["name"]: t for t in TOOLS}
 _CLI = {
     "code_scan": lambda a: ["code", "scan", "--root", a["root"]] + sum((["--include", x] for x in a.get("include") or []), [])
     + sum((["--exclude", x] for x in a.get("exclude") or []), []),
-    "compare_run": lambda a: ["compare", "run"],
+    "compare_run": lambda a: ["compare", "run"] + (["--allow-incomplete"] if a.get("allow_incomplete") else []),
     "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]
-    + (["--previous-work", a["previous_work"]] if a.get("previous_work") else []),
+    + (["--previous-work", a["previous_work"]] if a.get("previous_work") else [])
+    + (["--doc", a["doc"]] if a.get("doc") else []),
     "code_scope": lambda a: ["code", "scope"] + sum((["--entry", x] for x in a.get("entries") or []), [])
     + (["--entries-file", a["entries_file"]] if a.get("entries_file") else [])
     + sum((["--term", x] for x in a.get("terms") or []), []) + sum((["--column", x] for x in a.get("columns") or []), [])
     + sum((["--table", x] for x in a.get("tables") or []), []) + (["--all-terms"] if a.get("all_terms") else [])
-    + (["--all-code"] if a.get("all_code") else []),
+    + (["--all-code"] if a.get("all_code") else []) + (["--rule-terms"] if a.get("rule_terms") else []),
     "rules_check": lambda a: ["rules", "check"],
     "report_build": lambda a: ["report"],
     "status": lambda a: ["status"],

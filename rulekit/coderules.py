@@ -23,15 +23,17 @@ def next_batch(work, limit_programs: int = 5) -> dict:
     scope = store.read_json(store.path(work, "code_scope"))
     if scope is None:
         raise FileNotFoundError("code/scope.json이 없습니다. 먼저 code scope를 실행하세요")
-    atoms = {a["id"]: a for a in store.read_jsonl(store.path(work, "code_atoms"))}
+    from .codeatoms import AtomIndex
+    index = AtomIndex(work)
     graph = store.read_json(store.path(work, "code_graph"), {"nodes": {}, "edges": []})
     assigned, non_business = _closed(work)
     open_ids = [i for i in scope["in_scope_atoms"] if i not in assigned and i not in non_business]
     groups = {}
-    for i in open_ids:
-        a = atoms.get(i)
-        if a:
-            groups.setdefault(a["owner"], []).append(a)
+    with index:
+        for i in open_ids:
+            a = index.get(i)
+            if a:
+                groups.setdefault(a["owner"], []).append(a)
     callees = {}
     for e in graph["edges"]:
         if e["to"].startswith("sql:"):
@@ -41,12 +43,12 @@ def next_batch(work, limit_programs: int = 5) -> dict:
         node = graph["nodes"].get(owner, {})
         item = {"program": owner, "file": node.get("file"), "line": node.get("line"),
                 "atoms": [{k: a[k] for k in ("id", "kind", "line", "op", "text", "left", "right", "identifiers",
-                                             "literals", "context") if k in a} for a in groups[owner]]}
+                                             "literals", "context", "constants") if k in a} for a in groups[owner]]}
         sqls = callees.get(owner, [])
         if sqls:
             item["reads_sql"] = [{"id": s, "tables": graph["nodes"].get(s, {}).get("tables"),
                                   "columns": graph["nodes"].get(s, {}).get("columns")} for s in sqls]
-        if node.get("type") == "sql":
+        if node.get("type") in ("sql", "plsql"):
             item["sql"] = {"tables": node.get("tables"), "columns": node.get("columns"), "binds": node.get("binds")}
         out.append(item)
     return {"open_atoms": len(open_ids), "open_programs": len(groups), "batch": out}
@@ -61,4 +63,6 @@ def coverage(work) -> dict:
             "in_rules": sum(1 for i in in_scope if i in assigned),
             "non_business": sum(1 for i in in_scope if i in non_business and i not in assigned),
             "open": len(open_ids), "open_atoms": open_ids[:200],
-            "out_of_scope_business_atoms": (scope.get("atoms") or {}).get("business_out_of_scope")}
+            "out_of_scope_business_atoms": (scope.get("atoms") or {}).get("business_out_of_scope"),
+            "touching_unreached": len(scope.get("touching_unreached", [])),
+            "touching_unreached_nodes": scope.get("touching_unreached", [])[:100]}

@@ -21,9 +21,10 @@ sys.path.insert(0, str(KIT))
 from rulekit import api, boundary, compare, guideline, mcp_server, store, terms as T  # noqa: E402
 
 FIX = KIT / "tests" / "fixtures" / "income"
-SERVICE_ATOM = "server/IncomeService.java:13:457"
-VALID_ATOMS = ["mappers/IncomeMapper.xml:2:Income.findInputs#2", "mappers/IncomeMapper.xml:2:Income.findInputs#3"]
-DATE_KEY_ATOM = "mappers/IncomeMapper.xml:9:Income.storeRequirement#1"
+SERVICE_ATOM = "server/IncomeService.java:IncomeService.check:compare:c726f3ba"
+VALID_ATOMS = ["mappers/IncomeMapper.xml:Income.findInputs:sql_predicate:d490180f",
+               "mappers/IncomeMapper.xml:Income.findInputs:sql_predicate:caff69eb"]
+DATE_KEY_ATOM = "mappers/IncomeMapper.xml:Income.storeRequirement:sql_predicate:890362f6"
 
 STD_TERMS = [
     {"stndTrmId": "T001", "stndTrmNm": "소득인정액", "trmEngAbrvNm": "RECOGNIZED_INCOME"},
@@ -37,6 +38,12 @@ PAGE_77 = ("1. 생계급여 수급자 선정기준\n"
            "| 가구규모 | 7인 | 3,044,848원 |\n\n"
            "※ 금융재산 조회는 금융정보시스템에 조회 요청하여 회신받은 결과를 반영한다.\n"
            "※ 금융정보시스템은 금융기관 자료로 금융재산을 산정한다.")
+# fragment IDs are p<page>.<6 hex of the text>: the four fragments of PAGE_77, in order
+F = [f["id"] for f in guideline.build_ledger([{"page": 77, "text": PAGE_77}])["fragments"]]
+# what local-ocr writes for a text-layer page: its own glyph count comes with the text
+PAGES_77 = {"schema": "local-ocr/pages-1", "doc_id": "test", "pages": [
+    {"page": 77, "text": PAGE_77, "source": "text_layer", "measured_chars": len("".join(PAGE_77.split())),
+     "ocr_chars": 0, "quality": {"gate": "pass", "reasons": []}}]}
 
 
 def g_rules(prj_query, prj_asset):
@@ -49,24 +56,24 @@ def g_rules(prj_query, prj_asset):
          "atoms": [{"item": "STD:T001", "op": "<=", "value": 3044848, "unit": "원",
                     "context": {"when": [{"item": "STD:T002", "op": "=", "value": 7}]}}],
          "effect": {"item": "STD:T004", "value": "충족"},
-         "source": {"fragments": ["p0077.001", "p0077.002"],
+         "source": {"fragments": [F[0], F[1]],
                     "quote": "소득인정액이 생계급여 선정기준액 이하인 가구는 생계급여 소득 요건을 충족한다."}},
         {"rule_id": "G-0002", "stage": "guideline", "statement": "금융재산 조회 결과를 회신받아 반영한다",
          "rule_type": "DATA_REQUIREMENT", "modality": "OBLIGATION", "implementability": "SYSTEM",
          "expected_locus": ["EXTERNAL_INTERFACE"],
          "system_boundary": {"value": "TARGET", "system": "사회보장정보시스템",
-                             "evidence": {"fragment": "p0077.003", "quote": "조회 요청하여 회신받은 결과를 반영한다"},
+                             "evidence": {"fragment": F[2], "quote": "조회 요청하여 회신받은 결과를 반영한다"},
                              "reason": "요청·수신·반영은 대상 시스템의 몫"},
          "atoms": [{"item": prj_query, "op": "exists"}],
-         "source": {"fragments": ["p0077.003"], "quote": "금융재산 조회는 금융정보시스템에 조회 요청하여 회신받은 결과를 반영한다"}},
+         "source": {"fragments": [F[2]], "quote": "금융재산 조회는 금융정보시스템에 조회 요청하여 회신받은 결과를 반영한다"}},
         {"rule_id": "G-0003", "stage": "guideline", "statement": "금융정보시스템이 금융기관 자료로 금융재산을 산정한다",
          "rule_type": "CALCULATION", "modality": "CONSTITUTIVE", "implementability": "EXTERNAL_SYSTEM",
          "expected_locus": ["NONE"],
          "system_boundary": {"value": "EXTERNAL", "system": "금융정보시스템",
-                             "evidence": {"fragment": "p0077.004", "quote": "금융정보시스템은 금융기관 자료로 금융재산을 산정한다"},
+                             "evidence": {"fragment": F[3], "quote": "금융정보시스템은 금융기관 자료로 금융재산을 산정한다"},
                              "reason": "연계 기관 시스템 안의 산정"},
          "atoms": [{"item": prj_asset, "op": "assign", "value": "금융기관 자료 기준 산정"}],
-         "source": {"fragments": ["p0077.004"], "quote": "금융정보시스템은 금융기관 자료로 금융재산을 산정한다"}},
+         "source": {"fragments": [F[3]], "quote": "금융정보시스템은 금융기관 자료로 금융재산을 산정한다"}},
     ]
 
 
@@ -85,11 +92,11 @@ def c_rules(prj_period):
 
 
 ASSIGN = [
-    {"fragment": "p0077.001", "class": "rule", "rules": ["G-0001"], "markers": {"m1": "G-0001:atoms[0].op"}},
-    {"fragment": "p0077.002", "class": "rule", "rules": ["G-0001"],
+    {"fragment": F[0], "class": "rule", "rules": ["G-0001"], "markers": {"m1": "G-0001:atoms[0].op"}},
+    {"fragment": F[1], "class": "rule", "rules": ["G-0001"],
      "markers": {"m1": "G-0001:atoms[0].context.when[0].value", "m2": "G-0001:atoms[0].value"}},
-    {"fragment": "p0077.003", "class": "rule", "rules": ["G-0002"]},
-    {"fragment": "p0077.004", "class": "rule", "rules": ["G-0003"]},
+    {"fragment": F[2], "class": "rule", "rules": ["G-0002"]},
+    {"fragment": F[3], "class": "rule", "rules": ["G-0003"]},
 ]
 SNAPSHOT = [{"table": "INCOME_LIMIT", "column": "LIMIT_WON", "key": {"HOUSEHOLD_SIZE": 7}, "value": 3044848,
              "queried_at": "2026-12-11T10:00:00+09:00", "sql": "SELECT LIMIT_WON FROM INCOME_LIMIT WHERE HOUSEHOLD_SIZE = 7"}]
@@ -102,7 +109,7 @@ class Base(unittest.TestCase):
         self.work.mkdir()
         (self.tmp / "terms.json").write_text(json.dumps(STD_TERMS, ensure_ascii=False), encoding="utf-8")
         (self.tmp / "words.json").write_text(json.dumps(STD_WORDS, ensure_ascii=False), encoding="utf-8")
-        (self.tmp / "pages.json").write_text(json.dumps({"pages": [{"page": 77, "text": PAGE_77}]}, ensure_ascii=False),
+        (self.tmp / "pages.json").write_text(json.dumps(PAGES_77, ensure_ascii=False),
                                              encoding="utf-8")
 
     def tearDown(self):
@@ -215,9 +222,9 @@ class GuidelineTest(Base):
         out = api.guideline_ingest(self.work, self.tmp / "pages.json")
         self.assertEqual(out["fragments"], 4)
         frags = {f["id"]: f for f in api.guideline_next(self.work, 10)["fragments"]}
-        vals = [m["value"] for m in frags["p0077.002"]["markers"] if m["type"] == "quantity"]
+        vals = [m["value"] for m in frags[F[1]]["markers"] if m["type"] == "quantity"]
         self.assertEqual(vals, [7, 3044848.0])
-        self.assertTrue(any(h["suggests"] == "SPLIT_EXCHANGE" for h in frags["p0077.003"]["boundary_hints"]))
+        self.assertTrue(any(h["suggests"] == "SPLIT_EXCHANGE" for h in frags[F[2]]["boundary_hints"]))
 
     def test_coverage_closes_only_when_everything_attached(self):
         self.build_all()
@@ -229,18 +236,18 @@ class GuidelineTest(Base):
         api.guideline_assign(self.work, bad)
         cov = api.guideline_coverage(self.work)
         self.assertFalse(cov["complete"])
-        self.assertIn("p0077.002#m2", cov["open_markers"])
+        self.assertIn(F[1] + "#m2", cov["open_markers"])
 
     def test_quote_and_boundary_checks(self):
         self.build_all()
         g = g_rules(self.ids["query"], self.ids["asset"])
         g[2]["rule_id"] = "G-0098"
-        g[2]["system_boundary"] = {"value": "EXTERNAL", "evidence": {"fragment": "p0077.004", "quote": "없는 문장"}}
+        g[2]["system_boundary"] = {"value": "EXTERNAL", "evidence": {"fragment": F[3], "quote": "없는 문장"}}
         g[0]["rule_id"] = "G-0097"
         g[0]["source"]["quote"] = "소득인정액이 기준 미만이면"
         res = api.rules_put(self.work, [g[2], g[0]])
         msgs = " / ".join(p["problem"] for p in res["problems"])
-        self.assertIn("근거 인용이 조각 p0077.004 원문에 없습니다", msgs)
+        self.assertIn(f"근거 인용이 조각 {F[3]} 원문에 없습니다", msgs)
         self.assertIn("reason이 필요합니다", msgs)
         self.assertIn("연계 시스템 이름", msgs)
         self.assertIn("source.quote가 원문 조각에 없습니다", msgs)
@@ -255,11 +262,13 @@ class GuidelineTest(Base):
         (self.tmp / "pages2.json").write_text(json.dumps({"pages": [{"page": 80, "text": changed}]}, ensure_ascii=False),
                                               encoding="utf-8")
         out = api.guideline_ingest(new, self.tmp / "pages2.json", previous_work=self.work)
-        self.assertEqual(out["reused_fragments"], 2)  # p0077.003/004 → p0080.003/004; G-0001 spans a changed row
+        self.assertEqual(out["reused_fragments"], 2)  # the two 금융재산 fragments → page 80; G-0001 spans a changed row
         self.assertEqual(out["changed_fragments"], 2)
         ids = [r["rule_id"] for r in store.read_jsonl(store.path(new, "guideline_rules"))]
         self.assertEqual(sorted(ids), ["G-0002", "G-0003"])
-        self.assertEqual([f["id"] for f in api.guideline_next(new, 10)["fragments"]], ["p0080.001", "p0080.002"])
+        f80 = [f["id"] for f in guideline.build_ledger([{"page": 80, "text": changed}])["fragments"]]
+        self.assertEqual([f["id"] for f in api.guideline_next(new, 10)["fragments"]], f80[:2])
+        self.assertEqual(f80[2:], [F[2].replace("p0077", "p0080"), F[3].replace("p0077", "p0080")])
 
 
 class CodeTest(Base):
@@ -335,7 +344,7 @@ class CompareTest(Base):
     def test_unknown_boundary_never_compared(self):
         self.build_all()
         rows = store.read_jsonl(store.path(self.work, "guideline_rules"))
-        rows[0]["system_boundary"] = {"value": "UNKNOWN", "evidence": {"fragment": "p0077.001", "quote": "소득인정액이"},
+        rows[0]["system_boundary"] = {"value": "UNKNOWN", "evidence": {"fragment": F[0], "quote": "소득인정액이"},
                                       "reason": "어느 시스템인지 문장에 없음"}
         store.write_jsonl(store.path(self.work, "guideline_rules"), rows)
         compare.run(self.work)

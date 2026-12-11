@@ -103,15 +103,26 @@ class Dictionary:
     def _index(self) -> None:
         self.by_name: dict[str, str] = {}
         self.by_physical: dict[str, str] = {}
-        for tid, t in self.terms.items():
-            if t.get("merged_into"):
-                continue
-            for n in [t.get("name", "")] + list(t.get("synonyms", [])):
-                if n:
-                    self.by_name.setdefault(korean_key(n), tid)
-            for p in t.get("physical", []):
-                if physical_key(p):
-                    self.by_physical.setdefault(physical_key(p), tid)
+        for tid in self.terms:
+            self._index_one(tid)
+
+    def _index_one(self, tid: str) -> None:
+        """Add one term's names to the lookup tables (first registration wins, as in a full rebuild).
+        Incremental so that importing N terms is O(N), not O(N^2)."""
+        t = self.terms[tid]
+        if t.get("merged_into"):
+            return
+        for n in [t.get("name", "")] + list(t.get("synonyms", [])):
+            if n:
+                self.by_name.setdefault(korean_key(n), tid)
+        for p in t.get("physical", []):
+            if physical_key(p):
+                self.by_physical.setdefault(physical_key(p), tid)
+
+    def _unindex(self, tid: str) -> None:
+        for table in (self.by_name, self.by_physical):
+            for k in [k for k, v in table.items() if v == tid]:
+                del table[k]
 
     def canonical(self, tid: str) -> str:
         seen = set()
@@ -131,11 +142,18 @@ class Dictionary:
             return None
         return "".join(self.words[p] for p in parts)
 
+    def compose_partial(self, identifier: str) -> tuple[str, list[str]]:
+        """Korean for the parts that have a standard word, and the parts that have none."""
+        parts = identifier_parts(identifier)
+        return "".join(self.words.get(p, "") for p in parts), [p for p in parts if p not in self.words]
+
     def resolve(self, text: str) -> dict:
         """Term for a Korean word or a code identifier.
 
-        match: name | physical | composed | none. A none result lists candidates (shared syllables) so
-        Qwen can pick one, add a synonym, or create a provisional term."""
+        match: id | name | physical | composed | none. A none result lists candidates (shared syllables) so
+        Qwen can pick one, add a synonym, or create a provisional term.
+        A composed name made of a single standard word (AMT -> 금액) is too general to name a term by itself:
+        it is offered as a candidate, never matched."""
         text = (text or "").strip()
         out = {"query": text, "id": None, "status": None, "match": "none"}
         tid = None
@@ -147,10 +165,19 @@ class Dictionary:
                 tid, out["match"] = self.by_physical[key], "physical"
             else:
                 name = self.compose(text)
-                if name and korean_key(name) in self.by_name:
+                single = len(identifier_parts(text)) == 1
+                if name and korean_key(name) in self.by_name and not single:
                     tid, out["match"], out["composed_name"] = self.by_name[korean_key(name)], "composed", name
                 elif name:
                     out["composed_name"] = name
+                    if single:
+                        out["note"] = "표준단어 하나로만 된 식별자는 용어로 확정하지 않습니다(후보만)"
+                else:
+                    partial, unknown = self.compose_partial(text)
+                    if unknown:
+                        out["unknown_words"] = unknown
+                    if partial:
+                        out["composed_partial"] = partial
         else:
             key = korean_key(text)
             if key in self.by_name:
@@ -159,7 +186,7 @@ class Dictionary:
             t = self.terms[tid]
             out.update(id=tid, status=t["status"], name=t.get("name"))
         else:
-            out["candidates"] = self.candidates(out.get("composed_name") or text)
+            out["candidates"] = self.candidates(out.get("composed_name") or out.get("composed_partial") or text)
         return out
 
     def candidates(self, text: str, limit: int = 5) -> list[dict]:
@@ -181,14 +208,14 @@ class Dictionary:
         return [{"id": tid, "name": n, "score": s} for s, tid, n in scored[:limit]]
 
     # ----- changes
-    def _claim(self, tid: str, names, physicals) -> None:
+    def _claim(self, tid: str, names, physicals, ignore=()) -> None:
         for n in names:
             other = self.by_name.get(korean_key(n))
-            if other and other != tid:
+            if other and other != tid and other not in ignore:
                 raise TermError(f"'{n}'은(는) 이미 {other}({self.terms[other].get('name')})의 이름·동의어입니다")
         for p in physicals:
             other = self.by_physical.get(physical_key(p))
-            if other and other != tid:
+            if other and other != tid and other not in ignore:
                 raise TermError(f"'{p}'은(는) 이미 {other}({self.terms[other].get('name')})의 물리명입니다")
 
     def upsert_standard(self, *, name: str, physical=(), source_id: str | None = None, domain=None,
@@ -200,10 +227,12 @@ class Dictionary:
         # A provisional term with exactly the same name or physical name is the same concept: merge it.
         olds = {self.by_name.get(korean_key(name))} | {self.by_physical.get(physical_key(p)) for p in physical}
         olds = [o for o in olds if o and o != tid and self.terms[o]["status"] == "provisional"]
+        # Check the claim before anything changes: a conflict with another term leaves the dictionary as it was
+        # (no provisional term pointing at a standard term that was never stored).
+        self._claim(tid, [name], physical, ignore=set(olds))
         for o in olds:
             self.terms[o]["merged_into"] = tid
-        self._index()
-        self._claim(tid, [name], physical)
+            self._unindex(o)
         t["name"] = name
         for p in physical:
             if p not in t["physical"]:
@@ -213,7 +242,7 @@ class Dictionary:
         if definition:
             t["definition"] = definition
         self.terms[tid] = t
-        self._index()
+        self._index_one(tid)
         for o in olds:
             self._absorb(o, tid)
             self.auto_promoted.append({"provisional": o, "standard": tid})
@@ -227,7 +256,7 @@ class Dictionary:
         for ph in p.get("physical", []):
             if physical_key(ph) not in self.by_physical:
                 s.setdefault("physical", []).append(ph)
-        self._index()
+        self._index_one(std_id)
 
     def add_provisional(self, name: str, synonyms=(), physical=(), note: str | None = None) -> dict:
         """New PRJ term, unless the name (or a synonym, or a physical name) already resolves."""

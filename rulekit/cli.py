@@ -59,9 +59,17 @@ def build_parser() -> argparse.ArgumentParser:
     x = g.add_parser("ingest", help="쪽 텍스트(JSON 또는 txt/md 폴더)로 장부 만들기")
     x.add_argument("--pages", required=True)
     x.add_argument("--previous-work", help="이전 판 작업 폴더: 같은 문장의 배정·규칙 재사용")
+    x.add_argument("--doc", default="", help="문서 이름(둘째 지침부터). 같은 이름의 문서만 바꾸고 다른 문서는 그대로 둠")
     x = g.add_parser("next", help="아직 배정되지 않은 조각")
     x.add_argument("--limit", type=int, default=20)
     x.add_argument("--page", type=int)
+    x.add_argument("--doc")
+    x = g.add_parser("confirm-page", help="사람이 쪽을 확인했음을 기록(지금 쪽 글자에 묶임)")
+    x.add_argument("--page", type=int, required=True)
+    x.add_argument("--kind", required=True, choices=["checked", "no_text", "unmeasured_ok"])
+    x.add_argument("--reason", required=True)
+    x.add_argument("--by", required=True, help="확인한 사람")
+    x.add_argument("--doc", default="")
     x = g.add_parser("assign", help="조각 배정 저장")
     x.add_argument("--from", dest="src", required=True)
     g.add_parser("coverage", help="조각·표지 닫힘 확인")
@@ -79,6 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--table", action="append")
     x.add_argument("--all-terms", action="store_true", help="사전에 물리명이 있는 모든 용어로 역추적")
     x.add_argument("--all-code", action="store_true", help="전체 소스의 업무 원자를 범위로(전수 장부)")
+    x.add_argument("--rule-terms", action="store_true", help="1단계 규칙(TARGET·미정)이 쓰는 용어로 역추적")
     x = c.add_parser("next", help="아직 해석되지 않은 원자(프로그램별)")
     x.add_argument("--programs", type=int, default=5)
     x = c.add_parser("mark", help="비업무 원자 표시(사유 필수)")
@@ -98,7 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     x = d.add_parser("put")
     x.add_argument("--from", dest="src", required=True)
 
-    sub.add_parser("compare", help="3단계 대조").add_subparsers(dest="cmd", required=True).add_parser("run")
+    x = sub.add_parser("compare", help="3단계 대조").add_subparsers(dest="cmd", required=True).add_parser("run")
+    x.add_argument("--allow-incomplete", action="store_true",
+                   help="장부가 닫히지 않아도 대조(결과에 미완료와 남은 수를 표시)")
     sub.add_parser("report", help="보고서 HTML")
     sub.add_parser("status", help="전체 진행 상황")
 
@@ -127,14 +138,15 @@ def dispatch(ns) -> dict:
                 "list": lambda: api.terms_list(w, ns.status, ns.limit),
                 "check": lambda: api.terms_check(w, ns.rewrite)}[c]()
     if g == "guideline":
-        return {"ingest": lambda: api.guideline_ingest(w, ns.pages, ns.previous_work),
-                "next": lambda: api.guideline_next(w, ns.limit, ns.page),
+        return {"ingest": lambda: api.guideline_ingest(w, ns.pages, ns.previous_work, ns.doc),
+                "next": lambda: api.guideline_next(w, ns.limit, ns.page, ns.doc),
+                "confirm-page": lambda: api.guideline_confirm_page(w, ns.page, ns.kind, ns.reason, ns.by, ns.doc),
                 "assign": lambda: api.guideline_assign(w, _load_rows(ns.src)),
                 "coverage": lambda: api.guideline_coverage(w)}[c]()
     if g == "code":
         return {"scan": lambda: api.code_scan(w, ns.root, ns.include, ns.exclude),
                 "scope": lambda: api.code_scope(w, ns.entry, ns.entries_file, ns.term, ns.column, ns.table, ns.all_terms,
-                                            ns.all_code),
+                                            ns.all_code, ns.rule_terms),
                 "next": lambda: api.code_next(w, ns.programs),
                 "mark": lambda: api.code_mark(w, _load_rows(ns.src)),
                 "coverage": lambda: api.code_coverage(w)}[c]()
@@ -145,7 +157,7 @@ def dispatch(ns) -> dict:
     if g == "db":
         return api.db_snapshot_put(w, _load_rows(ns.src))
     if g == "compare":
-        return api.compare_run(w)
+        return api.compare_run(w, ns.allow_incomplete)
     if g == "report":
         return api.report_build(w)
     if g == "status":

@@ -87,18 +87,42 @@ def terms_check(work, rewrite=False):
 
 
 # ----- stage 1
-def guideline_ingest(work, pages, previous_work=None):
+def guideline_ingest(work, pages, previous_work=None, doc=""):
+    """Build (or rebuild) one document's fragment ledger. Other documents in the same work folder are kept.
+    Assignments whose fragment no longer exists (its text changed) move to assignments.stale.jsonl and are
+    reported, with the rules that cite those fragments, so nothing silently points at different text."""
     cfg = B.load_config(work)
-    ledger = G.build_ledger(G.load_pages(pages), hint_fn=lambda t: B.hints(t, cfg))
+    src = G.load_document(pages)
+    doc = doc or ""
+    new = G.build_ledger(src["pages"], hint_fn=lambda t: B.hints(t, cfg), doc=doc)
+    new["docs"][doc].update({"source_file": str(pages), "schema": src["schema"], "extractor_doc_id": src["doc_id"]})
+    old = store.read_json(store.path(work, "guideline_ledger"))
+    ledger = G.merge_ledger(old, new, doc)
     store.write_json(store.path(work, "guideline_ledger"), ledger)
-    out = {"pages": len(ledger["pages"]), "fragments": len(ledger["fragments"]),
-           "markers": sum(len(f["markers"]) for f in ledger["fragments"]),
-           "empty_pages": [p["page"] for p in ledger["pages"] if p["empty"]]}
+    ids = {f["id"] for f in ledger["fragments"]}
+    assigns = store.read_jsonl(store.path(work, "guideline_assign"))
+    stale = [a for a in assigns if a.get("fragment") not in ids]
+    if stale:
+        store.write_jsonl(store.path(work, "guideline_assign"), [a for a in assigns if a.get("fragment") in ids])
+        prev = store.read_jsonl(store.path(work, "guideline_assign_stale"))
+        store.write_jsonl(store.path(work, "guideline_assign_stale"), prev + stale)
+    stale_ids = {a.get("fragment") for a in stale}
+    rules_stale = [r["rule_id"] for r in store.read_jsonl(store.path(work, "guideline_rules"))
+                   if set((r.get("source") or {}).get("fragments", [])) - ids]
+    states = G.page_states(ledger, store.read_jsonl(store.path(work, "page_confirmations")))
+    out = {"doc": doc, "pages": len(new["pages"]), "fragments": len(new["fragments"]),
+           "markers": sum(len(f["markers"]) for f in new["fragments"]),
+           "empty_pages": [p["page"] for p in new["pages"] if p["empty"]],
+           "page_gaps": new["docs"][doc]["page_gaps"],
+           "other_docs_kept": sorted(k for k in ledger.get("docs", {}) if k != doc),
+           "stale_assignments": sorted(stale_ids)[:100], "stale_assignments_count": len(stale_ids),
+           "rules_citing_missing_fragments": rules_stale[:100],
+           **{k: v[:100] for k, v in states.items() if k != "confirmed_pages"}}
     if previous_work:
         prev_led = store.read_json(store.path(previous_work, "guideline_ledger"), {"fragments": []})
         prev_as = store.read_jsonl(store.path(previous_work, "guideline_assign"))
         prev_rules = {r["rule_id"]: r for r in store.read_jsonl(store.path(previous_work, "guideline_rules"))}
-        res = G.reuse_previous(ledger, prev_led, prev_as)
+        res = G.reuse_previous(new, prev_led, prev_as)
         remap = {a["reused_from"]: a["fragment"] for a in res["reused"]}
         copied = []
         for r in prev_rules.values():
@@ -112,20 +136,43 @@ def guideline_ingest(work, pages, previous_work=None):
                 nr["reused_from_edition"] = str(previous_work)
                 copied.append(nr)
         keep_ids = {r["rule_id"] for r in copied}
-        assigns = [a for a in res["reused"] if all(rid in keep_ids for rid in a.get("rules", []) or [])]
-        _upsert(store.path(work, "guideline_assign"), assigns, "fragment")
+        reused = [a for a in res["reused"] if all(rid in keep_ids for rid in a.get("rules", []) or [])]
+        _upsert(store.path(work, "guideline_assign"), reused, "fragment")
         _upsert(store.path(work, "guideline_rules"), copied, "rule_id")
-        out["reused_fragments"] = len(assigns)
-        out["changed_fragments"] = len(ledger["fragments"]) - len(assigns)
+        out["reused_fragments"] = len(reused)
+        out["changed_fragments"] = len(new["fragments"]) - len(reused)
         out["reused_rules"] = len(copied)
     return out
 
 
-def guideline_next(work, limit=20, page=None):
+def guideline_confirm_page(work, page, kind, reason, by, doc=""):
+    """A person's confirmation of one page, for its text as it is now (a later re-extraction that changes the
+    page text voids it). kind: checked (read against the page image) | no_text (the page has no text to
+    take) | unmeasured_ok (a transcription nothing can count; the person vouches for completeness)."""
+    if kind not in G.CONFIRM_KINDS:
+        return {"ok": False, "error": f"kind는 {G.CONFIRM_KINDS} 중 하나"}
+    if not (reason or "").strip() or not (by or "").strip():
+        return {"ok": False, "error": "reason과 by(확인한 사람)가 필요합니다"}
+    led = store.read_json(store.path(work, "guideline_ledger"), {"pages": [], "docs": {}})
+    page = int(page)
+    row = next((p for p in led["pages"] if p.get("doc", "") == (doc or "") and p["page"] == page), None)
+    gap = page in ((led.get("docs") or {}).get(doc or "", {}).get("page_gaps") or [])
+    if row is None and not gap:
+        return {"ok": False, "error": f"장부에 없는 쪽: {doc or ''}/{page}"}
+    fp = row["fingerprint"] if row else store.fingerprint("")
+    rec = {"doc": doc or "", "page": page, "kind": kind, "reason": reason, "by": by, "fingerprint": fp,
+           "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    rows = [c for c in store.read_jsonl(store.path(work, "page_confirmations"))
+            if not (c.get("doc", "") == rec["doc"] and c.get("page") == page)]
+    store.write_jsonl(store.path(work, "page_confirmations"), rows + [rec])
+    return {"ok": True, "confirmed": rec}
+
+
+def guideline_next(work, limit=20, page=None, doc=None):
     led = store.read_json(store.path(work, "guideline_ledger"))
     if led is None:
         raise FileNotFoundError("guideline/ledger.json이 없습니다. 먼저 guideline ingest를 실행하세요")
-    batch = G.next_batch(led, store.read_jsonl(store.path(work, "guideline_assign")), limit, page)
+    batch = G.next_batch(led, store.read_jsonl(store.path(work, "guideline_assign")), limit, page, doc)
     return {"count": len(batch), "fragments": batch}
 
 
@@ -145,7 +192,8 @@ def guideline_coverage(work):
     if led is None:
         raise FileNotFoundError("guideline/ledger.json이 없습니다. 먼저 guideline ingest를 실행하세요")
     return G.coverage(led, store.read_jsonl(store.path(work, "guideline_assign")),
-                      store.read_jsonl(store.path(work, "guideline_rules")))
+                      store.read_jsonl(store.path(work, "guideline_rules")),
+                      store.read_jsonl(store.path(work, "page_confirmations")))
 
 
 # ----- stage 2
@@ -156,16 +204,18 @@ def code_scan(work, root, include=None, exclude=None):
 
 
 def code_scope(work, entries=None, entries_file=None, terms=None, columns=None, tables=None, all_terms=False,
-               all_code=False):
+               all_code=False, rule_terms=False):
     names = _list(entries)
     if entries_file:
         names += [l.strip() for l in Path(entries_file).read_text(encoding="utf-8-sig").splitlines()
                   if l.strip() and not l.startswith("#")]
     res = S.build(work, names, _list(terms), _list(columns), _list(tables), use_all_terms=bool(all_terms),
-                  all_code=bool(all_code))
+                  all_code=bool(all_code), rule_terms=bool(rule_terms))
     res = dict(res)
     res["in_scope_atoms"] = len(res["in_scope_atoms"])
     res["trace_paths"] = {k: v for k, v in list(res["trace_paths"].items())[:30]}
+    res["touching_unreached_count"] = len(res["touching_unreached"])
+    res["touching_unreached"] = res["touching_unreached"][:100]
     return res
 
 
@@ -189,27 +239,35 @@ def code_coverage(work):
 
 # ----- rules, boundary, DB values
 def rules_put(work, rules):
+    """Check every rule first and save only the ones without problems; the others come back with their problems
+    and are not stored, so a rule with a problem never reaches the comparison."""
     rows = _list(rules)
-    by_stage = {"guideline": [], "code": []}
     for r in rows:
-        if r.get("stage") not in by_stage:
-            return {"ok": False, "error": f"{r.get('rule_id')}: stage가 guideline/code가 아닙니다"}
-        by_stage[r["stage"]].append(r)
+        if r.get("stage") not in ("guideline", "code"):
+            return {"ok": False, "error": f"{r.get('rule_id')}: stage가 guideline/code가 아닙니다", "saved": 0}
     led = store.read_json(store.path(work, "guideline_ledger"), {"fragments": []})
     by_id = {f["id"]: f for f in led["fragments"]}
+    d = T.Dictionary.load(work)
+    code_ids = [a for r in rows if r["stage"] == "code" for a in (r.get("source") or {}).get("atoms", []) or []]
+    atom_index = codeatoms.AtomIndex(work) if code_ids else None
+    cfg = B.load_config(work)
+    problems, term_problems, accepted, rejected = [], [], {"guideline": [], "code": []}, []
     for r in rows:
         r["fingerprint"] = R.fingerprint(r, by_id)
-    n = _upsert(store.path(work, "guideline_rules"), by_stage["guideline"], "rule_id")
-    n += _upsert(store.path(work, "code_rules"), by_stage["code"], "rule_id")
-    d = T.Dictionary.load(work)
-    atom_ids = {a["id"] for a in store.read_jsonl(store.path(work, "code_atoms"))} if by_stage["code"] else set()
-    cfg = B.load_config(work)
-    problems = []
-    for r in rows:
-        for p in R.check(r, dictionary=d, fragments=by_id, atom_ids=atom_ids, cfg=cfg):
-            problems.append({"rule_id": r.get("rule_id"), "problem": p})
-    tp = T.check_rules(d, rows)["problems"]
-    return {"ok": not problems and not tp, "saved": n, "problems": problems, "term_problems": tp}
+        mine = [{"rule_id": r.get("rule_id"), "problem": p}
+                for p in R.check(r, dictionary=d, fragments=by_id, atom_ids=atom_index, cfg=cfg)]
+        tp = T.check_rules(d, [r])["problems"]
+        if mine or tp:
+            problems += mine
+            term_problems += tp
+            rejected.append(r.get("rule_id"))
+        else:
+            accepted[r["stage"]].append(r)
+    if atom_index is not None:
+        atom_index.close()
+    n = _upsert(store.path(work, "guideline_rules"), accepted["guideline"], "rule_id")
+    n += _upsert(store.path(work, "code_rules"), accepted["code"], "rule_id")
+    return {"ok": not rejected, "saved": n, "rejected": rejected, "problems": problems, "term_problems": term_problems}
 
 
 def rules_check(work):
@@ -235,8 +293,8 @@ def db_snapshot_put(work, rows):
 
 
 # ----- stage 3
-def compare_run(work):
-    return CMP.run(work)
+def compare_run(work, allow_incomplete=False):
+    return CMP.run(work, allow_incomplete=bool(allow_incomplete))
 
 
 def report_build(work):
