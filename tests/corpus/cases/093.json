@@ -247,8 +247,318 @@
   },
   "align": {
    "stage": "M5",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "align-1",
+    "bundle": {
+     "format": "ir-case-1",
+     "terms": [
+      {
+       "id": "T:EARN",
+       "domain": "money",
+       "null": {
+        "nullable": true
+       }
+      },
+      {
+       "id": "T:INC",
+       "domain": "money",
+       "null": {
+        "nullable": true
+       }
+      },
+      {
+       "id": "T:INV",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ]
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ]
+      },
+      {
+       "id": "T:TB",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ]
+      }
+     ],
+     "rules": [
+      {
+       "id": "ga",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:EARN",
+        "subject": "self",
+        "op": ">",
+        "value": 0
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:INV",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "INVESTIGATE"
+       }
+      },
+      {
+       "id": "ga_r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:EARN",
+        "subject": "self",
+        "op": ">",
+        "value": 0
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:INV",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "INVESTIGATE"
+       }
+      },
+      {
+       "id": "gb",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:INC",
+        "subject": "self",
+        "op": ">",
+        "value": 100
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:TB",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "INVESTIGATE"
+       }
+      },
+      {
+       "id": "gd",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:INV",
+        "subject": "self",
+        "op": "=",
+        "value": "Y"
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "gd_r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:INV",
+        "subject": "self",
+        "op": "=",
+        "value": "Y"
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "c",
+       "side": "code",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "and": [
+         {
+          "term": "T:EARN",
+          "subject": "self",
+          "op": ">",
+          "value": 0
+         },
+         {
+          "term": "T:INC",
+          "subject": "self",
+          "op": "<=",
+          "value": 100
+         }
+        ]
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       },
+       "entry": "E1"
+      }
+     ],
+     "pairs": []
+    },
+    "dictionary": {
+     "terms": [
+      {
+       "id": "T:PAY",
+       "name": "지급 여부",
+       "synonyms": [
+        "지급"
+       ],
+       "physical": [
+        "PAY_YN"
+       ],
+       "words": [
+        "PAY",
+        "YN"
+       ],
+       "values": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       },
+       "def": {
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       }
+      },
+      {
+       "id": "T:DIS",
+       "name": "장애 정도",
+       "physical": [
+        "DIS_GRD_CD"
+       ],
+       "words": [
+        "DIS",
+        "GRD",
+        "CD"
+       ],
+       "values": {
+        "N": "비장애",
+        "M": "경증",
+        "S": "중증"
+       },
+       "def": {
+        "domain": "code",
+        "codes": [
+         "N",
+         "M",
+         "S"
+        ]
+       }
+      },
+      {
+       "id": "T:AGE",
+       "name": "나이",
+       "physical": [
+        "AGE"
+       ],
+       "def": {
+        "domain": "int"
+       }
+      }
+     ],
+     "codes": {
+      "DIS_GRD_CD": {
+       "N": "비장애",
+       "M": "경증",
+       "S": "중증"
+      },
+      "GBN_CD": {
+       "01": "지급",
+       "02": "지급 중지"
+      }
+     }
+    },
+    "items": {
+     "T:TB": {
+      "side": "guide",
+      "text": "부적합",
+      "chunk": "B-2"
+     }
+    },
+    "confirm": [
+     {
+      "item": "T:INV",
+      "status": "none"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "판단 불가",
+     "subtype": [
+      "통합 대기(효과 정렬 미완)"
+     ]
+    },
+    {
+     "function": "T:INV=Y@INVESTIGATE",
+     "verdict": "적용 제외",
+     "subtype": [
+      "대응 코드 효과 없음(펼침으로 비교)"
+     ]
+    },
+    {
+     "function": "T:TB=Y@INVESTIGATE",
+     "verdict": "미구현 후보",
+     "subtype": [
+      "효과 미정렬"
+     ]
+    }
+   ]
   }
  }
 }

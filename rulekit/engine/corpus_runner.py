@@ -3,7 +3,9 @@
 - `ir`: IR 묶음(`pipeline` 형식) 하나 또는 변형 목록. 결과는 결정 함수마다 판정 하나(`function` 이름으로 맞춤).
 - `e2e`: 지침 문장·대역 답표·소스 조각 입력(`e2e-1`) 하나 또는 변형 목록(M3.5, `e2e.run`).
 - `db`: 오라클 MCP 중계 기록(`db-case-1`, `dbsnap.run_transcript`) 또는 GitLab 트리·파일 중계(`gitlab-relay-1`) (M2).
-- 다른 층(code·guideline·align·report)은 그 단계(M3~M7)에서 더한다.
+- `code`: 연결(`code-link-1`, M3)·경로 조건과 상태 쓰기(`code-1`, M4).
+- `align`: 정렬 전 묶음과 정렬 근거(`align-1`, M5, `align.run`).
+- 다른 층(guideline·report)은 그 단계(M6·M7)에서 더한다.
 """
 from __future__ import annotations
 
@@ -31,6 +33,9 @@ def run(layer: str, data):
     if layer == "code" and _fmt(data) == "code-1":
         from . import codeside
         return codeside.run(data)
+    if layer == "align" and _fmt(data) == "align-1":
+        from . import align
+        return align.run(data)
     raise NotYet(f"{layer} 층 실행기는 아직 없음")
 
 

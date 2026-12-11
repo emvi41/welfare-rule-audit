@@ -4,8 +4,713 @@
  "layers": {
   "align": {
    "stage": "M5",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "align-1",
+     "bundle": {
+      "format": "ir-case-1",
+      "terms": [
+       {
+        "id": "T:AGE",
+        "domain": "int"
+       },
+       {
+        "id": "T:APPDT",
+        "domain": "date",
+        "category": "procedure"
+       },
+       {
+        "id": "T:BIRTH",
+        "domain": "date"
+       },
+       {
+        "id": "T:PAY",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       },
+       {
+        "id": "T:YRSTART",
+        "domain": "date",
+        "category": "procedure"
+       }
+      ],
+      "rules": [
+       {
+        "id": "g",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "g_r",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "REQUIRE",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "c",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        },
+        "entry": "E1"
+       },
+       {
+        "id": "gd",
+        "side": "guide",
+        "kind": "DEFINITION",
+        "role": "SET",
+        "when": true,
+        "then": [
+         {
+          "type": "compute",
+          "term": "T:AGE",
+          "expr": {
+           "op": "age_full",
+           "args": [
+            "T:BIRTH",
+            "T:APPDT"
+           ]
+          }
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "cd",
+        "side": "code",
+        "kind": "DEFINITION",
+        "role": "SET",
+        "when": true,
+        "then": [
+         {
+          "type": "compute",
+          "term": "T:AGE",
+          "expr": {
+           "op": "age_full",
+           "args": [
+            "T:BIRTH",
+            "T:YRSTART"
+           ]
+          }
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        },
+        "entry": "E1"
+       }
+      ],
+      "pairs": []
+     },
+     "dictionary": {
+      "terms": [
+       {
+        "id": "T:PAY",
+        "name": "지급 여부",
+        "synonyms": [
+         "지급"
+        ],
+        "physical": [
+         "PAY_YN"
+        ],
+        "words": [
+         "PAY",
+         "YN"
+        ],
+        "values": {
+         "Y": "지급",
+         "N": "미지급",
+         "H": "보류"
+        },
+        "def": {
+         "domain": "code",
+         "codes": [
+          "Y",
+          "N",
+          "H"
+         ]
+        }
+       },
+       {
+        "id": "T:DIS",
+        "name": "장애 정도",
+        "physical": [
+         "DIS_GRD_CD"
+        ],
+        "words": [
+         "DIS",
+         "GRD",
+         "CD"
+        ],
+        "values": {
+         "N": "비장애",
+         "M": "경증",
+         "S": "중증"
+        },
+        "def": {
+         "domain": "code",
+         "codes": [
+          "N",
+          "M",
+          "S"
+         ]
+        }
+       },
+       {
+        "id": "T:AGE",
+        "name": "나이",
+        "physical": [
+         "AGE"
+        ],
+        "def": {
+         "domain": "int"
+        }
+       }
+      ],
+      "codes": {
+       "DIS_GRD_CD": {
+        "N": "비장애",
+        "M": "경증",
+        "S": "중증"
+       },
+       "GBN_CD": {
+        "01": "지급",
+        "02": "지급 중지"
+       }
+      }
+     }
+    },
+    {
+     "format": "align-1",
+     "bundle": {
+      "format": "ir-case-1",
+      "terms": [
+       {
+        "id": "T:AGE",
+        "domain": "int"
+       },
+       {
+        "id": "T:APPDT",
+        "domain": "date",
+        "category": "procedure"
+       },
+       {
+        "id": "T:BIRTH",
+        "domain": "date"
+       },
+       {
+        "id": "T:PAY",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       }
+      ],
+      "rules": [
+       {
+        "id": "g",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "g_r",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "REQUIRE",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "c",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        },
+        "entry": "E1"
+       },
+       {
+        "id": "gd",
+        "side": "guide",
+        "kind": "DEFINITION",
+        "role": "SET",
+        "when": true,
+        "then": [
+         {
+          "type": "compute",
+          "term": "T:AGE",
+          "expr": {
+           "op": "age_full",
+           "args": [
+            "T:BIRTH",
+            "T:APPDT"
+           ]
+          }
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       }
+      ],
+      "pairs": []
+     },
+     "dictionary": {
+      "terms": [
+       {
+        "id": "T:PAY",
+        "name": "지급 여부",
+        "synonyms": [
+         "지급"
+        ],
+        "physical": [
+         "PAY_YN"
+        ],
+        "words": [
+         "PAY",
+         "YN"
+        ],
+        "values": {
+         "Y": "지급",
+         "N": "미지급",
+         "H": "보류"
+        },
+        "def": {
+         "domain": "code",
+         "codes": [
+          "Y",
+          "N",
+          "H"
+         ]
+        }
+       },
+       {
+        "id": "T:DIS",
+        "name": "장애 정도",
+        "physical": [
+         "DIS_GRD_CD"
+        ],
+        "words": [
+         "DIS",
+         "GRD",
+         "CD"
+        ],
+        "values": {
+         "N": "비장애",
+         "M": "경증",
+         "S": "중증"
+        },
+        "def": {
+         "domain": "code",
+         "codes": [
+          "N",
+          "M",
+          "S"
+         ]
+        }
+       },
+       {
+        "id": "T:AGE",
+        "name": "나이",
+        "physical": [
+         "AGE"
+        ],
+        "def": {
+         "domain": "int"
+        }
+       }
+      ],
+      "codes": {
+       "DIS_GRD_CD": {
+        "N": "비장애",
+        "M": "경증",
+        "S": "중증"
+       },
+       "GBN_CD": {
+        "01": "지급",
+        "02": "지급 중지"
+       }
+      }
+     }
+    },
+    {
+     "format": "align-1",
+     "bundle": {
+      "format": "ir-case-1",
+      "terms": [
+       {
+        "id": "T:AGE",
+        "domain": "int"
+       },
+       {
+        "id": "T:APPDT",
+        "domain": "date",
+        "category": "procedure"
+       },
+       {
+        "id": "T:BIRTH",
+        "domain": "date"
+       },
+       {
+        "id": "T:PAY",
+        "domain": "code",
+        "codes": [
+         "Y",
+         "N",
+         "H"
+        ]
+       }
+      ],
+      "rules": [
+       {
+        "id": "g",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "g_r",
+        "side": "guide",
+        "kind": "ELIGIBILITY",
+        "role": "REQUIRE",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "c",
+        "side": "code",
+        "kind": "ELIGIBILITY",
+        "role": "GRANT",
+        "when": {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        "then": [
+         {
+          "type": "decide",
+          "term": "T:PAY",
+          "value": "Y"
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        },
+        "entry": "E1"
+       },
+       {
+        "id": "gd",
+        "side": "guide",
+        "kind": "DEFINITION",
+        "role": "SET",
+        "when": true,
+        "then": [
+         {
+          "type": "compute",
+          "term": "T:AGE",
+          "expr": {
+           "op": "age_full",
+           "args": [
+            "T:BIRTH",
+            "T:APPDT"
+           ]
+          }
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        }
+       },
+       {
+        "id": "cd",
+        "side": "code",
+        "kind": "DEFINITION",
+        "role": "SET",
+        "when": true,
+        "then": [
+         {
+          "type": "compute",
+          "term": "T:AGE",
+          "expr": {
+           "op": "age_full",
+           "args": [
+            "T:BIRTH",
+            "T:APPDT"
+           ]
+          }
+         }
+        ],
+        "context": {
+         "program": "T:PRG",
+         "stage": "DECIDE"
+        },
+        "entry": "E1"
+       }
+      ],
+      "pairs": []
+     },
+     "dictionary": {
+      "terms": [
+       {
+        "id": "T:PAY",
+        "name": "지급 여부",
+        "synonyms": [
+         "지급"
+        ],
+        "physical": [
+         "PAY_YN"
+        ],
+        "words": [
+         "PAY",
+         "YN"
+        ],
+        "values": {
+         "Y": "지급",
+         "N": "미지급",
+         "H": "보류"
+        },
+        "def": {
+         "domain": "code",
+         "codes": [
+          "Y",
+          "N",
+          "H"
+         ]
+        }
+       },
+       {
+        "id": "T:DIS",
+        "name": "장애 정도",
+        "physical": [
+         "DIS_GRD_CD"
+        ],
+        "words": [
+         "DIS",
+         "GRD",
+         "CD"
+        ],
+        "values": {
+         "N": "비장애",
+         "M": "경증",
+         "S": "중증"
+        },
+        "def": {
+         "domain": "code",
+         "codes": [
+          "N",
+          "M",
+          "S"
+         ]
+        }
+       },
+       {
+        "id": "T:AGE",
+        "name": "나이",
+        "physical": [
+         "AGE"
+        ],
+        "def": {
+         "domain": "int"
+        }
+       }
+      ],
+      "codes": {
+       "DIS_GRD_CD": {
+        "N": "비장애",
+        "M": "경증",
+        "S": "중증"
+       },
+       "GBN_CD": {
+        "01": "지급",
+        "02": "지급 중지"
+       }
+      }
+     }
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "일치",
+      "warnings": [
+       "정의 다름(T:AGE)"
+      ]
+     },
+     {
+      "function": "def:T:AGE",
+      "verdict": "정의 다름",
+      "notes": [
+       "T:APPDT",
+       "T:YRSTART"
+      ]
+     }
+    ],
+    [
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "일치",
+      "warnings": [
+       "정의 미대조(T:AGE)"
+      ]
+     }
+    ],
+    [
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "일치"
+     },
+     {
+      "function": "def:T:AGE",
+      "verdict": "일치"
+     }
+    ]
+   ]
   }
  }
 }

@@ -28,7 +28,7 @@
 | `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 | `docs/design.md` | 설계(현재 판) |
 | `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
-| `rulekit/engine/` | 판정 엔진(구현 중). 지금은 측정 틀 `metrics.py` |
+| `rulekit/engine/` | 판정 엔진(구현 중): IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`), 용어·효과 정렬(`align/`), 측정 틀(`metrics.py`) |
 
 ## 2. 설치
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 
-from ..e2e import Unsupported
+from ..e2e import Unsupported, norm_name
 from ..ir import And
 from ..substitute import conj
 
@@ -39,6 +39,11 @@ class EffectsMixin:
                 c = col.split(".")[-1].upper()
                 tid = self.gloss.term_of(c)
                 if tid is None:
+                    # 용어집에 없는 열 쓰기: 규칙은 만들지 않고 정렬(M5) 효과 지점으로만 넘긴다(§7.2 1단계).
+                    # 행을 고르는 키 열(테이블 명세의 키, 신청자 결속 열)은 효과가 아니다.
+                    if norm_name(c) not in self.keys and \
+                            norm_name(c) not in {norm_name(k) for k in spec.get("keys") or ()}:
+                        self._unglossed.append((table, c))
                     continue
                 if tid in self.cur_terms:
                     cur = self._cur_value(trail, val, kind)

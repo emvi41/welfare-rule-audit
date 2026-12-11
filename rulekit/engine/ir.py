@@ -28,7 +28,7 @@ STATUSES = ("draft", "validated", "confirmed")
 EFFECT_TYPES = ("decide", "assign", "compute", "transition", "require", "notify", "reject")
 ATOM_KINDS = ("unknown", "choice", "context", "row", "timing")
 # 원자가 왜 opaque인지 판정 하위 유형으로 알려야 하는 사유(§9.6·§10.4). ID에는 넣지 않는다(출처가 이미 가른다).
-ATOM_REASONS = ("구성원 정의 다름", "행 미결정")
+ATOM_REASONS = ("구성원 정의 다름", "행 미결정", "용어 미정", "공통코드 뜻 없음")
 OPS = ("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "between", "is_null", "not_null", "like")
 CMP_OPS = ("=", "!=", "<", "<=", ">", ">=")
 DOMAINS = ("int", "decimal", "money", "date", "code", "bool", "str")

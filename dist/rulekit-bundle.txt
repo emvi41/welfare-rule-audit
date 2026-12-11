@@ -57,7 +57,7 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 
-#@FILE README.md d385d1ae1e73cbe941db654e6d49a9b58f2032a07e7119fb906087de9cb400ff
+#@FILE README.md c9c113a344eb000f30ec3731a82aad342b79282e25ed061fdf3fa2ea1954f34e
 #|# welfare-rule-audit: 지침·소스 규칙 대조 도구(rulekit)
 #|
 #|사업안내(지침)와 업무 시스템 소스를 **같은 용어 ID·같은 규칙 형식**으로 만들어 대조하고, 미구현·오구현 **후보**를 찾는 도구와 Qwen Code 스킬이다.
@@ -88,7 +88,7 @@ if __name__ == "__main__":
 #|| `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 #|| `docs/design.md` | 설계(현재 판) |
 #|| `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
-#|| `rulekit/engine/` | 판정 엔진(구현 중). 지금은 측정 틀 `metrics.py` |
+#|| `rulekit/engine/` | 판정 엔진(구현 중): IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`), 용어·효과 정렬(`align/`), 측정 틀(`metrics.py`) |
 #|
 #|## 2. 설치
 #|
@@ -6710,7 +6710,7 @@ if __name__ == "__main__":
 #|  }
 #| ]
 #|}
-#@FILE contracts/ir-1.schema.json 6181c0d00927ee8f52b16c10169b975fff075ec2186f6c31cfe56de82141949c
+#@FILE contracts/ir-1.schema.json f5cba6f4f1cb0aa2b61874284fd25112ec5960ab5670d24eb0fb69a5751dd512
 #|{
 #| "$schema": "https://json-schema.org/draft/2020-12/schema",
 #| "$id": "rulekit/ir-1",
@@ -7090,7 +7090,9 @@ if __name__ == "__main__":
 #|    "reason": {
 #|     "enum": [
 #|      "구성원 정의 다름",
-#|      "행 미결정"
+#|      "행 미결정",
+#|      "용어 미정",
+#|      "공통코드 뜻 없음"
 #|     ]
 #|    }
 #|   },
@@ -17354,6 +17356,996 @@ if __name__ == "__main__":
 #|단계별로 채운다: M0 측정 틀(`metrics`), M1 IR·정규형·상자 대수·SQL 참·거짓 쌍·주체·상태 치환·판정·기준 구현.
 #|코퍼스 시험은 `corpus_runner.run(layer, input)`을 부른다(M1에서 생김). 그 전에는 코퍼스 사례가 예상 실패다.
 #|"""
+#@FILE rulekit/engine/align/__init__.py 6f9c1535b642d42970bd532d0839b61a72f8f8c42a80c5f3a56f11b9a754941c
+#|"""용어·효과 정렬(설계도 §7, M5). 모듈:
+#|
+#|- `base`: 자료형(항목·후보·결정), 형식 이름, 상태
+#|- `dictionary`: 표준용어·표준단어·프로젝트 용어·공통코드 뜻 찾기
+#|- `items`: 수요 기반 정렬 항목 모으기(효과 항목·술어 항목)
+#|- `candidates`: 후보와 근거(이름·동의어·단어 분해·물리명·값·공통코드)
+#|- `decide`: 사람 확인·자동 확정·표본 검사·Qwen 제안·대기열
+#|- `effects`: 효과 정렬 상태와 짝(§10.2 3-0·3-2)
+#|- `rewrite`: 정렬 결과를 IR 묶음에 반영(술어 정렬, 미정은 opaque)
+#|- `derived`: 파생 개념 정의 비교(§10.2 3-8)
+#|- `run`: `align-1` 입력 → 정렬 기록·판정
+#|"""
+#|from .base import FORMAT, AlignError
+#|from .run import build, run
+#|
+#|__all__ = ["FORMAT", "AlignError", "build", "run"]
+#@FILE rulekit/engine/align/base.py d92e2e29b08721b83adc53dd655b69c9866a4944362cef19438a7cb4c362b520
+#|"""정렬 공통 자료형(설계도 §7.2).
+#|
+#|- 정렬 항목(`Item`): 효과 정렬·술어 정렬의 대상 하나. 지침 쪽 임시 용어(조각 글자 구간), 코드 쪽 미정 식별자(열·맵 키),
+#|  표준 용어로 이미 적힌 효과도 항목이 된다. 항목 ID는 묶음에서 쓰인 용어 ID 그대로다.
+#|- 정렬 결정(`Decision`): 항목 하나의 결과. 상태는 `done`(용어 ID로 확정)·`none`(짝 없음)·`technical`(업무 효과 아님)·
+#|  `outside`(대조 범위 밖)·`pending`(미완). 앞의 넷이 닫힘이다(`pipeline`의 닫힘 상태와 같다).
+#|"""
+#|from __future__ import annotations
+#|
+#|import re
+#|from dataclasses import dataclass, field
+#|
+#|FORMAT = "align-1"
+#|CLOSED = ("done", "none", "technical", "outside")
+#|STATUSES = CLOSED + ("pending",)
+#|EVIDENCE = ("physical", "name", "synonym", "words", "value", "common_code")
+#|STRONG = ("value", "common_code")          # 물리명 정확 일치에 하나 더 붙으면 자동 확정하는 근거(§7.2 4)
+#|R_TERM_OPEN = "용어 미정"
+#|R_NO_MEANING = "공통코드 뜻 없음"
+#|
+#|
+#|class AlignError(ValueError):
+#|    pass
+#|
+#|
+#|def norm_text(s: str) -> str:
+#|    """이름 비교용: 공백·문장부호를 빼고 소문자."""
+#|    return re.sub(r"[\s\W_]+", "", str(s)).lower()
+#|
+#|
+#|def tokens(name: str) -> frozenset:
+#|    """물리명·맵 키를 표준단어 조각으로 나눈다(APPL_ID, applId → {APPL, ID})."""
+#|    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name))
+#|    return frozenset(t for t in re.split(r"[^0-9A-Za-z가-힣]+", s.upper()) if t)
+#|
+#|
+#|@dataclass
+#|class Item:
+#|    id: str                          # 묶음 안 용어 ID
+#|    side: str                        # "guide" | "code"
+#|    provisional: bool                # 임시 용어·미정 식별자면 참, 표준 용어 ID면 거짓
+#|    text: str | None = None          # 지침 조각 글자 구간
+#|    chunk: str | None = None         # 지침 조각 ID
+#|    column: str | None = None        # 코드 열·맵 키
+#|    values: dict = field(default_factory=dict)   # 원래 값 → 뜻(공통코드·지침 글자)
+#|    technical: bool = False          # 프로필이 확인한 기술 쓰기 열
+#|    effect_contexts: set = field(default_factory=set)   # 효과로 쓰인 맥락("사업|단계")
+#|    pred: bool = False               # 술어에 쓰임
+#|    used_values: set = field(default_factory=set)        # 규칙이 쓰는 값(JSON 글자)
+#|
+#|
+#|@dataclass
+#|class Candidate:
+#|    term: str
+#|    evidence: list                   # [(종류, 설명)]
+#|    values: dict | None = None       # 항목 값 → 용어 값(공통코드 근거가 만든 대응)
+#|
+#|    def kinds(self) -> set:
+#|        return {k for k, _ in self.evidence}
+#|
+#|
+#|@dataclass
+#|class Decision:
+#|    item: str
+#|    status: str
+#|    term: str | None = None
+#|    values: dict | None = None
+#|    how: str | None = None           # human · auto · same_id · profile · same_as
+#|    candidates: list = field(default_factory=list)
+#|    proposal: dict | None = None     # Qwen 제안(확정 아님)
+#|    notes: list = field(default_factory=list)
+#|
+#|    def to_json(self) -> dict:
+#|        d = {"item": self.item, "status": self.status}
+#|        for k in ("term", "values", "how", "proposal"):
+#|            v = getattr(self, k)
+#|            if v is not None:
+#|                d[k] = v
+#|        if self.candidates:
+#|            d["candidates"] = [{"term": c.term, "evidence": [list(e) for e in c.evidence],
+#|                                **({"values": c.values} if c.values is not None else {})} for c in self.candidates]
+#|        if self.notes:
+#|            d["notes"] = list(self.notes)
+#|        return d
+#|
+#|
+#|def ctx_id(c: dict | None) -> str:
+#|    c = c or {}
+#|    return f"{c.get('program')}|{c.get('stage')}"
+#@FILE rulekit/engine/align/candidates.py fd41d3a0253728b4597194edce10db8ffb477c67aff2bd2f631de05a62ea71d3
+#|"""정렬 후보(설계도 §7.2 방법 1~3): 이름·동의어 일치, 표준단어 분해 일치, 물리명 정확 일치, 값 근거, 공통코드 근거.
+#|
+#|공통코드 근거는 항목이 쓰는 값마다 그 뜻(공통코드 또는 항목에 적힌 뜻)이 용어 값의 뜻과 정확히 같은 코드 하나로
+#|대응할 때만 선다. 그 대응이 항목 값 → 용어 값 대응표가 된다. 하나라도 대응하지 않으면 근거가 아니다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|
+#|from .base import Candidate, Item
+#|
+#|
+#|def _meanings(item: Item, dictionary) -> dict:
+#|    m = dictionary.meanings(item.column)
+#|    m.update(item.values)
+#|    return m
+#|
+#|
+#|def value_map(item: Item, term: str, dictionary):
+#|    """공통코드 뜻으로 항목 값 → 용어 값. 못 맞추면 (None, 못 맞춘 값)."""
+#|    labels = dictionary.labels(term)
+#|    if not labels:
+#|        return None, []
+#|    means = _meanings(item, dictionary)
+#|    out, miss = {}, []
+#|    for vj in sorted(item.used_values):
+#|        v = json.loads(vj)
+#|        m = means.get(str(v))
+#|        code = dictionary.code_of_label(term, m) if m is not None else None
+#|        if code is None:
+#|            miss.append(v)
+#|        else:
+#|            out[str(v)] = code
+#|    if miss or not out:
+#|        return None, miss
+#|    return out, []
+#|
+#|
+#|def find(item: Item, dictionary, evidence: list) -> list:
+#|    if not item.provisional:
+#|        return []
+#|    found: dict = {}
+#|
+#|    def add(tid, kind, why):
+#|        c = found.setdefault(tid, Candidate(tid, []))
+#|        if (kind, why) not in c.evidence:
+#|            c.evidence.append((kind, why))
+#|
+#|    if item.column:
+#|        for t in sorted(dictionary.physical(item.column)):
+#|            add(t, "physical", item.column)
+#|        for t in sorted(dictionary.worded(item.column)):
+#|            add(t, "words", item.column)
+#|    if item.text:
+#|        names, syns = dictionary.named(item.text)
+#|        for t in sorted(names):
+#|            add(t, "name", item.text)
+#|        for t in sorted(syns):
+#|            add(t, "synonym", item.text)
+#|    # 공통코드 근거(범주어 = 코드 뜻): 항목 값의 뜻을 값 뜻으로 가진 용어
+#|    means = _meanings(item, dictionary)
+#|    if means and item.used_values:
+#|        wanted = {str(json.loads(v)) for v in item.used_values}
+#|        hit_terms = set(found)
+#|        for tid in sorted(dictionary.terms):
+#|            labels = set(dictionary.labels(tid).values())
+#|            if any(means.get(v) in labels for v in wanted):
+#|                hit_terms.add(tid)
+#|        for tid in sorted(hit_terms):
+#|            vm, _ = value_map(item, tid, dictionary)
+#|            if vm is not None:
+#|                add(tid, "common_code", ", ".join(f"{k}={means.get(k)}" for k in sorted(vm)))
+#|                found[tid].values = vm
+#|    for ev in evidence:
+#|        if ev.get("item") == item.id and ev.get("term"):
+#|            add(ev["term"], ev.get("kind", "value"), ev.get("detail", ""))
+#|    return [found[t] for t in sorted(found)]
+#@FILE rulekit/engine/align/decide.py eff80dce33aeea992068a2fa98f7ef975e4b4e5062009fd7d2a1137e33b4857b
+#|"""정렬 결정(설계도 §7.2 방법 4~7).
+#|
+#|우선순위: 사람 확인 > 프로필(기술 열) > 자동 확정 > 미완. Qwen의 답은 후보 중 고른 제안으로만 남고 확정이 아니다
+#|(사람 확인 대기열에 제안과 근거 문장을 붙인다). 한 번 확정하면 그 항목을 쓰는 모든 규칙에 반영된다.
+#|
+#|- 자동 확정: 물리명 정확 일치 + 값 근거나 공통코드 근거 하나 더, 그리고 항목이 쓰는 값이 모두 용어 값으로 대응할 때.
+#|  같은 조건을 만족하는 후보가 둘 이상이면 자동 확정하지 않는다.
+#|- 표본 검사: 자동 확정분에서 비율(설정 `sample_rate`, 기본 0.1)만큼 결정적으로 뽑는다(항목 ID의 해시 순).
+#|  사람이 틀렸다고 한 항목은 되돌리고, 검사한 표본의 불일치율이 문턱(설정 `sample_max_mismatch`, 기본 0.05)을 넘으면
+#|  자동 확정을 모두 멈추고 대기열로 돌린다.
+#|- 대기열: 미완 항목 전부. 효과 항목(같은 글자 임시 효과 통합 후보 포함)을 맨 앞에, 그다음 영향(그 항목을 쓰는 결정
+#|  함수 수) 큰 순서.
+#|"""
+#|from __future__ import annotations
+#|
+#|import hashlib
+#|import json
+#|import math
+#|
+#|from .base import CLOSED, EVIDENCE, STRONG, AlignError, Decision, Item, norm_text
+#|from .candidates import value_map
+#|
+#|DEFAULTS = {"sample_rate": 0.1, "sample_max_mismatch": 0.05, "sample_seed": "rk-align"}
+#|
+#|
+#|def _key(item: Item) -> str:
+#|    return ("code:" if item.side == "code" else "") + item.id
+#|
+#|
+#|def _identity(item: Item, term: str, dictionary, bundle_terms: dict):
+#|    codes = (dictionary.ir_def(term) or bundle_terms.get(term) or {}).get("codes")
+#|    vals = {str(json.loads(v)) for v in item.used_values}
+#|    if codes is None:
+#|        return {str(json.loads(v)): json.loads(v) for v in sorted(item.used_values)}
+#|    if vals <= {str(c) for c in codes}:
+#|        return {v: v for v in sorted(vals)}
+#|    return None
+#|
+#|
+#|def _values_for(item, term, given, cands, dictionary, bundle_terms):
+#|    if given is not None:
+#|        return {str(k): v for k, v in given.items()}
+#|    for c in cands:
+#|        if c.term == term and c.values is not None:
+#|            return dict(c.values)
+#|    if item.side == "guide":
+#|        vm, _ = value_map(item, term, dictionary)
+#|        if vm is not None:
+#|            return vm
+#|    return _identity(item, term, dictionary, bundle_terms)
+#|
+#|
+#|def decide(items: dict, cands: dict, data: dict, dictionary, bundle_terms: dict, impact: dict) -> dict:
+#|    cfg = dict(DEFAULTS, **(data.get("config") or {}))
+#|    human: dict = {}
+#|    for c in data.get("confirm") or ():
+#|        k = c.get("item")
+#|        if not isinstance(k, str):
+#|            raise AlignError(f"확인 항목 없음: {c}")
+#|        human[k] = c
+#|    qwen = data.get("qwen") or {}
+#|    for ev in data.get("evidence") or ():
+#|        if ev.get("kind", "value") not in EVIDENCE:
+#|            raise AlignError(f"근거 종류 {ev.get('kind')!r}")
+#|    out: dict = {}
+#|    autos = []
+#|
+#|    def lookup(it):
+#|        return human.get(_key(it)) or human.get(it.id) if it.side == "code" else human.get(it.id)
+#|
+#|    pending_same = []
+#|    for (side, tid), it in sorted(items.items()):
+#|        cs = cands.get((side, tid)) or []
+#|        d = Decision(_key(it), "pending", candidates=cs)
+#|        h = lookup(it)
+#|        if h is not None:
+#|            if "same_as" in h:
+#|                pending_same.append((d, it, h))
+#|            elif "status" in h:
+#|                if h["status"] not in CLOSED or h["status"] == "done":
+#|                    raise AlignError(f"{d.item}: 확인 상태는 none·technical·outside 또는 term")
+#|                d.status, d.how = h["status"], "human"
+#|            elif "term" in h:
+#|                vm = _values_for(it, h["term"], h.get("values"), cs, dictionary, bundle_terms)
+#|                if vm is None:
+#|                    raise AlignError(f"{d.item} → {h['term']}: 값 대응이 모자람(쓰인 값 {sorted(it.used_values)})")
+#|                missing = [v for v in it.used_values if str(json.loads(v)) not in vm]
+#|                if missing:
+#|                    raise AlignError(f"{d.item} → {h['term']}: 값 대응 없음 {sorted(missing)}")
+#|                d.status, d.term, d.values, d.how = "done", h["term"], vm, "human"
+#|            else:
+#|                raise AlignError(f"{d.item}: 확인은 term·status·same_as 중 하나")
+#|        elif it.technical:
+#|            d.status, d.how = "technical", "profile"
+#|        elif not it.provisional:
+#|            d.status, d.term, d.how = "done", it.id, "same_id"
+#|        else:
+#|            strong = [c for c in cs if "physical" in c.kinds() and c.kinds() & set(STRONG)]
+#|            ok = []
+#|            for c in strong:
+#|                vm = c.values if c.values is not None else _identity(it, c.term, dictionary, bundle_terms)
+#|                if vm is not None and all(str(json.loads(v)) in vm for v in it.used_values):
+#|                    ok.append((c, vm))
+#|            if len(ok) == 1:
+#|                c, vm = ok[0]
+#|                d.status, d.term, d.values, d.how = "done", c.term, vm, "auto"
+#|                autos.append(d)
+#|            elif len(ok) > 1:
+#|                d.notes.append("자동 확정 후보 둘 이상: " + ", ".join(c.term for c, _ in ok))
+#|        q = qwen.get(d.item) or qwen.get(it.id)
+#|        if q is not None and d.status == "pending":
+#|            pick = q.get("pick")
+#|            if pick == "none" or any(c.term == pick for c in cs):
+#|                d.proposal = {"pick": pick, "reason": q.get("reason", "")}
+#|            else:
+#|                d.notes.append(f"Qwen 선택 {pick!r}는 후보 밖이라 버림")
+#|        out[(side, tid)] = d
+#|    for d, it, h in pending_same:
+#|        other = next((x for (s, t), x in out.items() if x.item in (h["same_as"], "code:" + h["same_as"]) and s == it.side),
+#|                     None)
+#|        if other is None:
+#|            raise AlignError(f"{d.item}: same_as {h['same_as']} 항목 없음")
+#|        d.status, d.term, d.values, d.how = other.status, other.term, other.values, "same_as"
+#|        if d.status == "done":
+#|            vm = _values_for(it, d.term, h.get("values"), [], dictionary, bundle_terms)
+#|            if vm is None:
+#|                raise AlignError(f"{d.item}: same_as {h['same_as']} 값 대응이 모자람")
+#|            d.values = vm
+#|    sample = _sample(autos, data.get("sample_checks") or {}, cfg)
+#|    merge = _merge_candidates(items, out)
+#|    queue = sorted((d for d in out.values() if d.status == "pending"),
+#|                   key=lambda d: (0 if d.item in merge else 1 if _is_effect(items, d) else 2,
+#|                                  -impact.get(d.item, 0), d.item))
+#|    return {"decisions": out, "sample": sample, "queue": [d.item for d in queue]}
+#|
+#|
+#|def _merge_candidates(items: dict, out: dict) -> set:
+#|    """같은 맥락·같은 글자인 다른 조각의 임시 효과 용어(§7.2 방법 1): 사람이 확인해야 합치므로 대기열 맨 앞에 둔다."""
+#|    eff = [it for it in items.values() if it.side == "guide" and it.provisional and it.effect_contexts and it.text]
+#|    found = set()
+#|    for a in eff:
+#|        for b in eff:
+#|            if a.id >= b.id or norm_text(a.text) != norm_text(b.text) or a.chunk == b.chunk \
+#|                    or not (a.effect_contexts & b.effect_contexts):
+#|                continue
+#|            da, db = out[("guide", a.id)], out[("guide", b.id)]
+#|            if da.how == "same_as" or db.how == "same_as":
+#|                continue
+#|            for d, other in ((da, b), (db, a)):
+#|                if d.status == "pending":
+#|                    d.notes.append(f"통합 후보(같은 글자, 다른 조각): {other.id}")
+#|                    found.add(d.item)
+#|    return found
+#|
+#|
+#|def _is_effect(items, d) -> bool:
+#|    for it in items.values():
+#|        if _key(it) == d.item:
+#|            return bool(it.effect_contexts)
+#|    return False
+#|
+#|
+#|def _sample(autos: list, checks: dict, cfg: dict) -> dict:
+#|    n = len(autos)
+#|    k = math.ceil(n * float(cfg["sample_rate"])) if n else 0
+#|    order = sorted(autos, key=lambda d: hashlib.sha256(f"{cfg['sample_seed']}|{d.item}".encode()).hexdigest())
+#|    picked = [d.item for d in order[:k]]
+#|    checked = {i: bool(checks[i]) for i in picked if i in checks}
+#|    bad = [i for i, ok in checked.items() if not ok]
+#|    for d in autos:
+#|        if d.item in checks and not checks[d.item]:
+#|            d.status, d.term, d.values, d.how = "pending", None, None, None
+#|            d.notes.append("표본 검사 불일치로 되돌림")
+#|    rate = len(bad) / len(checked) if checked else 0.0
+#|    halted = bool(checked) and rate > float(cfg["sample_max_mismatch"])
+#|    if halted:
+#|        for d in autos:
+#|            if d.status == "done":
+#|                d.status, d.term, d.values, d.how = "pending", None, None, None
+#|                d.notes.append(f"자동 확정 중지(표본 불일치율 {rate:.3f})")
+#|    return {"auto": [d.item for d in autos], "picked": picked, "checked": len(checked), "mismatch": len(bad),
+#|            "rate": rate, "halted": halted}
+#@FILE rulekit/engine/align/derived.py 4df2de195b05db5b9c15e114d574c37febabcfcc4ac183ca3fbfb74def7360ae
+#|"""파생 개념 정의 비교(설계도 §7.3, §10.2 3-8).
+#|
+#|정의는 `kind: DEFINITION` 규칙이다(효과 `compute`의 `expr` 또는 `assign`의 `value`). 정의 규칙은 결정 함수에 넣지
+#|않고 여기서 따로 비교한다.
+#|- 양쪽 정의가 다 있으면 정의끼리 비교한다. 정규형(교환 연산 인자 정렬, 정렬된 용어 ID)이 같으면 "일치", 다르면
+#|  "정의 다름"(불일치, §10.4)이고 다른 인자를 근거에 적는다. 그 용어를 같은 ID로 비교한 결정 함수에는 경고
+#|  "정의 다름(용어)"를 붙여 경고 없는 일치로 세지 않는다. [한계] 두 정의를 각자 펼쳐 다시 판정하는 일은 날짜 함수처럼
+#|  상자 대수로 풀 수 없는 정의가 많아 하지 않는다. 그래서 정의가 다르면 결정 함수 판정은 같은 ID 비교 결과에 경고를
+#|  붙인 것이고, 정의 다름 판정이 따로 나온다.
+#|- 한쪽만 있으면 펼치지 않고 같은 ID로 비교하며, 그 용어를 쓴 결정 함수에 경고 "정의 미대조(용어)"를 붙인다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|
+#|from .. import formula as fm
+#|from ..ir import canon_json
+#|
+#|V_DEF_DIFF = "정의 다름"
+#|V_MATCH = "일치"
+#|W_DEF_DIFF = "정의 다름({})"
+#|W_DEF_ONE = "정의 미대조({})"
+#|
+#|
+#|def split(bundle: dict):
+#|    """(정의 규칙을 뺀 묶음, {(쪽, 용어): (규칙 ID, 정의 식)})."""
+#|    defs, rules = {}, []
+#|    for r in bundle.get("rules") or ():
+#|        if r.get("kind") != "DEFINITION":
+#|            rules.append(r)
+#|            continue
+#|        for e in r.get("then") or ():
+#|            if isinstance(e.get("term"), str):
+#|                expr = e.get("expr") if "expr" in e else e.get("value")
+#|                key = (r.get("side"), e["term"])
+#|                if key in defs:
+#|                    raise ValueError(f"{key[0]} 쪽 {key[1]} 정의가 둘")
+#|                defs[key] = (r.get("id"), expr)
+#|    return dict(bundle, rules=rules), defs
+#|
+#|
+#|def _norm(e):
+#|    try:
+#|        return fm.normalize(e)
+#|    except fm.FormulaError:
+#|        pass
+#|    if isinstance(e, dict) and "op" in e:
+#|        args = [_norm(a) for a in e.get("args") or ()]
+#|        if e["op"] in fm.COMMUTATIVE:
+#|            args = sorted(args, key=canon_json)
+#|        return dict(e, args=args)
+#|    return e
+#|
+#|
+#|def _diff(a, b, path="") -> list:
+#|    if canon_json(a) == canon_json(b):
+#|        return []
+#|    if isinstance(a, dict) and isinstance(b, dict) and "op" in a and a.get("op") == b.get("op") \
+#|            and len(a.get("args") or ()) == len(b.get("args") or ()):
+#|        out = []
+#|        for i, (x, y) in enumerate(zip(a["args"], b["args"])):
+#|            out += _diff(x, y, f"{path}{a['op']}.{i + 1}/")
+#|        return out
+#|    show = lambda v: json.dumps(v, ensure_ascii=False, default=str)   # noqa: E731
+#|    return [f"{path or '식'}: 지침 {show(a)} ↔ 코드 {show(b)}"]
+#|
+#|
+#|def compare(defs: dict) -> tuple[list, dict]:
+#|    """(정의 판정 목록, 용어 → 경고)."""
+#|    out, warn = [], {}
+#|    for term in sorted({t for _, t in defs}):
+#|        g, c = defs.get(("guide", term)), defs.get(("code", term))
+#|        if g is None or c is None:
+#|            warn[term] = W_DEF_ONE.format(term)
+#|            continue
+#|        na, nb = _norm(g[1]), _norm(c[1])
+#|        d = _diff(na, nb)
+#|        if not d:
+#|            out.append({"function": f"def:{term}", "verdict": V_MATCH, "subtypes": [], "warnings": [],
+#|                        "notes": [f"지침 {g[0]} ↔ 코드 {c[0]}"]})
+#|        else:
+#|            out.append({"function": f"def:{term}", "verdict": V_DEF_DIFF, "subtypes": [], "warnings": [],
+#|                        "notes": [f"지침 {g[0]} ↔ 코드 {c[0]}"] + d})
+#|            warn[term] = W_DEF_DIFF.format(term)
+#|    return out, warn
+#@FILE rulekit/engine/align/dictionary.py cbc05d611ab441ee741bbe5569e9e620c6b5683594ae2b5afa16445c236738c1
+#|"""정렬 사전(설계도 §7.1·§7.2): 표준용어(1순위)·표준단어(2순위)·프로젝트 용어와 공통코드 뜻.
+#|
+#|입력 `dictionary`:
+#|- `terms`: [{`id`, `name`, `synonyms`, `physical`(물리명 목록), `words`(표준단어 조각), `values`(용어 값 → 뜻),
+#|  `def`(IR 용어 형식: domain·codes·null…)}]. 와이즈메타 표준용어·표준단어와 프로젝트 용어사전을 같은 모양으로 받는다.
+#|- `codes`: {열 물리명: {코드 값: 뜻}} — 공통코드(ssis-api)에서 읽은 값의 뜻.
+#|찾기는 모두 정확 일치다(물리명은 대소문자·구분자 무시, 이름은 공백·문장부호 무시). 추측으로 넓히지 않는다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from ..e2e import norm_name
+#|from .base import AlignError, norm_text, tokens
+#|
+#|
+#|class Dictionary:
+#|    def __init__(self, d: dict | None):
+#|        d = d or {}
+#|        self.terms: dict = {}
+#|        self.by_physical: dict = {}
+#|        self.by_name: dict = {}
+#|        self.by_synonym: dict = {}
+#|        self.by_words: dict = {}
+#|        for t in d.get("terms") or ():
+#|            tid = t.get("id")
+#|            if not tid or tid in self.terms:
+#|                raise AlignError(f"사전 용어 ID 없음·중복: {tid!r}")
+#|            self.terms[tid] = t
+#|            for p in t.get("physical") or ():
+#|                self.by_physical.setdefault(norm_name(p), set()).add(tid)
+#|            if t.get("name"):
+#|                self.by_name.setdefault(norm_text(t["name"]), set()).add(tid)
+#|            for s in t.get("synonyms") or ():
+#|                self.by_synonym.setdefault(norm_text(s), set()).add(tid)
+#|            if t.get("words"):
+#|                self.by_words.setdefault(frozenset(w.upper() for w in t["words"]), set()).add(tid)
+#|        self.codes = {norm_name(k): {str(c): m for c, m in v.items()} for k, v in (d.get("codes") or {}).items()}
+#|
+#|    def has(self, tid: str) -> bool:
+#|        return tid in self.terms
+#|
+#|    def ir_def(self, tid: str) -> dict | None:
+#|        t = self.terms.get(tid)
+#|        if t is None or "def" not in t:
+#|            return None
+#|        return dict(t["def"], id=tid)
+#|
+#|    def physical(self, col: str) -> set:
+#|        return set(self.by_physical.get(norm_name(col), ()))
+#|
+#|    def named(self, text: str) -> tuple[set, set]:
+#|        k = norm_text(text)
+#|        return set(self.by_name.get(k, ())), set(self.by_synonym.get(k, ()))
+#|
+#|    def worded(self, col: str) -> set:
+#|        return set(self.by_words.get(tokens(col), ()))
+#|
+#|    def meanings(self, col: str | None) -> dict:
+#|        return dict(self.codes.get(norm_name(col), {})) if col else {}
+#|
+#|    def labels(self, tid: str) -> dict:
+#|        return {str(k): v for k, v in ((self.terms.get(tid) or {}).get("values") or {}).items()}
+#|
+#|    def code_of_label(self, tid: str, label: str):
+#|        """용어 값의 뜻이 글자와 정확히 같은 코드 하나(둘 이상이거나 없으면 None)."""
+#|        hits = [c for c, m in self.labels(tid).items() if norm_text(m) == norm_text(label)]
+#|        return hits[0] if len(hits) == 1 else None
+#@FILE rulekit/engine/align/effects.py 023c84f289ac7a52c4df936f0dc37de603c32b2ae1382acf222d8e205f4dbef8
+#|"""효과 정렬과 짝(설계도 §7.2 1·2단계, §10.2 3-0·3-2).
+#|
+#|결과:
+#|- `code_map`: 코드 항목(용어 ID) → (표준 용어, 값 대응). 코드 규칙·경로·읽기를 표준 용어로 다시 쓴다.
+#|- `pairs`: 지침 임시 효과 (용어, 값) ↔ 코드 효과 (용어, 값)과 그 효과 지점의 경로. 다른 장의 임시 효과가 같은 코드
+#|  효과로 확정되면 짝이 여럿 생기고 `pipeline`이 한 함수로 다시 묶는다(3-0).
+#|- `align`: 맥락 → 항목 → 상태. 지침 효과는 용어 ID 그대로, 코드 효과 지점은 `code:` + 용어 ID로 적는다.
+#|  표준 용어로 적힌 지침 효과는 용어 ID가 곧 정렬이다(같은 맥락에 코드 효과 지점이 없으면 미구현 후보이지 미정렬이
+#|  아니다). 코드 효과 지점은 같은 맥락의 지침 효과와 맞거나 "없음"·"기술"·"범위 밖"으로 닫혀야 끝난다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|
+#|from .base import CLOSED
+#|
+#|
+#|def build(items: dict, decisions: dict, bundle: dict) -> dict:
+#|    code_map = {}
+#|    for (side, tid), d in decisions.items():
+#|        it = items[(side, tid)]
+#|        if side == "code" and it.provisional and d.status == "done":
+#|            code_map[tid] = (d.term, d.values or {})
+#|
+#|    def code_term(t):
+#|        return code_map[t][0] if t in code_map else t
+#|
+#|    guide_target = {}                    # 지침 임시 효과 → (코드 용어, 값 대응)
+#|    for (side, tid), d in decisions.items():
+#|        it = items[(side, tid)]
+#|        if side == "guide" and it.provisional and it.effect_contexts and d.status == "done":
+#|            guide_target[tid] = (d.term, d.values or {})
+#|    pairs = []
+#|    for tid, (term, vm) in sorted(guide_target.items()):
+#|        it = items[("guide", tid)]
+#|        for vj in sorted(it.used_values):
+#|            v = json.loads(vj)
+#|            cv = vm.get(str(v), v)
+#|            paths = [p["id"] for p in bundle.get("paths") or () if code_term(p.get("column")) == term]
+#|            pairs.append({"guide": {"term": tid, "value": v}, "code": {"term": term, "value": cv, "paths": paths}})
+#|    contexts: dict = {}
+#|    for (side, tid), it in items.items():
+#|        for c in it.effect_contexts:
+#|            ent = contexts.setdefault(c, {"guide": set(), "code": set()})
+#|            ent[side].add(tid)
+#|    align: dict = {}
+#|    for c, ent in sorted(contexts.items()):
+#|        m: dict = {}
+#|        g_terms = set()
+#|        for tid in sorted(ent["guide"]):
+#|            it, d = items[("guide", tid)], decisions[("guide", tid)]
+#|            if it.provisional:
+#|                m[tid] = d.status if d.status in CLOSED else "pending"
+#|                if d.status == "done":
+#|                    g_terms.add(d.term)
+#|            else:
+#|                g_terms.add(tid)
+#|                if d.how == "human" and d.status in CLOSED:
+#|                    m[tid] = d.status
+#|        for tid in sorted(ent["code"]):
+#|            it, d = items[("code", tid)], decisions[("code", tid)]
+#|            term = code_term(tid)
+#|            key = "code:" + term
+#|            if term in g_terms and d.status == "done":
+#|                m[key] = "done"
+#|            elif d.how in ("human", "profile") and d.status in CLOSED and d.status != "done":
+#|                m[key] = d.status
+#|            else:
+#|                m[key] = "pending"
+#|        for tid in sorted(ent["guide"]):
+#|            it = items[("guide", tid)]
+#|            if not it.provisional and tid not in m and any(code_term(t) == tid for t in ent["code"]):
+#|                m[tid] = "done"
+#|        if m:
+#|            align[c] = m
+#|    return {"code_map": code_map, "pairs": pairs, "align": align}
+#@FILE rulekit/engine/align/items.py 796a5159eb5df99e2d9bb4549a626cf48a940348f8c5c631a61c6bae6be1cc0e
+#|"""정렬 항목 모으기(설계도 §7.2 대상): 수요 기반이다.
+#|
+#|- 효과 항목: 같은 맥락 지침 규칙의 효과 용어 전부(결정 함수에 들어가는 규칙만, §7.2 "보류를 거는 항목")와 같은 맥락
+#|  코드의 효과 지점 전부(코드 규칙의 효과, 상태 쓰기 경로의 열, 코드층이 따로 넘긴 효과 지점 `points`).
+#|- 술어 항목: 규칙 조건(`when`·`population`)에 쓰인 미정 용어. 표준 용어로 이미 적힌 술어는 항목이 아니다.
+#|- 그 밖의 식별자는 색인에만 남고 정렬 대기열에 오르지 않는다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from ..e2e import norm_name
+#|from ..ir import canon_json
+#|from .base import AlignError, Item, ctx_id
+#|
+#|NOT_COMPARED = ("MANUAL", "EXTERNAL", "INFO")
+#|EFFECT_KEYS = ("then",)
+#|
+#|
+#|def walk_preds(x):
+#|    """조건 JSON의 술어(`term`을 가진 객체)를 차례로 낸다."""
+#|    if isinstance(x, list):
+#|        for v in x:
+#|            yield from walk_preds(v)
+#|    elif isinstance(x, dict):
+#|        if isinstance(x.get("term"), str) and "op" in x:
+#|            yield x
+#|        for k, v in x.items():
+#|            if k != "term":
+#|                yield from walk_preds(v)
+#|
+#|
+#|def decides(rule: dict) -> bool:
+#|    """결정 함수에 들어가는 규칙인가(정의 규칙·수동·외부·안내 제외)."""
+#|    return rule.get("kind") != "DEFINITION" and rule.get("target") not in NOT_COMPARED
+#|
+#|
+#|def collect(bundle: dict, data: dict, dictionary) -> dict:
+#|    meta = data.get("items") or {}
+#|    tech_cols = {norm_name(c) for c in ((data.get("profile") or {}).get("technical") or ())}
+#|    items: dict = {}
+#|
+#|    def get(tid, side):
+#|        key = (side, tid)
+#|        it = items.get(key)
+#|        if it is None:
+#|            m = meta.get(tid) or {}
+#|            if m and m.get("side", side) != side:
+#|                m = {}
+#|            col = m.get("column")
+#|            it = Item(id=tid, side=side, provisional=bool(m) and m.get("provisional", True),
+#|                      text=m.get("text"), chunk=m.get("chunk"), column=col,
+#|                      values={str(k): v for k, v in (m.get("values") or {}).items()},
+#|                      technical=bool(m.get("technical")) or (col is not None and norm_name(col) in tech_cols))
+#|            items[key] = it
+#|        return it
+#|
+#|    for tid, m in meta.items():
+#|        if m.get("side") not in ("guide", "code"):
+#|            raise AlignError(f"정렬 항목 {tid}: side는 guide·code")
+#|    for r in bundle.get("rules") or ():
+#|        side = r.get("side")
+#|        if side not in ("guide", "code"):
+#|            continue
+#|        c = ctx_id(r.get("context"))
+#|        if decides(r):
+#|            for e in r.get("then") or ():
+#|                if isinstance(e.get("term"), str):
+#|                    it = get(e["term"], side)
+#|                    it.effect_contexts.add(c)
+#|                    if "value" in e:
+#|                        it.used_values.add(canon_json(e["value"]))
+#|        for k in ("when", "population"):
+#|            for p in walk_preds(r.get(k)):
+#|                it = get(p["term"], side)
+#|                it.pred = True
+#|                for v in (p["value"] if isinstance(p.get("value"), list) else [p.get("value")]):
+#|                    if v is not None:
+#|                        it.used_values.add(canon_json(v))
+#|    for p in bundle.get("paths") or ():
+#|        if isinstance(p.get("column"), str):
+#|            get(p["column"], "code").effect_contexts.add(ctx_id(p.get("context")))
+#|    for pt in data.get("points") or ():
+#|        it = get(pt["term"], "code")
+#|        it.effect_contexts.add(ctx_id(pt.get("context")))
+#|        if pt.get("column") and it.column is None:
+#|            it.column = pt["column"]
+#|            it.technical = it.technical or norm_name(pt["column"]) in tech_cols
+#|        if pt.get("technical"):
+#|            it.technical = True
+#|    for (side, tid), it in items.items():
+#|        if it.provisional and dictionary.has(tid):
+#|            raise AlignError(f"임시 용어 {tid}가 사전의 표준 용어 ID와 같다")
+#|    return items
+#@FILE rulekit/engine/align/rewrite.py ed28dce2fed6fdf3d1375c82e15d3be70b2a8521782d49691e429901be6b24d3
+#|"""정렬 결과를 IR 묶음에 반영한다(설계도 §7.2 3단계 술어 정렬, 방법 7).
+#|
+#|- 코드 쪽: 확정된 미정 식별자를 표준 용어로 바꾸고 값을 대응표로 옮긴다(효과·조건·상태 경로·상태 읽기 모두).
+#|- 지침 쪽: 술어에만 쓰인 임시 용어가 확정되면 표준 용어로 바꾼다. 표준 용어 술어의 값이 코드가 아니라 뜻 글자이면
+#|  (예: "중증") 그 용어 값 뜻과 정확히 같은 코드 하나로 바꾼다. 효과로 쓰인 임시 용어는 그대로 두고 짝으로 잇는다.
+#|- 정해지지 않은 술어는 추측으로 맞추지 않고 opaque 원자로 남긴다(사유: 용어 미정 / 공통코드 뜻 없음).
+#|"""
+#|from __future__ import annotations
+#|
+#|import copy
+#|import json
+#|
+#|from ..ir import canon_json
+#|from .base import R_NO_MEANING, R_TERM_OPEN
+#|
+#|
+#|def _opaque(p: dict, side: str, reason: str, label: str) -> dict:
+#|    v = p.get("value")
+#|    text = f"{label} {p.get('op')}" + (f" {json.dumps(v, ensure_ascii=False)}" if v is not None else "")
+#|    # 위치 = 정렬 항목: 같은 미정 용어의 같은 술어는 어느 규칙에서나 같은 원자다
+#|    return {"opaque": True, "kind": "unknown", "text": text, "reason": reason, "side": side,
+#|            "site": f"align:{side}:{label}"}
+#|
+#|
+#|def _map_value(v, vm: dict):
+#|    if isinstance(v, list):
+#|        out = []
+#|        for x in v:
+#|            y = _map_value(x, vm)
+#|            if y is _MISS:
+#|                return _MISS
+#|            out.append(y)
+#|        return out
+#|    if v is None:
+#|        return v
+#|    return vm.get(str(v), _MISS) if vm else v
+#|
+#|
+#|_MISS = object()
+#|
+#|
+#|class Rewriter:
+#|    def __init__(self, items: dict, decisions: dict, code_map: dict, dictionary, bundle_terms: dict):
+#|        self.items, self.dec, self.code_map, self.dic, self.terms = items, decisions, code_map, dictionary, bundle_terms
+#|        self.guide_pred = {}
+#|        for (side, tid), d in decisions.items():
+#|            it = items[(side, tid)]
+#|            if side == "guide" and it.provisional and not it.effect_contexts and d.status == "done":
+#|                self.guide_pred[tid] = (d.term, d.values or {})
+#|        self.added_terms: set = set()
+#|
+#|    # 조건 하나 다시 쓰기
+#|    def cond(self, x, side):
+#|        if isinstance(x, list):
+#|            return [self.cond(v, side) for v in x]
+#|        if not isinstance(x, dict):
+#|            return x
+#|        if isinstance(x.get("term"), str) and "op" in x:
+#|            return self.pred(x, side)
+#|        return {k: self.cond(v, side) for k, v in x.items()}
+#|
+#|    def pred(self, p: dict, side: str):
+#|        tid = p["term"]
+#|        it = self.items.get((side, tid))
+#|        if side == "code" and tid in self.code_map:
+#|            return self._renamed(p, side, *self.code_map[tid], label=it.column or tid)
+#|        if side == "guide" and tid in self.guide_pred:
+#|            return self._renamed(p, side, *self.guide_pred[tid], label=it.text or tid)
+#|        if it is not None and it.provisional and not it.effect_contexts:
+#|            return _opaque(p, side, R_TERM_OPEN, (it.text if side == "guide" else it.column) or tid)
+#|        if side == "guide":
+#|            return self._labels(p)
+#|        return dict(p)
+#|
+#|    def _renamed(self, p, side, term, vm, label):
+#|        q = dict(p, term=term)
+#|        self.added_terms.add(term)
+#|        if "value" in p:
+#|            v = _map_value(p["value"], vm)
+#|            if v is _MISS:
+#|                return _opaque(p, side, R_NO_MEANING, label)
+#|            q["value"] = v
+#|        return self._labels(q) if side == "guide" else q
+#|
+#|    def _labels(self, p: dict):
+#|        """지침 술어 값이 용어 값의 뜻 글자면 코드로 바꾼다."""
+#|        tdef = self.dic.ir_def(p["term"]) or self.terms.get(p["term"]) or {}
+#|        codes = tdef.get("codes")
+#|        if not codes or "value" not in p:
+#|            return dict(p)
+#|        codes = {str(c) for c in codes}
+#|        vals = p["value"] if isinstance(p["value"], list) else [p["value"]]
+#|        out = []
+#|        for v in vals:
+#|            if str(v) in codes:
+#|                out.append(v)
+#|                continue
+#|            c = self.dic.code_of_label(p["term"], str(v))
+#|            if c is None:
+#|                return _opaque(p, "guide", R_NO_MEANING, p["term"])
+#|            out.append(c)
+#|        return dict(p, value=out if isinstance(p["value"], list) else out[0])
+#|
+#|    def effects(self, effs: list, side: str) -> list:
+#|        out = []
+#|        for e in effs or ():
+#|            e = dict(e)
+#|            if side == "code" and isinstance(e.get("term"), str) and e["term"] in self.code_map:
+#|                term, vm = self.code_map[e["term"]]
+#|                self.added_terms.add(term)
+#|                if "value" in e:
+#|                    e["value"] = vm.get(str(e["value"]), e["value"])
+#|                e["term"] = term
+#|            if "when" in e:
+#|                e["when"] = self.cond(e["when"], side)
+#|            out.append(e)
+#|        return out
+#|
+#|    def bundle(self, b: dict) -> dict:
+#|        b = copy.deepcopy(b)
+#|        rules = []
+#|        for r in b.get("rules") or ():
+#|            side = r.get("side")
+#|            r = dict(r)
+#|            for k in ("when", "population"):
+#|                if k in r:
+#|                    r[k] = self.cond(r[k], side)
+#|            r["then"] = self.effects(r.get("then"), side)
+#|            rules.append(r)
+#|        b["rules"] = rules
+#|        paths = []
+#|        for p in b.get("paths") or ():
+#|            p = dict(p)
+#|            if p.get("column") in self.code_map:
+#|                term, vm = self.code_map[p["column"]]
+#|                p["column"] = term
+#|                p["values"] = [vm.get(str(v), v) for v in p.get("values") or ()]
+#|                self.added_terms.add(term)
+#|            if "cond" in p:
+#|                p["cond"] = self.cond(p["cond"], "code")
+#|            paths.append(p)
+#|        if paths:
+#|            b["paths"] = paths
+#|        reads = []
+#|        for r in b.get("reads") or ():
+#|            r = dict(r)
+#|            if r.get("term") in self.code_map:
+#|                term, vm = self.code_map[r["term"]]
+#|                r["term"] = term
+#|                if "value" in r:
+#|                    r["value"] = _map_value(r["value"], vm) if _map_value(r["value"], vm) is not _MISS else r["value"]
+#|            if "pred" in r:
+#|                r["pred"] = self.cond(r["pred"], "code")
+#|            reads.append(r)
+#|        if reads:
+#|            b["reads"] = reads
+#|        have = {t["id"] for t in b.get("terms") or ()}
+#|        for t in sorted(self.added_terms - have):
+#|            d = self.dic.ir_def(t)
+#|            if d is not None:
+#|                b.setdefault("terms", []).append(d)
+#|        b["terms"] = sorted(b.get("terms") or (), key=lambda t: t["id"])
+#|        return b
+#|
+#|
+#|def canon(x) -> str:
+#|    return canon_json(x)
+#@FILE rulekit/engine/align/run.py 7201668aff2b26ab10c6299e7ca5bc1024c51e01def1be69eca22bafef58c5d1
+#|"""정렬 층 실행(설계도 §7.2·§7.3·§10.2 3-0~3-2·3-8). 입력 `align-1`:
+#|
+#|- `bundle`: 정렬 전 IR 묶음(`ir-case-1`, `pairs`·`align` 없음). 지침 임시 용어·코드 미정 식별자를 용어 ID로 쓴다.
+#|- `items`: {용어 ID: {`side`, `text`·`chunk`(지침), `column`·`values`(코드), `technical`, `provisional`(기본 참)}} —
+#|  임시 용어·미정 식별자의 출처. 여기 없는 용어 ID는 표준 용어다.
+#|- `points`: 코드층이 규칙 밖에서 넘긴 효과 지점 [{`term`, `column`, `context`}] (예: 업무 효과로 내지 않은 기술 쓰기 열).
+#|- `dictionary`: §7.1 사전(`Dictionary`). `profile.technical`: 기술 쓰기 열 물리명.
+#|- `evidence`: 값 근거 [{`item`, `term`, `kind`: "value", `detail`}] (지침 값 표의 키·값 = 기준 테이블 행).
+#|- `confirm`: 사람 확인 [{`item`, `term`·`values` | `status` | `same_as`}]. `qwen`: {항목: {`pick`, `reason`}} (제안).
+#|- `sample_checks`: {항목: 맞음?} 자동 확정 표본 검사 결과. `config`: `sample_rate`·`sample_max_mismatch`·`sample_seed`.
+#|
+#|`build`는 정렬 기록(결정·후보·대기열·표본·짝·정렬 상태·다시 쓴 묶음·정의 비교)을, `run`은 판정 목록을 낸다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from .. import pipeline
+#|from .base import FORMAT, AlignError
+#|from . import candidates as cd
+#|from . import decide as de
+#|from . import derived as dv
+#|from . import effects as ef
+#|from .dictionary import Dictionary
+#|from .items import collect, decides, walk_preds
+#|from .rewrite import Rewriter
+#|
+#|
+#|def _impact(bundle: dict, items: dict) -> dict:
+#|    """항목마다 그 항목을 쓰는 SYSTEM 결정 함수 수(효과 용어·값·맥락이 다른 것을 따로 센다)."""
+#|    fns: dict = {}
+#|    for r in bundle.get("rules") or ():
+#|        if not decides(r):
+#|            continue
+#|        side = r.get("side")
+#|        keys = {(e.get("term"), str(e.get("value")), str(r.get("context"))) for e in r.get("then") or ()}
+#|        used = {e.get("term") for e in r.get("then") or ()}
+#|        for k in ("when", "population"):
+#|            used |= {p["term"] for p in walk_preds(r.get(k))}
+#|        for t in used:
+#|            it = items.get((side, t))
+#|            if it is not None:
+#|                fns.setdefault(("code:" if side == "code" else "") + t, set()).update(keys)
+#|    return {k: len(v) for k, v in fns.items()}
+#|
+#|
+#|def build(data: dict) -> dict:
+#|    if data.get("format") != FORMAT:
+#|        raise AlignError(f"형식은 {FORMAT}")
+#|    b = data.get("bundle") or {}
+#|    if b.get("format") != "ir-case-1":
+#|        raise AlignError("bundle 형식은 ir-case-1")
+#|    if b.get("pairs") or b.get("align"):
+#|        raise AlignError("정렬 전 묶음에 pairs·align이 있으면 안 된다(정렬 층이 만든다)")
+#|    dic = Dictionary(data.get("dictionary"))
+#|    bterms = {t["id"]: t for t in b.get("terms") or ()}
+#|    body, defs = dv.split(b)
+#|    items = collect(b, data, dic)
+#|    cands = {k: cd.find(it, dic, data.get("evidence") or ()) for k, it in items.items()}
+#|    res = de.decide(items, cands, data, dic, bterms, _impact(body, items))
+#|    dec = res["decisions"]
+#|    eff = ef.build(items, dec, body)
+#|    rw = Rewriter(items, dec, eff["code_map"], dic, bterms)
+#|    out = rw.bundle(body)
+#|    out["pairs"] = eff["pairs"]
+#|    if eff["align"]:
+#|        out["align"] = eff["align"]
+#|    defs2 = {}
+#|    for (side, term), (rid, expr) in defs.items():
+#|        if side == "code" and term in eff["code_map"]:
+#|            term = eff["code_map"][term][0]
+#|        defs2[(side, term)] = (rid, _rename_expr(expr, eff["code_map"] if side == "code" else {}))
+#|    def_out, def_warn = dv.compare(defs2)
+#|    return {"format": "align-record-1", "bundle": out, "pairs": eff["pairs"], "align": eff["align"],
+#|            "decisions": [d.to_json() for _, d in sorted(dec.items())], "queue": res["queue"],
+#|            "sample": res["sample"], "definitions": def_out, "definition_warnings": def_warn}
+#|
+#|
+#|def _rename_expr(e, cmap: dict):
+#|    if isinstance(e, str):
+#|        return cmap[e][0] if e in cmap else e
+#|    if isinstance(e, list):
+#|        return [_rename_expr(x, cmap) for x in e]
+#|    if isinstance(e, dict):
+#|        return {k: _rename_expr(v, cmap) for k, v in e.items()}
+#|    return e
+#|
+#|
+#|def _fn_terms(bundle: dict) -> dict:
+#|    """결정 함수 이름 → 그 함수 규칙(지침·코드)이 조건에 쓴 용어."""
+#|    p = pipeline.Pipeline(pipeline.load(bundle))
+#|    out: dict = {}
+#|    for grp, side in ((p.gg, "guide"), (p.cg, "code")):
+#|        for fns in (grp.bool_fns, grp.value_fns):
+#|            for key, rules in fns.items():
+#|                if side == "code":
+#|                    t, v, prg, stage, period = p.to_guide(key)
+#|                    key = (t, key[1], v, prg, stage, period)
+#|                lab = pipeline._label(key)
+#|                s = out.setdefault(lab, set())
+#|                for r in rules:
+#|                    for c in (r.when, r.population):
+#|                        if c is not None:
+#|                            s |= {getattr(x, "term", None) for x in _walk(c)} - {None}
+#|    return out
+#|
+#|
+#|def _walk(c):
+#|    from ..ir import walk
+#|    return walk(c)
+#|
+#|
+#|def run(data):
+#|    if isinstance(data, list):
+#|        return [run(x) for x in data]
+#|    rec = build(data)
+#|    got = pipeline.run(rec["bundle"])
+#|    if rec["definition_warnings"]:
+#|        terms = _fn_terms(rec["bundle"])
+#|        for r in got:
+#|            name = r.get("function", "")
+#|            used = set()
+#|            for lab, ts in terms.items():
+#|                if name == lab or name.startswith(lab + "["):
+#|                    used |= ts
+#|            for t, w in sorted(rec["definition_warnings"].items()):
+#|                if t in used and w not in r.setdefault("warnings", []):
+#|                    r["warnings"].append(w)
+#|    return got + rec["definitions"]
+#|
+#|
+#|__all__ = ["build", "run", "AlignError", "FORMAT"]
 #@FILE rulekit/engine/box.py 878f778e699b468062e7739e3eff9ed05cd88ead72101dc80f11ac22a58f3747
 #|"""상자 대수(설계도 4.8판 §6 정규형 6, §10.0.6).
 #|
@@ -18009,7 +19001,7 @@ if __name__ == "__main__":
 #|    return s
 #@FILE rulekit/engine/codepath/__init__.py f144a5f48b1d42488fed85ef1db1efd329fd54a88e658253adad1617a1eec513
 #|"""코드 쪽 규칙화(`codeside`)의 역할별 모듈. 바깥에서는 `rulekit.engine.codeside`로 쓴다."""
-#@FILE rulekit/engine/codepath/assemble.py 9d0f632e664c4aa68b0b6f14ad5a1ef605b9b3869631cac80f9bb0a5706229a5
+#@FILE rulekit/engine/codepath/assemble.py fc5e16f24d903b749ce54450d52ac5e2b27498f42220dd3fec42da57480de1ea
 #|"""규칙 조립: 맥락 원자, 상태 열, 쓰기 경로·읽기, 효과 → IR 규칙(§9.7~§9.8)."""
 #|from __future__ import annotations
 #|
@@ -18037,6 +19029,7 @@ if __name__ == "__main__":
 #|            ctx = ctx or {}
 #|            for tr in self.trails(entry):
 #|                self.stats["trails"] += 1
+#|                self._unglossed = []
 #|                try:
 #|                    effs = self.effects(tr)
 #|                except Unsupported as x:
@@ -18045,6 +19038,8 @@ if __name__ == "__main__":
 #|                                        "reason": str(x)})
 #|                    self._unresolved_paths(entry, ctx, tr)
 #|                    continue
+#|                for table, col in self._unglossed:
+#|                    self.points.add((ctx.get("program"), ctx.get("stage"), table, col))
 #|                for w in effs:
 #|                    for col, tid, v, how in w["vals"]:
 #|                        raw.append(dict(w, entry=entry, ctx=ctx, col=col, term=tid, val=v, how=how, stmt=tr.stmt,
@@ -18467,12 +19462,12 @@ if __name__ == "__main__":
 #|
 #|
 #|_FLIP = {"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
-#@FILE rulekit/engine/codepath/effects.py 07709a60b9fa908b601740f56f0efd8cdae8dc383db394412a1288d8bffa9b6c
+#@FILE rulekit/engine/codepath/effects.py 0903be9d484beb40aa48c475c6d5a1b32c8f361fb20b078322a43813b86878a9
 #|"""쓰기 효과: UPDATE SET·INSERT VALUES의 열 값과 전제 분리(§9.7)."""
 #|from __future__ import annotations
 #|
 #|
-#|from ..e2e import Unsupported
+#|from ..e2e import Unsupported, norm_name
 #|from ..ir import And
 #|from ..substitute import conj
 #|
@@ -18509,6 +19504,11 @@ if __name__ == "__main__":
 #|                c = col.split(".")[-1].upper()
 #|                tid = self.gloss.term_of(c)
 #|                if tid is None:
+#|                    # 용어집에 없는 열 쓰기: 규칙은 만들지 않고 정렬(M5) 효과 지점으로만 넘긴다(§7.2 1단계).
+#|                    # 행을 고르는 키 열(테이블 명세의 키, 신청자 결속 열)은 효과가 아니다.
+#|                    if norm_name(c) not in self.keys and \
+#|                            norm_name(c) not in {norm_name(k) for k in spec.get("keys") or ()}:
+#|                        self._unglossed.append((table, c))
 #|                    continue
 #|                if tid in self.cur_terms:
 #|                    cur = self._cur_value(trail, val, kind)
@@ -19981,7 +20981,7 @@ if __name__ == "__main__":
 #|                    if _local(c.tag) in _lower(ui.get("data_column_tags") or ["column"]):
 #|                        cols.add(c.get(ui.get("data_column_name_attr", "name")))
 #|        return cols
-#@FILE rulekit/engine/codeside.py c37d2356d9646e636f4af65843b59525f3eb91ac0c9ad9e1cf18d940781cc86a
+#@FILE rulekit/engine/codeside.py 4d309d809cb7a442b289931f17417d9c157a59bfecebbf5f8a7ebe31ed6b3168
 #|"""2단계 코드 쪽 규칙화(설계도 §9.5~§9.8, M4): 연결 그래프(link-1) 위에서 진입점마다 효과 지점까지의 경로를 따라가
 #|경로 조건과 효과를 IR 규칙으로 만든다.
 #|
@@ -20048,6 +21048,8 @@ if __name__ == "__main__":
 #|        self.extra_paths: list = []
 #|        n = self.cfg["source_cache"]                # 파싱한 소스는 상한까지만 들고 오래된 것부터 버림(전체 규모 메모리)
 #|        self._srcs, self._texts, self._fns, self._stmts = _Lru(n), _Lru(n), _Lru(n), {}
+#|        self.points: set = set()          # 용어집에 없는 열 쓰기(사업, 단계, 테이블, 열): 정렬 층의 코드 효과 지점
+#|        self._unglossed: list = []
 #|        self.ledger: list = []                     # 미해석·근사(장부, §9.10)
 #|        self.stats = {"entries": 0, "trails": 0, "effects": 0, "variants": 0, "unresolved_writes": 0,
 #|                      "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
@@ -20115,7 +21117,10 @@ if __name__ == "__main__":
 #|    if singles:
 #|        cfg = bundle.setdefault("config", {})
 #|        cfg["single_rels"] = sorted(set(cfg.get("single_rels") or ()) | set(singles))
-#|    return bundle, {"code": cs.stats, "ledger": cs.ledger}
+#|    points = [{"term": f"C:{col}", "column": col, "table": table,
+#|               "context": {k: v for k, v in (("program", prg), ("stage", stage)) if v is not None}}
+#|              for prg, stage, table, col in sorted(cs.points, key=lambda x: tuple(str(v) for v in x))]
+#|    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points}
 #|
 #|
 #|def run(data):
@@ -20124,13 +21129,15 @@ if __name__ == "__main__":
 #|        return [run(x) for x in data]
 #|    bundle, _ = build(data)
 #|    return pipeline.run(bundle)
-#@FILE rulekit/engine/corpus_runner.py ee06c0a89619027091c14c82b70a0d4d1d9f4b944734db2062c731c108d39055
+#@FILE rulekit/engine/corpus_runner.py f0661fe43ca12a88f2152b339c85f6878090c6ddde0d6258f741171089f3a782
 #|"""코퍼스 사례 실행기(설계도 §18 M0·M1-h). 층마다 그 층의 입력을 받아 판정 목록을 돌려준다.
 #|
 #|- `ir`: IR 묶음(`pipeline` 형식) 하나 또는 변형 목록. 결과는 결정 함수마다 판정 하나(`function` 이름으로 맞춤).
 #|- `e2e`: 지침 문장·대역 답표·소스 조각 입력(`e2e-1`) 하나 또는 변형 목록(M3.5, `e2e.run`).
 #|- `db`: 오라클 MCP 중계 기록(`db-case-1`, `dbsnap.run_transcript`) 또는 GitLab 트리·파일 중계(`gitlab-relay-1`) (M2).
-#|- 다른 층(code·guideline·align·report)은 그 단계(M3~M7)에서 더한다.
+#|- `code`: 연결(`code-link-1`, M3)·경로 조건과 상태 쓰기(`code-1`, M4).
+#|- `align`: 정렬 전 묶음과 정렬 근거(`align-1`, M5, `align.run`).
+#|- 다른 층(guideline·report)은 그 단계(M6·M7)에서 더한다.
 #|"""
 #|from __future__ import annotations
 #|
@@ -20158,6 +21165,9 @@ if __name__ == "__main__":
 #|    if layer == "code" and _fmt(data) == "code-1":
 #|        from . import codeside
 #|        return codeside.run(data)
+#|    if layer == "align" and _fmt(data) == "align-1":
+#|        from . import align
+#|        return align.run(data)
 #|    raise NotYet(f"{layer} 층 실행기는 아직 없음")
 #|
 #|
@@ -21708,7 +22718,7 @@ if __name__ == "__main__":
 #|
 #|__all__ = ["normalize", "evaluate", "same_exact", "terms_of", "sample_values", "consts_of", "is_formula",
 #|           "FormulaError"]
-#@FILE rulekit/engine/ir.py c421d57356ea6dd64a3435b1010b85ac462d36a54cc67cdad6a4777165f7efa2
+#@FILE rulekit/engine/ir.py cc516a647462dcca38e858c2fc16c4e0fcc7c5b4e7deef0c0bf2d22f7d6ff599
 #|"""공통 규칙 표현 IR-1(설계도 4.8판 §6, §9.7).
 #|
 #|- 조건식: 술어(`Pred`), 존재(`Exists`), 인원(`Count`), 미분류 원자(`Atom`), 논리(`And`·`Or`·`Not`), 상수(`TRUE`·`FALSE`).
@@ -21739,7 +22749,7 @@ if __name__ == "__main__":
 #|EFFECT_TYPES = ("decide", "assign", "compute", "transition", "require", "notify", "reject")
 #|ATOM_KINDS = ("unknown", "choice", "context", "row", "timing")
 #|# 원자가 왜 opaque인지 판정 하위 유형으로 알려야 하는 사유(§9.6·§10.4). ID에는 넣지 않는다(출처가 이미 가른다).
-#|ATOM_REASONS = ("구성원 정의 다름", "행 미결정")
+#|ATOM_REASONS = ("구성원 정의 다름", "행 미결정", "용어 미정", "공통코드 뜻 없음")
 #|OPS = ("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "between", "is_null", "not_null", "like")
 #|CMP_OPS = ("=", "!=", "<", "<=", ">", ">=")
 #|DOMAINS = ("int", "decimal", "money", "date", "code", "bool", "str")
@@ -33038,6 +34048,243 @@ if __name__ == "__main__":
 #|- IR층의 `input`·`expect`는 `ir_cases.py`가 만든다(사례마다 만드는 함수와 그 사례 문장을 옮긴 설명). JSON을 손으로 고치지 않는다: `python3 -m tests.corpus.ir_cases`로 다시 쓰고, `tests/test_corpus.py`가 JSON과 만드는 함수의 결과가 같은지 본다. IR 묶음 형식은 `contracts/ir-1.schema.json`이다.
 #|- 한 사례의 IR층은 묶음 하나이거나 변형 목록이다(변형마다 정답 목록). 반례는 모양(무엇, 진입점, 가구원 수, 본인 값)만 대조한다. 엔진은 가장 작은 반례 가구를 낸다.
 #|- db층의 `input`·`expect`는 `db_cases.py`가 만든다. 입력은 도구가 낸 조회문마다 오라클 MCP가 돌려줄 결과를 차례로 적은 기록(`db-case-1`)이고, 그 결과는 `db_cases.FakeOracle`(도구의 `rulekit.dbsnap`을 쓰지 않는 따로 만든 계산)가 만들며 중계 오류를 고쳐 넣는다. GitLab 중계는 `gitlab-relay-1`이다. 다시 쓰기: `python3 -m tests.corpus.db_cases`.
+#@FILE tests/corpus/align_cases.py 05dd2f2e5324db3d38747fd3335ed8d5df1c226549424f3e71c3b4cb1a652759
+#|"""정렬층 사례(설계도 §13.2, 층 `align`, 단계 M5)의 입력과 정답을 만드는 원본.
+#|
+#|입력은 `rulekit.engine.align`의 `align-1`: 정렬 전 IR 묶음(지침 임시 용어·코드 미정 식별자를 그대로 쓰고 `pairs`·`align`
+#|없음), 정렬 항목의 출처, 사전(표준용어·공통코드 뜻), 프로필, 사람 확인·Qwen 제안·표본 검사 결과. 이 층은 정렬 층이
+#|짝과 맥락별 정렬 상태를 스스로 만들어, 같은 사례의 IR층(정렬 결과를 손으로 적은 묶음)과 같은 판정에 닿는지 본다.
+#|IR층이 없는 사례(21·48)는 사례 문장에서 정답을 정했다. 사례마다 확인이 빠진 변형을 더해, 확인 없이 확정하지 않는지도
+#|본다(변형별 정답). 고친 뒤에는 `python3 -m tests.corpus.align_cases`로 사례 JSON을 다시 쓴다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|from pathlib import Path
+#|
+#|from tests.corpus import ir_cases as irc
+#|from tests.corpus.ir_cases import AGE65, AND, C, CX, E, EARN, F, FI, G, G2, HOLD, INC100, JOINT, P, ctx, eff
+#|
+#|HERE = Path(__file__).resolve().parent
+#|CASES = HERE / "cases"
+#|CASE_FNS: dict = {}
+#|
+#|EXTRA_TERMS = {
+#|    "C:DIS_GRD_CD": {"id": "C:DIS_GRD_CD", "domain": "code", "codes": ["N", "M", "S"]},   # 코드 미정 식별자(장애 등급 열)
+#|    "C:GBN_CD": {"id": "C:GBN_CD", "domain": "code", "codes": ["01", "02"]},           # 코드 미정 식별자(결정 구분 열)
+#|    "T:BIRTH": {"id": "T:BIRTH", "domain": "date"},
+#|    "T:APPDT": {"id": "T:APPDT", "domain": "date", "category": "procedure"},
+#|    "T:YRSTART": {"id": "T:YRSTART", "domain": "date", "category": "procedure"},
+#|}
+#|
+#|DICT = {
+#|    "terms": [
+#|        {"id": "T:PAY", "name": "지급 여부", "synonyms": ["지급"], "physical": ["PAY_YN"], "words": ["PAY", "YN"],
+#|         "values": {"Y": "지급", "N": "미지급", "H": "보류"}, "def": {k: v for k, v in irc.TERMS["T:PAY"].items() if k != "id"}},
+#|        {"id": "T:DIS", "name": "장애 정도", "physical": ["DIS_GRD_CD"], "words": ["DIS", "GRD", "CD"],
+#|         "values": {"N": "비장애", "M": "경증", "S": "중증"}, "def": {k: v for k, v in irc.TERMS["T:DIS"].items() if k != "id"}},
+#|        {"id": "T:AGE", "name": "나이", "physical": ["AGE"], "def": {"domain": "int"}},
+#|    ],
+#|    "codes": {"DIS_GRD_CD": {"N": "비장애", "M": "경증", "S": "중증"}, "GBN_CD": {"01": "지급", "02": "지급 중지"}},
+#|}
+#|
+#|
+#|def case(n):
+#|    def deco(f):
+#|        CASE_FNS[n] = f
+#|        return f
+#|    return deco
+#|
+#|
+#|def B(rules, **kw):
+#|    """정렬 전 묶음: `ir_cases.bundle`과 같되 짝·정렬 상태가 없고, 이 층의 미정 식별자 용어를 더 받는다."""
+#|    rules = [r for x in rules for r in (x if isinstance(x, list) else [x])]
+#|    used: set = set()
+#|    irc._terms_used([rules, list(kw.get("paths", ())), list(kw.get("reads", ()))], used)
+#|    for r in rules:
+#|        for e in r.get("then") or ():
+#|            irc._expr_terms(e.get("expr"), used)
+#|    table = dict(irc.TERMS, **EXTRA_TERMS)
+#|    missing = sorted(t for t in used if t not in table and t != irc.PRG)
+#|    if missing:
+#|        raise KeyError(f"용어 정의 없음: {missing}")
+#|    d = {"format": "ir-case-1", "terms": [table[t] for t in sorted(used) if t in table], "rules": rules, "pairs": []}
+#|    for k in ("paths", "reads"):
+#|        if kw.get(k):
+#|            d[k] = list(kw[k])
+#|    return d
+#|
+#|
+#|def A(bundle, items=None, points=None, confirm=None, qwen=None, profile=None, dictionary=DICT, evidence=None,
+#|      sample_checks=None, config=None):
+#|    d = {"format": "align-1", "bundle": bundle, "dictionary": dictionary}
+#|    for k, v in (("items", items), ("points", points), ("confirm", confirm), ("qwen", qwen), ("profile", profile),
+#|                 ("evidence", evidence), ("sample_checks", sample_checks), ("config", config)):
+#|        if v:
+#|            d[k] = v
+#|    return d
+#|
+#|
+#|def GI(text, chunk):
+#|    return {"side": "guide", "text": text, "chunk": chunk}
+#|
+#|
+#|def CI(column, **kw):
+#|    return dict({"side": "code", "column": column}, **kw)
+#|
+#|
+#|def DEF(rid, side, term, expr, **kw):
+#|    d = {"id": rid, "side": side, "kind": "DEFINITION", "role": "SET", "when": True,
+#|         "then": [{"type": "compute", "term": term, "expr": expr}], "context": ctx()}
+#|    if side == "code":
+#|        d["entry"] = "E1"
+#|    d.update(kw)
+#|    return d
+#|
+#|
+#|def AGEF(ref):
+#|    return {"op": "age_full", "args": ["T:BIRTH", ref]}
+#|
+#|
+#|# ================================================================ 사례
+#|
+#|@case(8)
+#|def c8():
+#|    """코드 값 의미 다름: 코드의 장애 등급 열(미정 식별자)은 물리명이 표준용어와 정확히 같고 공통코드 뜻이 용어 값 뜻과
+#|    맞아 자동 확정된다. 지침 "중증"은 뜻 글자로 코드 S가 되고, 코드의 'M'(경증)이 더 들어가 넓음(IR층 8과 같은 판정).
+#|    변형: 공통코드 뜻이 없으면 물리명 근거 하나뿐이라 확정하지 않고, 코드 술어는 opaque(용어 미정)로 남아 판단 불가."""
+#|    rules = [*G2("g", P("T:DIS", "=", "중증")), C("c", P("C:DIS_GRD_CD", "in", ["M", "S"]))]
+#|    items = {"C:DIS_GRD_CD": CI("DIS_GRD_CD")}
+#|    no_codes = dict(DICT, codes={})
+#|    return ([A(B(rules), items=items), A(B(rules), items=items, dictionary=no_codes)],
+#|            [[E(F, "넓음", cx=CX("넓음", T_DIS="M"))],
+#|             [E(F, "판단 불가", sub=["용어 미정"])]])
+#|
+#|
+#|@case(21)
+#|def c21():
+#|    """파생 개념 정의 차이(나이 기준일): 지침 나이 = 만 나이(생년월일, 신청일), 코드 나이 = 만 나이(생년월일, 연초).
+#|    같은 ID(나이 ≥ 65)로 비교한 결정 함수는 일치지만 "정의 다름(T:AGE)" 경고로 경고 없는 일치에서 빠지고, 정의끼리 비교한
+#|    "정의 다름"이 다른 인자(기준일)를 근거로 따로 나온다(§7.3, §10.2 3-8).
+#|    변형: 코드 정의가 없으면 펼치지 않고 같은 ID로 비교해 "정의 미대조(T:AGE)" 경고, 두 정의가 같으면 정의 일치."""
+#|    base = [*G2("g", AGE65), C("c", AGE65)]
+#|    gdef = DEF("gd", "guide", "T:AGE", AGEF("T:APPDT"))
+#|    return ([A(B(base + [gdef, DEF("cd", "code", "T:AGE", AGEF("T:YRSTART"))])),
+#|             A(B(base + [gdef])),
+#|             A(B(base + [gdef, DEF("cd", "code", "T:AGE", AGEF("T:APPDT"))]))],
+#|            [[E(F, "일치", warn=["정의 다름(T:AGE)"]),
+#|              E("def:T:AGE", "정의 다름", notes=["T:APPDT", "T:YRSTART"])],
+#|             [E(F, "일치", warn=["정의 미대조(T:AGE)"])],
+#|             [E(F, "일치"), E("def:T:AGE", "일치")]])
+#|
+#|
+#|@case(48)
+#|def c48():
+#|    """효과가 결정 구분 코드 값(GBN_CD = '01')으로만 표현됨: 코드 효과 지점(미정 식별자)은 물리명이 표준용어와 다르지만
+#|    공통코드 뜻('01' = 지급)이 지급 여부 값 뜻과 맞아 후보가 된다. 사람이 그 용어로 확정하면 값 대응은 공통코드 근거에서
+#|    오고(01 → Y) 효과 정렬 뒤 짝이 맞아 일치.
+#|    변형: 확정이 없으면(Qwen이 같은 후보를 골라도 제안일 뿐) 코드 효과 지점이 정렬 미완이고 짝이 없다."""
+#|    rules = [*G2("g", AGE65), C("c", AGE65, then=eff("C:GBN_CD", "01"))]
+#|    items = {"C:GBN_CD": CI("GBN_CD")}
+#|    return ([A(B(rules), items=items, confirm=[{"item": "code:C:GBN_CD", "term": "T:PAY"}]),
+#|             A(B(rules), items=items, qwen={"code:C:GBN_CD": {"pick": "T:PAY", "reason": "공통코드 01 = 지급"}})],
+#|            [[E(F, "일치")],
+#|             [E(F, "미구현 후보"), E("code:C:GBN_CD=01@DECIDE", "코드 단독")]])
+#|
+#|
+#|def _two_chapters(kind_b="REQUIRE"):
+#|    return [G("a", "GRANT", EARN, then=eff("T:TA", "Y")), G("b", kind_b, INC100, then=eff("T:TB", "Y")),
+#|            C("c", AND(EARN, INC100))]
+#|
+#|
+#|@case(64)
+#|def c64():
+#|    """A장 임시 효과 t_A("지급"), B장 t_B("급여 지원")를 사람이 둘 다 지급 여부로 확정 → 짝 둘이 같은 코드 효과라
+#|    한 함수로 다시 묶여(§10.2 3-0) 결합 해석 일치(IR층 64와 같은 판정)."""
+#|    items = {"T:TA": GI("지급", "A-1"), "T:TB": GI("급여 지원", "B-1")}
+#|    return (A(B(_two_chapters()), items=items,
+#|              confirm=[{"item": "T:TA", "term": "T:PAY"}, {"item": "T:TB", "term": "T:PAY"}]),
+#|            [E("T:TA=Y@DECIDE", "일치", warn=[JOINT], notes=["효과 통합(§10.2 3-0): T:TB=Y → T:TA=Y"])])
+#|
+#|
+#|@case(65)
+#|def c65():
+#|    """64와 같지만 두 장의 임시 효과 글자가 같고("지급") B장은 통합 확인 전 → 다른 조각의 같은 글자는 사람이 확인해야
+#|    합치므로 B장 효과는 정렬 미완, 같은 맥락의 확정 판정은 통합 대기(IR층 65와 같은 판정).
+#|    변형: 사람이 B장 효과를 A장 효과와 같다고 확인하면(same_as) 64와 같은 일치."""
+#|    items = {"T:TA": GI("지급", "A-1"), "T:TB": GI("지급", "B-1")}
+#|    one = [{"item": "T:TA", "term": "T:PAY"}]
+#|    return ([A(B(_two_chapters()), items=items, confirm=one),
+#|             A(B(_two_chapters()), items=items, confirm=one + [{"item": "T:TB", "same_as": "T:TA"}])],
+#|            [[E("T:TA=Y@DECIDE", "판단 불가", sub=[HOLD]), E("T:TB=Y@DECIDE", "미구현 후보", sub=["효과 미정렬"])],
+#|             [E("T:TA=Y@DECIDE", "일치", warn=[JOINT], notes=["효과 통합(§10.2 3-0): T:TB=Y → T:TA=Y"])]])
+#|
+#|
+#|@case(74)
+#|def c74():
+#|    """A장 t_A("지급")는 확정, B장 t_B("급여를 지원")는 Qwen이 지급 여부를 골랐지만 사람 확인 전 → 정렬 미완이라 A장 함수의
+#|    확정 판정(거짓 좁음)을 통합 대기로 보류(IR층 74와 같은 판정)."""
+#|    items = {"T:TA": GI("지급", "A-1"), "T:TB": GI("급여를 지원", "B-1")}
+#|    return (A(B(_two_chapters("GRANT")), items=items, confirm=[{"item": "T:TA", "term": "T:PAY"}],
+#|              qwen={"T:TB": {"pick": "T:PAY", "reason": "급여 지원 = 지급"}}),
+#|            [E("T:TA=Y@DECIDE", "판단 불가", sub=[HOLD]), E("T:TB=Y@DECIDE", "미구현 후보", sub=["효과 미정렬"])])
+#|
+#|
+#|@case(75)
+#|def c75():
+#|    """지침 효과(표준 용어 지급 여부)는 같은 ID로 정렬됐으나 같은 맥락에 지침 효과와 맞지 않는 코드 효과 지점(다른 열)이
+#|    남음 → 통합 대기(IR층 75와 같은 판정). 변형: 사람이 그 지점을 "없음"으로 닫으면 보류가 풀려 일치."""
+#|    rules = [*G2("g", AGE65), C("c", AGE65), C("c2", P("T:AGE", ">=", 60), "E2", then=eff("T:FLAGCOL", "Y"))]
+#|    return ([A(B(rules)), A(B(rules), confirm=[{"item": "code:T:FLAGCOL", "status": "none"}])],
+#|            [[E(F, "판단 불가", sub=[HOLD]), E("code:T:FLAGCOL=Y@DECIDE", "코드 단독")],
+#|             [E(F, "일치"), E("code:T:FLAGCOL=Y@DECIDE", "코드 단독")]])
+#|
+#|
+#|@case(93)
+#|def c93():
+#|    """조사 A장 "근로소득이 있으면 조사 적합"(표준 용어, 코드에 짝 없음 → 사람이 "없음"으로 닫음), B장 "부적합"(임시 효과,
+#|    정렬 대기), 결정 장 지급(같은 ID로 정렬) → 펼침으로 의존한 조사 맥락이 미완이라 결정 맥락도 통합 대기(IR층 93과 같은 판정)."""
+#|    rules = [*G2("ga", EARN, then=eff("T:INV", "Y"), stage="INVESTIGATE"),
+#|             G("gb", "GRANT", P("T:INC", ">", 100), then=eff("T:TB", "Y"), stage="INVESTIGATE"),
+#|             *G2("gd", P("T:INV", "=", "Y")), C("c", AND(EARN, INC100))]
+#|    return (A(B(rules), items={"T:TB": GI("부적합", "B-2")}, confirm=[{"item": "T:INV", "status": "none"}]),
+#|            [E(F, "판단 불가", sub=[HOLD]), E(FI, "적용 제외", sub=["대응 코드 효과 없음(펼침으로 비교)"]),
+#|             E("T:TB=Y@INVESTIGATE", "미구현 후보", sub=["효과 미정렬"])])
+#|
+#|
+#|@case(98)
+#|def c98():
+#|    """같은 맥락의 정렬되지 않은 코드 효과 지점이 프로필이 확인한 감사 열(최종 수정 일시)뿐 → 자동 "기술"로 닫혀 보류 없이
+#|    일치(IR층 98과 같은 판정). 코드층은 기술 쓰기 열을 업무 효과 규칙으로 내지 않고 효과 지점으로만 넘긴다.
+#|    변형: 프로필에 그 열이 없으면 정렬 미완으로 남아 통합 대기."""
+#|    rules = [*G2("g", AGE65), C("c", AGE65)]
+#|    pts = [{"term": "T:UPDDT", "column": "UPD_DT", "context": ctx()}]
+#|    return ([A(B(rules), points=pts, profile={"technical": ["UPD_DT"]}), A(B(rules), points=pts)],
+#|            [[E(F, "일치")], [E(F, "판단 불가", sub=[HOLD])]])
+#|
+#|
+#|# ---------------------------------------------------------------- 쓰기
+#|
+#|def build(n):
+#|    return CASE_FNS[n]()
+#|
+#|
+#|def write():
+#|    changed = []
+#|    for n in sorted(CASE_FNS):
+#|        p = CASES / f"{n:03d}.json"
+#|        d = json.loads(p.read_text(encoding="utf-8"))
+#|        inp, exp = build(n)
+#|        lay = d["layers"]["align"]
+#|        if lay.get("input") != inp or lay.get("expect") != exp:
+#|            lay["input"], lay["expect"] = inp, exp
+#|            p.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+#|            changed.append(n)
+#|    return changed
+#|
+#|
+#|if __name__ == "__main__":
+#|    print("다시 쓴 사례:", write())
 #@FILE tests/corpus/cases/001.json e51ac98a977dcabaed14130d214a9e7ef272f1d27240907ee827f92eb6642d79
 #|{
 #| "id": 1,
@@ -35168,7 +36415,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/008.json 879b92c297b7ef66622a9b75cc732046e83c5774baa905cc3f08451aab2de85a
+#@FILE tests/corpus/cases/008.json 333ac858fce3c57a77de414ea0b44305e409abb2265e6123d3a66db1a171907d
 #|{
 #| "id": 8,
 #| "spec": "코드 값 의미 다름",
@@ -35301,8 +36548,409 @@ if __name__ == "__main__":
 #|  },
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "C:DIS_GRD_CD",
+#|        "domain": "code",
+#|        "codes": [
+#|         "N",
+#|         "M",
+#|         "S"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "domain": "code",
+#|        "codes": [
+#|         "N",
+#|         "M",
+#|         "S"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:DIS",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "중증"
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:DIS",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "중증"
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "C:DIS_GRD_CD",
+#|         "subject": "self",
+#|         "op": "in",
+#|         "value": [
+#|          "M",
+#|          "S"
+#|         ]
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "items": {
+#|      "C:DIS_GRD_CD": {
+#|       "side": "code",
+#|       "column": "DIS_GRD_CD"
+#|      }
+#|     }
+#|    },
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "C:DIS_GRD_CD",
+#|        "domain": "code",
+#|        "codes": [
+#|         "N",
+#|         "M",
+#|         "S"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "domain": "code",
+#|        "codes": [
+#|         "N",
+#|         "M",
+#|         "S"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:DIS",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "중증"
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:DIS",
+#|         "subject": "self",
+#|         "op": "=",
+#|         "value": "중증"
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "C:DIS_GRD_CD",
+#|         "subject": "self",
+#|         "op": "in",
+#|         "value": [
+#|          "M",
+#|          "S"
+#|         ]
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {}
+#|     },
+#|     "items": {
+#|      "C:DIS_GRD_CD": {
+#|       "side": "code",
+#|       "column": "DIS_GRD_CD"
+#|      }
+#|     }
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "넓음",
+#|      "counterexample": {
+#|       "what": "넓음",
+#|       "self": {
+#|        "T:DIS": "M"
+#|       }
+#|      }
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "판단 불가",
+#|      "subtype": [
+#|       "용어 미정"
+#|      ]
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -38072,15 +39720,720 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/021.json 2defaf8be6d9d52f3bd3f17462cd1871d156db9ee92c61f1b9ced49efb2bd7c4
+#@FILE tests/corpus/cases/021.json 64e7a5501fa21353173716ad55422ec8977ccde358e1149ddcc34ec66c4ea872
 #|{
 #| "id": 21,
 #| "spec": "파생 개념 정의 차이(나이 기준일)",
 #| "layers": {
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:APPDT",
+#|        "domain": "date",
+#|        "category": "procedure"
+#|       },
+#|       {
+#|        "id": "T:BIRTH",
+#|        "domain": "date"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:YRSTART",
+#|        "domain": "date",
+#|        "category": "procedure"
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       },
+#|       {
+#|        "id": "gd",
+#|        "side": "guide",
+#|        "kind": "DEFINITION",
+#|        "role": "SET",
+#|        "when": true,
+#|        "then": [
+#|         {
+#|          "type": "compute",
+#|          "term": "T:AGE",
+#|          "expr": {
+#|           "op": "age_full",
+#|           "args": [
+#|            "T:BIRTH",
+#|            "T:APPDT"
+#|           ]
+#|          }
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "cd",
+#|        "side": "code",
+#|        "kind": "DEFINITION",
+#|        "role": "SET",
+#|        "when": true,
+#|        "then": [
+#|         {
+#|          "type": "compute",
+#|          "term": "T:AGE",
+#|          "expr": {
+#|           "op": "age_full",
+#|           "args": [
+#|            "T:BIRTH",
+#|            "T:YRSTART"
+#|           ]
+#|          }
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     }
+#|    },
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:APPDT",
+#|        "domain": "date",
+#|        "category": "procedure"
+#|       },
+#|       {
+#|        "id": "T:BIRTH",
+#|        "domain": "date"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       },
+#|       {
+#|        "id": "gd",
+#|        "side": "guide",
+#|        "kind": "DEFINITION",
+#|        "role": "SET",
+#|        "when": true,
+#|        "then": [
+#|         {
+#|          "type": "compute",
+#|          "term": "T:AGE",
+#|          "expr": {
+#|           "op": "age_full",
+#|           "args": [
+#|            "T:BIRTH",
+#|            "T:APPDT"
+#|           ]
+#|          }
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     }
+#|    },
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:APPDT",
+#|        "domain": "date",
+#|        "category": "procedure"
+#|       },
+#|       {
+#|        "id": "T:BIRTH",
+#|        "domain": "date"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       },
+#|       {
+#|        "id": "gd",
+#|        "side": "guide",
+#|        "kind": "DEFINITION",
+#|        "role": "SET",
+#|        "when": true,
+#|        "then": [
+#|         {
+#|          "type": "compute",
+#|          "term": "T:AGE",
+#|          "expr": {
+#|           "op": "age_full",
+#|           "args": [
+#|            "T:BIRTH",
+#|            "T:APPDT"
+#|           ]
+#|          }
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "cd",
+#|        "side": "code",
+#|        "kind": "DEFINITION",
+#|        "role": "SET",
+#|        "when": true,
+#|        "then": [
+#|         {
+#|          "type": "compute",
+#|          "term": "T:AGE",
+#|          "expr": {
+#|           "op": "age_full",
+#|           "args": [
+#|            "T:BIRTH",
+#|            "T:APPDT"
+#|           ]
+#|          }
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     }
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치",
+#|      "warnings": [
+#|       "정의 다름(T:AGE)"
+#|      ]
+#|     },
+#|     {
+#|      "function": "def:T:AGE",
+#|      "verdict": "정의 다름",
+#|      "notes": [
+#|       "T:APPDT",
+#|       "T:YRSTART"
+#|      ]
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치",
+#|      "warnings": [
+#|       "정의 미대조(T:AGE)"
+#|      ]
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치"
+#|     },
+#|     {
+#|      "function": "def:T:AGE",
+#|      "verdict": "일치"
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -45713,15 +48066,415 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/048.json 2cbeedf915b4602f159ed174072b3dbf6525a38bc4ede191523bf11a79846e8d
+#@FILE tests/corpus/cases/048.json fb6ab0013fb156ed1a85cc82a0d815ab79ae5afad724a65f93189b33317614d3
 #|{
 #| "id": 48,
 #| "spec": "효과가 결정 구분 코드 값(`GBN_CD = '01'`)으로만 표현됨(효과 정렬 뒤 짝 성공이 정답)",
 #| "layers": {
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "C:GBN_CD",
+#|        "domain": "code",
+#|        "codes": [
+#|         "01",
+#|         "02"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "C:GBN_CD",
+#|          "value": "01"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "items": {
+#|      "C:GBN_CD": {
+#|       "side": "code",
+#|       "column": "GBN_CD"
+#|      }
+#|     },
+#|     "confirm": [
+#|      {
+#|       "item": "code:C:GBN_CD",
+#|       "term": "T:PAY"
+#|      }
+#|     ]
+#|    },
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "C:GBN_CD",
+#|        "domain": "code",
+#|        "codes": [
+#|         "01",
+#|         "02"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "C:GBN_CD",
+#|          "value": "01"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "items": {
+#|      "C:GBN_CD": {
+#|       "side": "code",
+#|       "column": "GBN_CD"
+#|      }
+#|     },
+#|     "qwen": {
+#|      "code:C:GBN_CD": {
+#|       "pick": "T:PAY",
+#|       "reason": "공통코드 01 = 지급"
+#|      }
+#|     }
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치"
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "미구현 후보"
+#|     },
+#|     {
+#|      "function": "code:C:GBN_CD=01@DECIDE",
+#|      "verdict": "코드 단독"
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -103109,7 +105862,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/064.json 38640063007269b5dd89733680f497d5a975d29fa150808a362b5dcc6fddec18
+#@FILE tests/corpus/cases/064.json d471d7b58950a33c38c4cb37f5c6d13f3837f9db54be159c3ea774bd7471bbaf
 #|{
 #| "id": 64,
 #| "spec": "A장 \"근로소득이 있으면 지급\"(효과 임시 용어 t_A), B장 \"소득인정액이 기준 이하여야 지급\"(효과 임시 용어 t_B), 둘 다 같은 코드 효과로 정렬, 코드 근로소득 ∧ 소득인정액 ≤ 기준(한 함수로 다시 묶여 일치가 정답, 좁음이면 실패)",
@@ -103281,12 +106034,251 @@ if __name__ == "__main__":
 #|  },
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "align-1",
+#|    "bundle": {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:EARN",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:INC",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:TA",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:TB",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N"
+#|       ]
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "a",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:EARN",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 0
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:TA",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "b",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:TB",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "c",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "and": [
+#|         {
+#|          "term": "T:EARN",
+#|          "subject": "self",
+#|          "op": ">",
+#|          "value": 0
+#|         },
+#|         {
+#|          "term": "T:INC",
+#|          "subject": "self",
+#|          "op": "<=",
+#|          "value": 100
+#|         }
+#|        ]
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "E1"
+#|      }
+#|     ],
+#|     "pairs": []
+#|    },
+#|    "dictionary": {
+#|     "terms": [
+#|      {
+#|       "id": "T:PAY",
+#|       "name": "지급 여부",
+#|       "synonyms": [
+#|        "지급"
+#|       ],
+#|       "physical": [
+#|        "PAY_YN"
+#|       ],
+#|       "words": [
+#|        "PAY",
+#|        "YN"
+#|       ],
+#|       "values": {
+#|        "Y": "지급",
+#|        "N": "미지급",
+#|        "H": "보류"
+#|       },
+#|       "def": {
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      },
+#|      {
+#|       "id": "T:DIS",
+#|       "name": "장애 정도",
+#|       "physical": [
+#|        "DIS_GRD_CD"
+#|       ],
+#|       "words": [
+#|        "DIS",
+#|        "GRD",
+#|        "CD"
+#|       ],
+#|       "values": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "def": {
+#|        "domain": "code",
+#|        "codes": [
+#|         "N",
+#|         "M",
+#|         "S"
+#|        ]
+#|       }
+#|      },
+#|      {
+#|       "id": "T:AGE",
+#|       "name": "나이",
+#|       "physical": [
+#|        "AGE"
+#|       ],
+#|       "def": {
+#|        "domain": "int"
+#|       }
+#|      }
+#|     ],
+#|     "codes": {
+#|      "DIS_GRD_CD": {
+#|       "N": "비장애",
+#|       "M": "경증",
+#|       "S": "중증"
+#|      },
+#|      "GBN_CD": {
+#|       "01": "지급",
+#|       "02": "지급 중지"
+#|      }
+#|     }
+#|    },
+#|    "items": {
+#|     "T:TA": {
+#|      "side": "guide",
+#|      "text": "지급",
+#|      "chunk": "A-1"
+#|     },
+#|     "T:TB": {
+#|      "side": "guide",
+#|      "text": "급여 지원",
+#|      "chunk": "B-1"
+#|     }
+#|    },
+#|    "confirm": [
+#|     {
+#|      "item": "T:TA",
+#|      "term": "T:PAY"
+#|     },
+#|     {
+#|      "item": "T:TB",
+#|      "term": "T:PAY"
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:TA=Y@DECIDE",
+#|     "verdict": "일치",
+#|     "warnings": [
+#|      "결합 해석"
+#|     ],
+#|     "notes": [
+#|      "효과 통합(§10.2 3-0): T:TB=Y → T:TA=Y"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/065.json 4dad5c9388ce2352a0f6c8687882b0a6950fcfd6208913125b0579972c71fcfa
+#@FILE tests/corpus/cases/065.json a1c9f69cf74a79da8245b9f303a97baf7800ec1d1a7b5aaff726a8004a9b1f20
 #|{
 #| "id": 65,
 #| "spec": "64와 같지만 두 장의 효과 임시 용어 글자가 같고 아직 통합 확인 전(통합 대기가 정답, 확정 판정이면 실패)",
@@ -103456,8 +106448,492 @@ if __name__ == "__main__":
 #|  },
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:EARN",
+#|        "domain": "money",
+#|        "null": {
+#|         "nullable": true
+#|        }
+#|       },
+#|       {
+#|        "id": "T:INC",
+#|        "domain": "money",
+#|        "null": {
+#|         "nullable": true
+#|        }
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:TA",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:TB",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "a",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:EARN",
+#|         "subject": "self",
+#|         "op": ">",
+#|         "value": 0
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:TA",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "b",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:TB",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "and": [
+#|          {
+#|           "term": "T:EARN",
+#|           "subject": "self",
+#|           "op": ">",
+#|           "value": 0
+#|          },
+#|          {
+#|           "term": "T:INC",
+#|           "subject": "self",
+#|           "op": "<=",
+#|           "value": 100
+#|          }
+#|         ]
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "items": {
+#|      "T:TA": {
+#|       "side": "guide",
+#|       "text": "지급",
+#|       "chunk": "A-1"
+#|      },
+#|      "T:TB": {
+#|       "side": "guide",
+#|       "text": "지급",
+#|       "chunk": "B-1"
+#|      }
+#|     },
+#|     "confirm": [
+#|      {
+#|       "item": "T:TA",
+#|       "term": "T:PAY"
+#|      }
+#|     ]
+#|    },
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:EARN",
+#|        "domain": "money",
+#|        "null": {
+#|         "nullable": true
+#|        }
+#|       },
+#|       {
+#|        "id": "T:INC",
+#|        "domain": "money",
+#|        "null": {
+#|         "nullable": true
+#|        }
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:TA",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:TB",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "a",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:EARN",
+#|         "subject": "self",
+#|         "op": ">",
+#|         "value": 0
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:TA",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "b",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:INC",
+#|         "subject": "self",
+#|         "op": "<=",
+#|         "value": 100
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:TB",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "and": [
+#|          {
+#|           "term": "T:EARN",
+#|           "subject": "self",
+#|           "op": ">",
+#|           "value": 0
+#|          },
+#|          {
+#|           "term": "T:INC",
+#|           "subject": "self",
+#|           "op": "<=",
+#|           "value": 100
+#|          }
+#|         ]
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "items": {
+#|      "T:TA": {
+#|       "side": "guide",
+#|       "text": "지급",
+#|       "chunk": "A-1"
+#|      },
+#|      "T:TB": {
+#|       "side": "guide",
+#|       "text": "지급",
+#|       "chunk": "B-1"
+#|      }
+#|     },
+#|     "confirm": [
+#|      {
+#|       "item": "T:TA",
+#|       "term": "T:PAY"
+#|      },
+#|      {
+#|       "item": "T:TB",
+#|       "same_as": "T:TA"
+#|      }
+#|     ]
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:TA=Y@DECIDE",
+#|      "verdict": "판단 불가",
+#|      "subtype": [
+#|       "통합 대기(효과 정렬 미완)"
+#|      ]
+#|     },
+#|     {
+#|      "function": "T:TB=Y@DECIDE",
+#|      "verdict": "미구현 후보",
+#|      "subtype": [
+#|       "효과 미정렬"
+#|      ]
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:TA=Y@DECIDE",
+#|      "verdict": "일치",
+#|      "warnings": [
+#|       "결합 해석"
+#|      ],
+#|      "notes": [
+#|       "효과 통합(§10.2 3-0): T:TB=Y → T:TA=Y"
+#|      ]
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -105840,7 +109316,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/074.json 65f0541946a393849442ca9d8fdec1d9dafe774715c7de1bcb921f2ac2b444e5
+#@FILE tests/corpus/cases/074.json f5e03d0f8414f226567fe9cbb2c685135076a204750a4946daa44c1f4db94ee2
 #|{
 #| "id": 74,
 #| "spec": "A장 \"근로소득이 있는 가구에 지급\"(효과 임시 용어 t_A, 코드 효과 X로 확정), B장 \"소득인정액이 기준 이하인 경우 급여를 지원\"(t_B, 효과 정렬 대기), 코드 근로소득 ∧ 소득인정액 ≤ 기준(통합 대기(효과 정렬 미완)가 정답, 좁음 확정이면 실패)",
@@ -106010,12 +109486,257 @@ if __name__ == "__main__":
 #|  },
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "align-1",
+#|    "bundle": {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:EARN",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:INC",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:TA",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:TB",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N"
+#|       ]
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "a",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:EARN",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 0
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:TA",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "b",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": "<=",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:TB",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "c",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "and": [
+#|         {
+#|          "term": "T:EARN",
+#|          "subject": "self",
+#|          "op": ">",
+#|          "value": 0
+#|         },
+#|         {
+#|          "term": "T:INC",
+#|          "subject": "self",
+#|          "op": "<=",
+#|          "value": 100
+#|         }
+#|        ]
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "E1"
+#|      }
+#|     ],
+#|     "pairs": []
+#|    },
+#|    "dictionary": {
+#|     "terms": [
+#|      {
+#|       "id": "T:PAY",
+#|       "name": "지급 여부",
+#|       "synonyms": [
+#|        "지급"
+#|       ],
+#|       "physical": [
+#|        "PAY_YN"
+#|       ],
+#|       "words": [
+#|        "PAY",
+#|        "YN"
+#|       ],
+#|       "values": {
+#|        "Y": "지급",
+#|        "N": "미지급",
+#|        "H": "보류"
+#|       },
+#|       "def": {
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      },
+#|      {
+#|       "id": "T:DIS",
+#|       "name": "장애 정도",
+#|       "physical": [
+#|        "DIS_GRD_CD"
+#|       ],
+#|       "words": [
+#|        "DIS",
+#|        "GRD",
+#|        "CD"
+#|       ],
+#|       "values": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "def": {
+#|        "domain": "code",
+#|        "codes": [
+#|         "N",
+#|         "M",
+#|         "S"
+#|        ]
+#|       }
+#|      },
+#|      {
+#|       "id": "T:AGE",
+#|       "name": "나이",
+#|       "physical": [
+#|        "AGE"
+#|       ],
+#|       "def": {
+#|        "domain": "int"
+#|       }
+#|      }
+#|     ],
+#|     "codes": {
+#|      "DIS_GRD_CD": {
+#|       "N": "비장애",
+#|       "M": "경증",
+#|       "S": "중증"
+#|      },
+#|      "GBN_CD": {
+#|       "01": "지급",
+#|       "02": "지급 중지"
+#|      }
+#|     }
+#|    },
+#|    "items": {
+#|     "T:TA": {
+#|      "side": "guide",
+#|      "text": "지급",
+#|      "chunk": "A-1"
+#|     },
+#|     "T:TB": {
+#|      "side": "guide",
+#|      "text": "급여를 지원",
+#|      "chunk": "B-1"
+#|     }
+#|    },
+#|    "confirm": [
+#|     {
+#|      "item": "T:TA",
+#|      "term": "T:PAY"
+#|     }
+#|    ],
+#|    "qwen": {
+#|     "T:TB": {
+#|      "pick": "T:PAY",
+#|      "reason": "급여 지원 = 지급"
+#|     }
+#|    }
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:TA=Y@DECIDE",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "통합 대기(효과 정렬 미완)"
+#|     ]
+#|    },
+#|    {
+#|     "function": "T:TB=Y@DECIDE",
+#|     "verdict": "미구현 후보",
+#|     "subtype": [
+#|      "효과 미정렬"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/075.json 00dcb01e5ec6262fe16fe29e945098681f09020f33dada8ff41f984f2fcf8b61
+#@FILE tests/corpus/cases/075.json 88427f3e1ca95a271518eddde2f9d2dbf481b2960658d5d276ef1c212530efbe
 #|{
 #| "id": 75,
 #| "spec": "지침 효과는 모두 정렬됐으나 같은 맥락에 정렬되지 않은 코드 효과 지점(같은 효과를 다른 열에 씀)이 남음(통합 대기(효과 정렬 미완)가 정답)",
@@ -106178,8 +109899,445 @@ if __name__ == "__main__":
 #|  },
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:FLAGCOL",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       },
+#|       {
+#|        "id": "c2",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 60
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:FLAGCOL",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E2"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     }
+#|    },
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:FLAGCOL",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N"
+#|        ]
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       },
+#|       {
+#|        "id": "c2",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 60
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:FLAGCOL",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E2"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "confirm": [
+#|      {
+#|       "item": "code:T:FLAGCOL",
+#|       "status": "none"
+#|      }
+#|     ]
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "판단 불가",
+#|      "subtype": [
+#|       "통합 대기(효과 정렬 미완)"
+#|      ]
+#|     },
+#|     {
+#|      "function": "code:T:FLAGCOL=Y@DECIDE",
+#|      "verdict": "코드 단독"
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치"
+#|     },
+#|     {
+#|      "function": "code:T:FLAGCOL=Y@DECIDE",
+#|      "verdict": "코드 단독"
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -119992,7 +124150,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/093.json f894666e8fb3124443d1bca08a736c944acca66010401f8fd5cb79ed89dee4f5
+#@FILE tests/corpus/cases/093.json 4c7def622987f9e2926a2f75083710b26d69afe2a425592600eb017b29712138
 #|{
 #| "id": 93,
 #| "spec": "조사 단계 A장 \"근로소득이 있으면 조사 적합\"(코드에 적합 상태 없음, \"없음\"으로 닫힘), B장 \"소득인정액이 기준을 넘으면 부적합\"(효과 정렬 대기), 결정 단계 \"조사 적합자에게 지급\"(정렬 완료), 코드 근로소득 ∧ 소득인정액 ≤ 기준(펼침으로 의존한 조사 맥락이 미완이라 결정 맥락도 통합 대기가 정답, 좁음 확정이면 실패)",
@@ -120242,8 +124400,318 @@ if __name__ == "__main__":
 #|  },
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "align-1",
+#|    "bundle": {
+#|     "format": "ir-case-1",
+#|     "terms": [
+#|      {
+#|       "id": "T:EARN",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:INC",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       }
+#|      },
+#|      {
+#|       "id": "T:INV",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:TB",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N"
+#|       ]
+#|      }
+#|     ],
+#|     "rules": [
+#|      {
+#|       "id": "ga",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:EARN",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 0
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:INV",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "INVESTIGATE"
+#|       }
+#|      },
+#|      {
+#|       "id": "ga_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:EARN",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 0
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:INV",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "INVESTIGATE"
+#|       }
+#|      },
+#|      {
+#|       "id": "gb",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:INC",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:TB",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "INVESTIGATE"
+#|       }
+#|      },
+#|      {
+#|       "id": "gd",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:INV",
+#|        "subject": "self",
+#|        "op": "=",
+#|        "value": "Y"
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "gd_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:INV",
+#|        "subject": "self",
+#|        "op": "=",
+#|        "value": "Y"
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "c",
+#|       "side": "code",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "and": [
+#|         {
+#|          "term": "T:EARN",
+#|          "subject": "self",
+#|          "op": ">",
+#|          "value": 0
+#|         },
+#|         {
+#|          "term": "T:INC",
+#|          "subject": "self",
+#|          "op": "<=",
+#|          "value": 100
+#|         }
+#|        ]
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       },
+#|       "entry": "E1"
+#|      }
+#|     ],
+#|     "pairs": []
+#|    },
+#|    "dictionary": {
+#|     "terms": [
+#|      {
+#|       "id": "T:PAY",
+#|       "name": "지급 여부",
+#|       "synonyms": [
+#|        "지급"
+#|       ],
+#|       "physical": [
+#|        "PAY_YN"
+#|       ],
+#|       "words": [
+#|        "PAY",
+#|        "YN"
+#|       ],
+#|       "values": {
+#|        "Y": "지급",
+#|        "N": "미지급",
+#|        "H": "보류"
+#|       },
+#|       "def": {
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      },
+#|      {
+#|       "id": "T:DIS",
+#|       "name": "장애 정도",
+#|       "physical": [
+#|        "DIS_GRD_CD"
+#|       ],
+#|       "words": [
+#|        "DIS",
+#|        "GRD",
+#|        "CD"
+#|       ],
+#|       "values": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "def": {
+#|        "domain": "code",
+#|        "codes": [
+#|         "N",
+#|         "M",
+#|         "S"
+#|        ]
+#|       }
+#|      },
+#|      {
+#|       "id": "T:AGE",
+#|       "name": "나이",
+#|       "physical": [
+#|        "AGE"
+#|       ],
+#|       "def": {
+#|        "domain": "int"
+#|       }
+#|      }
+#|     ],
+#|     "codes": {
+#|      "DIS_GRD_CD": {
+#|       "N": "비장애",
+#|       "M": "경증",
+#|       "S": "중증"
+#|      },
+#|      "GBN_CD": {
+#|       "01": "지급",
+#|       "02": "지급 중지"
+#|      }
+#|     }
+#|    },
+#|    "items": {
+#|     "T:TB": {
+#|      "side": "guide",
+#|      "text": "부적합",
+#|      "chunk": "B-2"
+#|     }
+#|    },
+#|    "confirm": [
+#|     {
+#|      "item": "T:INV",
+#|      "status": "none"
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "통합 대기(효과 정렬 미완)"
+#|     ]
+#|    },
+#|    {
+#|     "function": "T:INV=Y@INVESTIGATE",
+#|     "verdict": "적용 제외",
+#|     "subtype": [
+#|      "대응 코드 효과 없음(펼침으로 비교)"
+#|     ]
+#|    },
+#|    {
+#|     "function": "T:TB=Y@INVESTIGATE",
+#|     "verdict": "미구현 후보",
+#|     "subtype": [
+#|      "효과 미정렬"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -121291,7 +125759,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/098.json 07d9d7e4c0e0be390eb31096823d06590d29101a861405521415218a82c729da
+#@FILE tests/corpus/cases/098.json fde95e38cc4258351121ca0416060e706c455bfd6110f27fe626c8b42367bd3d
 #|{
 #| "id": 98,
 #| "spec": "같은 맥락에서 정렬되지 않은 코드 효과 지점이 프로필이 확인한 감사 열(최종 수정 일시)뿐(자동 \"기술\"로 닫혀 보류 없음이 정답)",
@@ -121416,8 +125884,392 @@ if __name__ == "__main__":
 #|  },
 #|  "align": {
 #|   "stage": "M5",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "points": [
+#|      {
+#|       "term": "T:UPDDT",
+#|       "column": "UPD_DT",
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      }
+#|     ],
+#|     "profile": {
+#|      "technical": [
+#|       "UPD_DT"
+#|      ]
+#|     }
+#|    },
+#|    {
+#|     "format": "align-1",
+#|     "bundle": {
+#|      "format": "ir-case-1",
+#|      "terms": [
+#|       {
+#|        "id": "T:AGE",
+#|        "domain": "int"
+#|       },
+#|       {
+#|        "id": "T:PAY",
+#|        "domain": "code",
+#|        "codes": [
+#|         "Y",
+#|         "N",
+#|         "H"
+#|        ]
+#|       }
+#|      ],
+#|      "rules": [
+#|       {
+#|        "id": "g",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "g_r",
+#|        "side": "guide",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "REQUIRE",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        }
+#|       },
+#|       {
+#|        "id": "c",
+#|        "side": "code",
+#|        "kind": "ELIGIBILITY",
+#|        "role": "GRANT",
+#|        "when": {
+#|         "term": "T:AGE",
+#|         "subject": "self",
+#|         "op": ">=",
+#|         "value": 65
+#|        },
+#|        "then": [
+#|         {
+#|          "type": "decide",
+#|          "term": "T:PAY",
+#|          "value": "Y"
+#|         }
+#|        ],
+#|        "context": {
+#|         "program": "T:PRG",
+#|         "stage": "DECIDE"
+#|        },
+#|        "entry": "E1"
+#|       }
+#|      ],
+#|      "pairs": []
+#|     },
+#|     "dictionary": {
+#|      "terms": [
+#|       {
+#|        "id": "T:PAY",
+#|        "name": "지급 여부",
+#|        "synonyms": [
+#|         "지급"
+#|        ],
+#|        "physical": [
+#|         "PAY_YN"
+#|        ],
+#|        "words": [
+#|         "PAY",
+#|         "YN"
+#|        ],
+#|        "values": {
+#|         "Y": "지급",
+#|         "N": "미지급",
+#|         "H": "보류"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "Y",
+#|          "N",
+#|          "H"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:DIS",
+#|        "name": "장애 정도",
+#|        "physical": [
+#|         "DIS_GRD_CD"
+#|        ],
+#|        "words": [
+#|         "DIS",
+#|         "GRD",
+#|         "CD"
+#|        ],
+#|        "values": {
+#|         "N": "비장애",
+#|         "M": "경증",
+#|         "S": "중증"
+#|        },
+#|        "def": {
+#|         "domain": "code",
+#|         "codes": [
+#|          "N",
+#|          "M",
+#|          "S"
+#|         ]
+#|        }
+#|       },
+#|       {
+#|        "id": "T:AGE",
+#|        "name": "나이",
+#|        "physical": [
+#|         "AGE"
+#|        ],
+#|        "def": {
+#|         "domain": "int"
+#|        }
+#|       }
+#|      ],
+#|      "codes": {
+#|       "DIS_GRD_CD": {
+#|        "N": "비장애",
+#|        "M": "경증",
+#|        "S": "중증"
+#|       },
+#|       "GBN_CD": {
+#|        "01": "지급",
+#|        "02": "지급 중지"
+#|       }
+#|      }
+#|     },
+#|     "points": [
+#|      {
+#|       "term": "T:UPDDT",
+#|       "column": "UPD_DT",
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      }
+#|     ]
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치"
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "판단 불가",
+#|      "subtype": [
+#|       "통합 대기(효과 정렬 미완)"
+#|      ]
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -137598,7 +142450,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    print("다시 쓴 사례:", write())
-#@FILE tests/corpus/progress.json 067ddaafb95b86162b45926ec4bd30a65da3ba3ad9c45529bf33e92a0cca9ab8
+#@FILE tests/corpus/progress.json 2b7495d346d0622a23b742f88b92da0c108923a0b53a59a9fab33b90163044c4
 #|{
 #| "about": "끝난 단계 목록. 사례의 층 표지 단계가 여기에 들면 그 층 시험은 통과해야 하고, 아니면 엄격한 예상 실패다(설계도 §18 M0).",
 #| "done": [
@@ -137608,7 +142460,8 @@ if __name__ == "__main__":
 #|  "M2",
 #|  "M3",
 #|  "M4",
-#|  "M4.5"
+#|  "M4.5",
+#|  "M5"
 #| ]
 #|}
 #@FILE tests/fixtures/income/mappers/IncomeMapper.xml 8503a34fe42fd05d1322e65fbb45edbb1c7cc69c274c9ef6e2344e4efc1fa1b3
@@ -138640,6 +143493,214 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
+#@FILE tests/test_align.py 4c96a8725005a88be76f96a8c09d7ff8debf205e64ccba476aa89f5bcacdd4ac
+#|"""정렬 층 단위 시험(설계도 §7.2·§7.3, M5): 자동 확정 조건, 표본 검사 중지, Qwen 제안, 통합 후보, 대기열 순서, 입력 검사."""
+#|import unittest
+#|
+#|from rulekit.engine import align
+#|from rulekit.engine.align.base import AlignError, tokens
+#|from rulekit.engine.align.dictionary import Dictionary
+#|from tests.corpus import align_cases as ac
+#|from tests.corpus.ir_cases import AGE65, C, G2, P, eff
+#|
+#|
+#|def dec(rec, item):
+#|    return next(d for d in rec["decisions"] if d["item"] == item)
+#|
+#|
+#|def many_items(n):
+#|    """미정 코드 식별자 n개, 모두 물리명 정확 일치 + 공통코드 근거(자동 확정 조건)."""
+#|    terms, codes, rules, items, extra = [], {}, [*G2("g", AGE65)], {}, {}
+#|    for i in range(n):
+#|        col, tid, cid = f"FLAG{i}_YN", f"T:F{i}", f"C:FLAG{i}"
+#|        terms.append({"id": tid, "name": f"표시{i}", "physical": [col], "values": {"Y": "예", "N": "아니오"},
+#|                      "def": {"domain": "code", "codes": ["Y", "N"]}})
+#|        codes[col] = {"Y": "예", "N": "아니오"}
+#|        extra[cid] = {"id": cid, "domain": "code", "codes": ["Y", "N"]}
+#|        rules.append(C(f"c{i}", P(cid, "=", "Y")))
+#|        items[cid] = ac.CI(col)
+#|    return rules, items, {"terms": terms, "codes": codes}, extra
+#|
+#|
+#|class AutoConfirmTest(unittest.TestCase):
+#|    def setUp(self):
+#|        self._saved = dict(ac.EXTRA_TERMS)
+#|
+#|    def tearDown(self):
+#|        ac.EXTRA_TERMS.clear()
+#|        ac.EXTRA_TERMS.update(self._saved)
+#|
+#|    def _data(self, n=10, **kw):
+#|        rules, items, dic, extra = many_items(n)
+#|        ac.EXTRA_TERMS.update(extra)
+#|        return ac.A(ac.B(rules), items=items, dictionary=dic, **kw)
+#|
+#|    def test_physical_plus_common_code_auto(self):
+#|        rec = align.build(self._data(3))
+#|        for i in range(3):
+#|            d = dec(rec, f"code:C:FLAG{i}")
+#|            self.assertEqual((d["status"], d["term"], d["how"]), ("done", f"T:F{i}", "auto"))
+#|            self.assertEqual(d["values"], {"Y": "Y"})
+#|        self.assertEqual(rec["sample"]["auto"], [f"code:C:FLAG{i}" for i in range(3)])
+#|        self.assertEqual(len(rec["sample"]["picked"]), 1)              # ceil(3 × 0.1)
+#|
+#|    def test_physical_alone_is_not_auto(self):
+#|        rules, items, dic, extra = many_items(1)
+#|        ac.EXTRA_TERMS.update(extra)
+#|        dic = dict(dic, codes={})
+#|        for t in dic["terms"]:
+#|            t["values"] = {}
+#|        rec = align.build(ac.A(ac.B(rules), items=items, dictionary=dic))
+#|        d = dec(rec, "code:C:FLAG0")
+#|        self.assertEqual(d["status"], "pending")
+#|        self.assertEqual([c["term"] for c in d["candidates"]], ["T:F0"])
+#|        self.assertIn("code:C:FLAG0", rec["queue"])
+#|
+#|    def test_two_strong_candidates_not_auto(self):
+#|        rules, items, dic, extra = many_items(1)
+#|        ac.EXTRA_TERMS.update(extra)
+#|        twin = dict(dic["terms"][0], id="T:F0B")
+#|        dic = dict(dic, terms=dic["terms"] + [twin])
+#|        rec = align.build(ac.A(ac.B(rules), items=items, dictionary=dic))
+#|        d = dec(rec, "code:C:FLAG0")
+#|        self.assertEqual(d["status"], "pending")
+#|        self.assertTrue(any("둘 이상" in n for n in d["notes"]))
+#|
+#|    def test_sample_mismatch_halts_auto(self):
+#|        base = align.build(self._data(10))
+#|        picked = base["sample"]["picked"]
+#|        self.assertEqual(len(picked), 1)
+#|        rec = align.build(self._data(10, sample_checks={picked[0]: False}))
+#|        self.assertTrue(rec["sample"]["halted"])
+#|        for i in range(10):
+#|            self.assertEqual(dec(rec, f"code:C:FLAG{i}")["status"], "pending")
+#|        ok = align.build(self._data(10, sample_checks={picked[0]: True}))
+#|        self.assertFalse(ok["sample"]["halted"])
+#|        self.assertTrue(all(dec(ok, f"code:C:FLAG{i}")["status"] == "done" for i in range(10)))
+#|
+#|    def test_threshold_is_config(self):
+#|        rules, items, dic, extra = many_items(20)
+#|        ac.EXTRA_TERMS.update(extra)
+#|        data = ac.A(ac.B(rules), items=items, dictionary=dic)
+#|        picked = align.build(data)["sample"]["picked"]
+#|        self.assertEqual(len(picked), 2)
+#|        data["sample_checks"] = {picked[0]: False, picked[1]: True}
+#|        data["config"] = {"sample_max_mismatch": 0.6}
+#|        rec = align.build(data)
+#|        self.assertFalse(rec["sample"]["halted"])
+#|        self.assertEqual(dec(rec, picked[0])["status"], "pending")      # 틀렸다고 한 항목은 되돌린다
+#|        self.assertEqual(dec(rec, picked[1])["status"], "done")
+#|
+#|
+#|class ProposalAndQueueTest(unittest.TestCase):
+#|    def test_qwen_pick_is_only_a_proposal(self):
+#|        inp = ac.build(48)[0][1]
+#|        rec = align.build(inp)
+#|        d = dec(rec, "code:C:GBN_CD")
+#|        self.assertEqual(d["status"], "pending")
+#|        self.assertEqual(d["proposal"]["pick"], "T:PAY")
+#|        self.assertEqual([c["term"] for c in d["candidates"]], ["T:PAY"])
+#|        self.assertEqual(d["candidates"][0]["values"], {"01": "Y"})
+#|
+#|    def test_qwen_pick_outside_candidates_dropped(self):
+#|        inp = dict(ac.build(48)[0][1], qwen={"code:C:GBN_CD": {"pick": "T:AGE"}})
+#|        d = dec(align.build(inp), "code:C:GBN_CD")
+#|        self.assertNotIn("proposal", d)
+#|        self.assertTrue(any("후보 밖" in n for n in d["notes"]))
+#|
+#|    def test_same_text_other_chunk_is_merge_candidate_first(self):
+#|        inp = ac.build(65)[0][0]
+#|        rec = align.build(inp)
+#|        self.assertEqual(rec["queue"][0], "T:TB")
+#|        self.assertTrue(any("통합 후보" in n for n in dec(rec, "T:TB")["notes"]))
+#|        self.assertEqual(rec["align"]["T:PRG|DECIDE"]["T:TB"], "pending")
+#|
+#|    def test_effect_items_before_predicates(self):
+#|        rules = [*G2("g", P("C:DIS_GRD_CD", "=", "S")), C("c", AGE65, then=eff("C:GBN_CD", "01"))]
+#|        inp = ac.A(ac.B(rules), items={"C:GBN_CD": ac.CI("GBN_CD"), "C:DIS_GRD_CD": dict(ac.GI("장애 등급", "A"))},
+#|                   dictionary=dict(ac.DICT, codes={}))
+#|        rec = align.build(inp)
+#|        self.assertEqual(rec["queue"], ["code:C:GBN_CD", "C:DIS_GRD_CD"])
+#|
+#|
+#|class RewriteTest(unittest.TestCase):
+#|    def test_guide_label_without_code_is_opaque(self):
+#|        rules = [*G2("g", P("T:DIS", "=", "최중증")), C("c", P("T:DIS", "=", "S"))]
+#|        rec = align.build(ac.A(ac.B(rules)))
+#|        g = next(r for r in rec["bundle"]["rules"] if r["id"] == "g")
+#|        self.assertEqual(g["when"]["reason"], "공통코드 뜻 없음")
+#|        got = align.run(ac.A(ac.B(rules)))
+#|        self.assertEqual(got[0]["verdict"], "판단 불가")
+#|
+#|    def test_code_rename_keeps_rule_ids_and_maps_values(self):
+#|        rec = align.build(ac.build(48)[0][0])
+#|        c = next(r for r in rec["bundle"]["rules"] if r["id"] == "c")
+#|        self.assertEqual(c["then"], [{"type": "decide", "term": "T:PAY", "value": "Y"}])
+#|        self.assertEqual(rec["align"]["T:PRG|DECIDE"], {"T:PAY": "done", "code:T:PAY": "done"})
+#|
+#|
+#|class InputTest(unittest.TestCase):
+#|    def test_pairs_in_input_rejected(self):
+#|        inp = ac.build(75)[0][0]
+#|        bad = dict(inp, bundle=dict(inp["bundle"], pairs=[{"guide": {"term": "T:PAY"}, "code": {"term": "T:PAY"}}]))
+#|        with self.assertRaises(AlignError):
+#|            align.build(bad)
+#|
+#|    def test_confirm_with_missing_values_rejected(self):
+#|        inp = ac.build(48)[0][0]
+#|        bad = dict(inp, confirm=[{"item": "code:C:GBN_CD", "term": "T:PAY", "values": {"02": "N"}}])
+#|        with self.assertRaises(AlignError):
+#|            align.build(bad)
+#|
+#|    def test_provisional_id_cannot_be_standard(self):
+#|        inp = ac.build(75)[0][0]
+#|        with self.assertRaises(AlignError):
+#|            align.build(dict(inp, items={"T:PAY": ac.GI("지급", "A")}))
+#|
+#|    def test_tokens_and_words(self):
+#|        self.assertEqual(tokens("disGrdCd"), frozenset({"DIS", "GRD", "CD"}))
+#|        d = Dictionary(ac.DICT)
+#|        self.assertEqual(d.worded("dis_grd_cd"), {"T:DIS"})
+#|        self.assertEqual(d.physical("disGrdCd"), {"T:DIS"})
+#|        self.assertEqual(d.code_of_label("T:DIS", "중 증"), "S")
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#|
+#|
+#|class CodePointsTest(unittest.TestCase):
+#|    """코드층이 용어집에 없는 열 쓰기를 규칙으로 만들지 않고 효과 지점으로 넘기고, 정렬 층이 그 지점을 닫거나 막는다."""
+#|
+#|    def _code(self, extra_set):
+#|        from tests.corpus import code_m4_cases as cm
+#|        inp = dict(cm.build(1)[0])
+#|        inp.pop("alignment", None)
+#|        files = dict(inp["code"]["files"])
+#|        files["mappers/Pay.xml"] = files["mappers/Pay.xml"].replace("SET PAY_YN = 'Y'", "SET PAY_YN = 'Y'" + extra_set)
+#|        inp["code"] = dict(inp["code"], files=files)
+#|        return inp
+#|
+#|    def test_unglossed_columns_become_points_only(self):
+#|        from rulekit.engine import codeside
+#|        plain, _ = codeside.build(self._code(""))
+#|        b, meta = codeside.build(self._code(", UPD_DT = SYSDATE, PROC_FLAG = 'D'"))
+#|        self.assertEqual(b["rules"], plain["rules"])                  # 규칙은 그대로
+#|        self.assertEqual([p["column"] for p in meta["points"]], ["PROC_FLAG", "UPD_DT"])
+#|        self.assertEqual(meta["points"][0]["context"], {"program": "T:PRG", "stage": "DECIDE"})
+#|
+#|    def test_points_close_or_block(self):
+#|        from rulekit.engine import codeside
+#|        b, meta = codeside.build(self._code(", UPD_DT = SYSDATE, PROC_FLAG = 'D'"))
+#|        data = {"format": "align-1", "bundle": b, "points": meta["points"], "profile": {"technical": ["UPD_DT"]}}
+#|        rec = align.build(data)
+#|        self.assertEqual(rec["align"]["T:PRG|DECIDE"],
+#|                         {"T:PAY": "done", "code:T:PAY": "done", "code:C:UPD_DT": "technical", "code:C:PROC_FLAG": "pending"})
+#|        self.assertEqual(align.run(data)[0]["subtypes"], ["통합 대기(효과 정렬 미완)"])
+#|        data["confirm"] = [{"item": "code:C:PROC_FLAG", "status": "none"}]
+#|        plain, _ = codeside.build(self._code(""))
+#|        want = align.run({"format": "align-1", "bundle": plain})
+#|        self.assertEqual(align.run(data), want)
 #@FILE tests/test_code_atoms.py b57291b58964f423675da0d3e878e76eb8efacf6253cf2d9e2dc8c6596a34140
 #|"""Code atom regressions from the review of 39f41d8 (C2, M3): what the scanner reads from Java, mapper XML,
 #|PL/SQL and batch XML, and that the facts it records let a rule cite them."""
@@ -139428,7 +144489,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_corpus.py 7c44250158d53b70b2f3a83e71fc0ea664bc1fb8bce206b9775f2b2c757a950d
+#@FILE tests/test_corpus.py 37c66930ceb0c7ac8d0d7d7354276755d82c6705373a894fff3f5dffb9b1b67f
 #|"""코퍼스 사례 시험(설계도 §13.2, §18 M0).
 #|
 #|사례마다 층·통과 단계 표지가 있다. 입력·정답을 채운 층과 끝난 단계의 층은 정답과 같아야 하고, 끝나지 않은 단계의
@@ -139608,6 +144669,18 @@ if __name__ == "__main__":
 #|        for n in sorted(e2e_cases.CASE_FNS):
 #|            inp, exp = e2e_cases.build(n)
 #|            lay = cases[n]["layers"]["e2e"]
+#|            self.assertEqual(lay["input"], inp, n)
+#|            self.assertEqual(lay["expect"], exp, n)
+#|
+#|    def test_align_cases_match_builder(self):
+#|        try:
+#|            from tests.corpus import align_cases
+#|        except ImportError:
+#|            self.skipTest("만드는 스크립트가 없는 설치(반입본)")
+#|        cases = dict((c["id"], c) for _, c in load_cases())
+#|        for n in sorted(align_cases.CASE_FNS):
+#|            inp, exp = align_cases.build(n)
+#|            lay = cases[n]["layers"]["align"]
 #|            self.assertEqual(lay["input"], inp, n)
 #|            self.assertEqual(lay["expect"], exp, n)
 #|

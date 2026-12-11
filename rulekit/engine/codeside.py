@@ -64,6 +64,8 @@ class CodeSide(SourceMixin, PathsMixin, MyBatisMixin, ValuesMixin, RowCheckMixin
         self.extra_paths: list = []
         n = self.cfg["source_cache"]                # 파싱한 소스는 상한까지만 들고 오래된 것부터 버림(전체 규모 메모리)
         self._srcs, self._texts, self._fns, self._stmts = _Lru(n), _Lru(n), _Lru(n), {}
+        self.points: set = set()          # 용어집에 없는 열 쓰기(사업, 단계, 테이블, 열): 정렬 층의 코드 효과 지점
+        self._unglossed: list = []
         self.ledger: list = []                     # 미해석·근사(장부, §9.10)
         self.stats = {"entries": 0, "trails": 0, "effects": 0, "variants": 0, "unresolved_writes": 0,
                       "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
@@ -131,7 +133,10 @@ def build(data: dict) -> tuple[dict, dict]:
     if singles:
         cfg = bundle.setdefault("config", {})
         cfg["single_rels"] = sorted(set(cfg.get("single_rels") or ()) | set(singles))
-    return bundle, {"code": cs.stats, "ledger": cs.ledger}
+    points = [{"term": f"C:{col}", "column": col, "table": table,
+               "context": {k: v for k, v in (("program", prg), ("stage", stage)) if v is not None}}
+              for prg, stage, table, col in sorted(cs.points, key=lambda x: tuple(str(v) for v in x))]
+    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points}
 
 
 def run(data):

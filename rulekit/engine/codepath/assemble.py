@@ -25,6 +25,7 @@ class AssembleMixin:
             ctx = ctx or {}
             for tr in self.trails(entry):
                 self.stats["trails"] += 1
+                self._unglossed = []
                 try:
                     effs = self.effects(tr)
                 except Unsupported as x:
@@ -33,6 +34,8 @@ class AssembleMixin:
                                         "reason": str(x)})
                     self._unresolved_paths(entry, ctx, tr)
                     continue
+                for table, col in self._unglossed:
+                    self.points.add((ctx.get("program"), ctx.get("stage"), table, col))
                 for w in effs:
                     for col, tid, v, how in w["vals"]:
                         raw.append(dict(w, entry=entry, ctx=ctx, col=col, term=tid, val=v, how=how, stmt=tr.stmt,
