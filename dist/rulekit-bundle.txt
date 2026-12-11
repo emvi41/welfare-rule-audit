@@ -18007,7 +18007,7 @@ if __name__ == "__main__":
 #|    if pos and has_bot:
 #|        s = s.union(_bottom_only(dom))
 #|    return s
-#@FILE rulekit/engine/codeside.py 69e2d4bf2c1d56d38a2b4c3e212c50c8454ed80ef4e685f613993ab253b4304b
+#@FILE rulekit/engine/codeside.py 45f0743b66ae1a628c3a447e77215a14bc9fb509421e64ea37581eeb76692b9e
 #|"""2단계 코드 쪽 규칙화(설계도 §9.5~§9.8, M4): 연결 그래프(link-1) 위에서 진입점마다 효과 지점까지의 경로를 따라가
 #|경로 조건과 효과를 IR 규칙으로 만든다.
 #|
@@ -18103,6 +18103,7 @@ if __name__ == "__main__":
 #|    conds: list
 #|    stmt: str
 #|    approx: list = field(default_factory=list)      # 지배 조건을 못 구한 호출 지점(사유)
+#|    meta: dict = field(default_factory=dict)        # 지배 조건의 ∃ 읽기 키·방식(효과 기록 read_meta로 넘김, §9.7)
 #|
 #|
 #|# ================================================================ OGNL test(동적 SQL 갈래 조건)
@@ -18318,33 +18319,38 @@ if __name__ == "__main__":
 #|    # ---------------------------------------------------------------- 경로
 #|    def trails(self, entry) -> list:
 #|        out: list = []
-#|        self._walk(entry, entry, [], [], [], set(), 0, out)
+#|        self._walk(entry, entry, [], [], [], set(), 0, out, {})
 #|        return out
 #|
-#|    def _walk(self, entry, node, hops, conds, approx, seen, depth, out):
+#|    def _walk(self, entry, node, hops, conds, approx, seen, depth, out, meta):
 #|        if depth > self.cfg["max_depth"] or len(out) >= self.cfg["max_trails"]:
 #|            self.stats["truncated"] += 1
 #|            self.ledger.append({"kind": "truncated", "entry": entry, "at": node})
 #|            return
 #|        if node.startswith("sql:"):
-#|            out.append(Trail(entry, list(hops), list(conds), node, list(approx)))
+#|            out.append(Trail(entry, list(hops), list(conds), node, list(approx), dict(meta)))
 #|            return
 #|        for e in self.g.out(node):
 #|            lines = (self.g.sites(node, e["to"], e["via"]) or [e["line"]]) if e["via"] in GUARDED_VIAS else [e["line"]]
 #|            for line in lines:
-#|                self._step(entry, node, e, line, hops, conds, approx, seen, depth, out)
+#|                self._step(entry, node, e, line, hops, conds, approx, seen, depth, out, meta)
 #|
-#|    def _step(self, entry, node, e, line, hops, conds, approx, seen, depth, out):
+#|    def _step(self, entry, node, e, line, hops, conds, approx, seen, depth, out, meta):
 #|        via, nxt = e["via"], e["to"]
+#|        m = {}
 #|        if via in FREE_VIAS:
 #|            c, ap = TRUE, None
 #|        elif via in GUARDED_VIAS and line is not None:
+#|            self._meta_sink = {}
 #|            try:
-#|                c, ap = self.guards(node).at(line), None
+#|                c, ap = _CodeGuards(self, node, (entry, hops, conds, approx, meta)).at(line), None
+#|                m = self._meta_sink
 #|            except Unsupported as x:
 #|                self.stats["loop_approx"] += 1
 #|                c = Atom("unknown", f"지배 조건 미상: {x}", None, site=f"{node}@{line}", side="code")
 #|                ap = str(x)
+#|            finally:
+#|                self._meta_sink = None
 #|        else:
 #|            if via == "statement_literal":
 #|                self.ledger.append({"kind": "statement_not_via_dao", "entry": entry, "at": node, "stmt": nxt})
@@ -18353,7 +18359,7 @@ if __name__ == "__main__":
 #|        if key in seen:
 #|            return
 #|        self._walk(entry, nxt, hops + [Hop(node, via, line, nxt)], conds + [c],
-#|                   approx + ([ap] if ap else []), seen | {key}, depth + 1, out)
+#|                   approx + ([ap] if ap else []), seen | {key}, depth + 1, out, dict(meta, **m) if m else meta)
 #|
 #|    # ---------------------------------------------------------------- 문장(동적 SQL 변형)
 #|    def statement(self, stmt):
@@ -18753,6 +18759,157 @@ if __name__ == "__main__":
 #|                        reason=None if single and not info["rownum"] and self._member_def_ok(info) else "행 미결정")
 #|        return self._lookup_atom(info, stmt, col, [col], sel)
 #|
+#|    # ---- DAO 조회 결과의 행 존재 검사(§9.6 "행이 있는지만 쓰면 ∃")
+#|    def _row_check(self, g, n):
+#|        """`행 == null`·`목록.isEmpty()`·`목록.size() op N`·`건수 op N`(COUNT 조회)이 이 메서드의 DAO 조회 결과를 보면
+#|        그 SELECT의 ∃ 조건(동적 SQL 갈래마다)으로 바꾼다. 해당하지 않으면 None(보통 처리)."""
+#|        t = n.type
+#|        if t == "binary_expression":
+#|            op = g.src.text(n.child_by_field_name("operator"))
+#|            left, right = n.child_by_field_name("left"), n.child_by_field_name("right")
+#|            if op in ("==", "!="):
+#|                for a, b in ((left, right), (right, left)):
+#|                    if b is not None and b.type == "null_literal":
+#|                        hit = self._dao_result(g, a)
+#|                        if hit is None:
+#|                            return None
+#|                        ex = self._row_exists(g, hit, "one")
+#|                        return None if ex is None else (Not(ex) if op == "==" else ex)
+#|            for a, b, flip in ((left, right, False), (right, left, True)):
+#|                v, ok = g._lit(b)
+#|                if not ok or not isinstance(v, (int, float)) or op not in _SIZE_OPS:
+#|                    continue
+#|                o = _FLIP[_SIZE_OPS[op]] if flip else _SIZE_OPS[op]
+#|                pos = _nonzero(o, v)
+#|                if pos is None:
+#|                    continue
+#|                hit, how = self._size_of(g, a)
+#|                if hit is None:
+#|                    continue
+#|                ex = self._row_exists(g, hit, how)
+#|                return None if ex is None else (ex if pos else Not(ex))
+#|            return None
+#|        if t == "method_invocation":
+#|            nm = n.child_by_field_name("name")
+#|            al = n.child_by_field_name("arguments")
+#|            if nm is not None and g.src.text(nm) == "isEmpty" and (al is None or not al.named_children):
+#|                hit = self._dao_result(g, n.child_by_field_name("object"))
+#|                ex = self._row_exists(g, hit, "list") if hit is not None else None
+#|                return None if ex is None else Not(ex)
+#|        return None
+#|
+#|    def _size_of(self, g, n):
+#|        """`목록.size()` → (조회, "list"), COUNT 조회 결과 → (조회, "count")."""
+#|        n = self._unwrap(g, n)
+#|        if n is not None and n.type == "method_invocation":
+#|            nm = n.child_by_field_name("name")
+#|            if nm is not None and g.src.text(nm) == "size":
+#|                hit = self._dao_result(g, n.child_by_field_name("object"))
+#|                return (hit, "list") if hit is not None else (None, None)
+#|        hit = self._dao_result(g, n)
+#|        return (hit, "count") if hit is not None else (None, None)
+#|
+#|    def _unwrap(self, g, n, depth=0):
+#|        """괄호·형 변환·값 보존 호출·한 번만 정해지는 지역 변수를 벗긴다."""
+#|        while n is not None and depth < 12:
+#|            depth += 1
+#|            if n.type in ("parenthesized_expression", "cast_expression"):
+#|                kids = [c for c in n.named_children if c.type not in ("type_identifier", "integral_type", "generic_type",
+#|                                                                      "floating_point_type", "scoped_type_identifier")]
+#|                n = kids[-1] if kids else None
+#|            elif n.type == "identifier" and g.src.text(n) in g.env:
+#|                n = g.env[g.src.text(n)]
+#|            elif n.type == "method_invocation":
+#|                callee, args = g._callee(n)
+#|                if callee in g.preserving and len(args) == 1:
+#|                    n = args[0]
+#|                else:
+#|                    return n
+#|            else:
+#|                return n
+#|        return n
+#|
+#|    def _dao_result(self, g, n):
+#|        """식이 이 메서드에서 DAO로 SELECT 문장 하나를 부른 결과면 (호출 줄, 문장, DAO 메서드 노드 후보), 아니면 None."""
+#|        n = self._unwrap(g, n)
+#|        if n is None or n.type != "method_invocation":
+#|            return None
+#|        name = g.src.text(n.child_by_field_name("name"))
+#|        line = g.src.span(n)[0]
+#|        hits = [e for e in self.g.out(g.node) if e["to"].startswith("sql:") and e["via"] == "dao_call"
+#|                and line in (self.g.sites(g.node, e["to"], e["via"]) or [e["line"]])
+#|                and str((e.get("data") or {}).get("dao", "")).endswith("#" + name)]
+#|        if len(hits) != 1:
+#|            return None
+#|        dao = str(hits[0]["data"]["dao"])
+#|        return line, hits[0]["to"], dao
+#|
+#|    def _dao_returns(self, g, hit):
+#|        """DAO 메서드의 반환 형식: 소스가 있으면 선언(목록 형식이면 "list", 아니면 "one"), 없으면 프로필
+#|        `mybatis.dao_methods[].returns`, 그래도 없으면 None."""
+#|        line, _, dao = hit
+#|        fqn, meth = dao.rsplit("#", 1)
+#|        mb = self.plat.get("mybatis") or {}
+#|        lists = set(mb.get("result_list_types") or ())
+#|        for e in self.g.out(g.node):
+#|            if e["via"] != "call" or not e["to"].startswith(f"java:{(self.g.node(g.node) or {}).get('system')}:{fqn}.{meth}("):
+#|                continue
+#|            if line not in (self.g.sites(g.node, e["to"], e["via"]) or [e["line"]]):
+#|                continue
+#|            try:
+#|                dsrc, fn = self.fn_of(e["to"])
+#|            except (Unsupported, CodeError):
+#|                break
+#|            ty = fn.child_by_field_name("type")
+#|            if ty is None:
+#|                break
+#|            text = dsrc.text(ty)
+#|            base = re.sub(r"<.*$", "", text).strip().split(".")[-1]
+#|            return "list" if text.rstrip().endswith("]") or base in lists else "one"
+#|        for d in mb.get("dao_methods") or ():
+#|            if d.get("method") == meth and d.get("type") in (fqn, fqn.split(".")[-1]) and d.get("returns") in ("one", "list"):
+#|                return d["returns"]
+#|        return None
+#|
+#|    def _row_exists(self, g, hit, how):
+#|        """조회 hit의 행이 있음(∃) 조건. how: one(한 행 결과의 null 검사)·list(목록 비어 있음·크기)·count(COUNT 결과).
+#|        반환 형식이 맞지 않거나(목록의 null 검사 등) 모르면 None(원자로 남음)."""
+#|        line, stmt, _ = hit
+#|        if how in ("one", "list"):
+#|            ret = self._dao_returns(g, hit)
+#|            if ret != how:
+#|                self.ledger.append({"kind": "row_check_unmodeled", "at": f"{g.node}@{line}", "stmt": stmt,
+#|                                    "reason": f"DAO 반환 형식 {ret or '미상'}에 {how} 검사"})
+#|                return None
+#|        try:
+#|            kind, variants = self.statement(stmt)
+#|        except Unsupported as x:
+#|            self.ledger.append({"kind": "row_check_unmodeled", "at": f"{g.node}@{line}", "stmt": stmt, "reason": str(x)})
+#|            return None
+#|        if kind != "select":
+#|            return None
+#|        entry, hops, conds, approx, meta = g.ctx
+#|        tr = Trail(entry, list(hops) + [Hop(g.node, "dao_call", line, stmt)], list(conds), stmt, list(approx), dict(meta))
+#|        alts = []
+#|        for sql, tests in variants:
+#|            tc = [self._test_cond(tr, t, p, w) for t, p, w in tests]
+#|            body = _exists_body(sql, how == "count")
+#|            info = self._subquery(body) if body else None
+#|            c = self._exists(tr, stmt, body) if info is not None else None
+#|            if c is None:
+#|                # 풀지 못한 ∃(키만 건 행·기준 테이블·조인 등): 같은 테이블·같은 WHERE면 문장이 달라도 같은 원자
+#|                m = self._SUBQ.fullmatch(body) if body else None
+#|                if info is not None and m is not None:
+#|                    where = " ".join((m["where"] or "").split())
+#|                    c = Atom("unknown", f"EXISTS({info['table']}: {where or '*'})",
+#|                             self._row_origin(info["table"], self._cols(where), "self" if info["bound"] else "lookup"),
+#|                             side="code")
+#|                else:
+#|                    c = Atom("unknown", f"행 존재: {stmt}", None, site=f"{stmt}@{line}", side="code")
+#|            alts.append(conj(*tc, c))
+#|        self.ledger.append({"kind": "row_check", "at": f"{g.node}@{line}", "stmt": stmt, "how": how})
+#|        return alts[0] if len(alts) == 1 else Or(tuple(alts))
+#|
 #|    def _term_ref(self, name):
 #|        tid = self.gloss.term_of(name)
 #|        if tid is None:
@@ -19115,7 +19272,7 @@ if __name__ == "__main__":
 #|                cur = "all_by_key" if self._cur_col(table) else "none"
 #|            out.append({"conds": list(trail.conds) + tc, "parts": parts, "keys": keys, "key_origins": korig,
 #|                        "current": cur, "current_filter": cfilter, "vals": vals, "kind": kind, "table": table,
-#|                        "read_meta": meta})
+#|                        "read_meta": dict(trail.meta, **meta)})
 #|        return out
 #|
 #|    # ---------------------------------------------------------------- 행 선택(키·현재 행, §9.7)
@@ -19553,6 +19710,49 @@ if __name__ == "__main__":
 #|
 #|
 #|# ================================================================ 도움
+#|
+#|_SIZE_OPS = {">": ">", ">=": ">=", "<": "<", "<=": "<=", "==": "=", "!=": "!="}
+#|
+#|
+#|def _nonzero(op, v):
+#|    """`건수 op v`가 '건수 > 0'과 같으면 True, '건수 = 0'과 같으면 False, 그 밖은 None(건수는 0 이상 정수)."""
+#|    if v == 0:
+#|        return {">": True, "!=": True, "=": False, "<=": False}.get(op)
+#|    if v == 1:
+#|        return {">=": True, "<": False}.get(op)
+#|    return None
+#|
+#|
+#|def _exists_body(sql, count=False):
+#|    """SELECT 문장 → ∃ 하위 질의 본문(정렬은 버림). 묶음·합집합 등 행 존재가 WHERE만으로 정해지지 않으면 None.
+#|    count면 선택 목록이 COUNT 하나여야 한다."""
+#|    s = " ".join(sql.split())
+#|    if re.search(r"\b(GROUP\s+BY|HAVING|UNION|INTERSECT|MINUS|CONNECT\s+BY|FETCH|OFFSET)\b", s, re.I):
+#|        return None
+#|    s = re.sub(r"\s+ORDER\s+BY\s+.*$", "", s, flags=re.I)
+#|    m = re.match(r"\s*SELECT\s+(.+?)\s+FROM\s", s, re.I | re.S)
+#|    if m is None:
+#|        return None
+#|    if count and not re.fullmatch(r"COUNT\s*\(\s*(\*|1|[\w.$#]+)\s*\)", m.group(1).strip(), re.I):
+#|        return None
+#|    return s
+#|
+#|
+#|class _CodeGuards(Guards):
+#|    """호출 지점의 지배 조건(§9.6 메서드 안)에 DAO 조회 결과의 행 존재 검사(∃)를 더한다. ctx는 그 지점까지의 경로."""
+#|
+#|    def __init__(self, cs, node, ctx):
+#|        src, fn = cs.fn_of(node)
+#|        super().__init__(src, fn, cs.gloss, cs.profile)
+#|        self.cs, self.node, self.ctx = cs, node, ctx
+#|
+#|    def cond(self, n, depth=0):
+#|        if depth <= 30 and n is not None:
+#|            c = self.cs._row_check(self, n)
+#|            if c is not None:
+#|                return c
+#|        return super().cond(n, depth)
+#|
 #|
 #|def _lower(xs):
 #|    return {x.lower() for x in xs}
@@ -30222,12 +30422,25 @@ if __name__ == "__main__":
 #|    "Math.round": {"expr": {"op": "floor", "args": [{"op": "+", "args": ["$0", 0.5]}]}, "type": "int"}
 #|  }
 #|}
-#@FILE rulekit/platforms/mybatis.json 97fd79de7cbd623b8c8e6e27a3e62e5b6c09adb978161fe528ee4f517988490f
+#@FILE rulekit/platforms/mybatis.json 81465bfe93a2ed700cc38c5e9d9b6e9b606c57da61bdc9f360a2c7c1ced0e228
 #|{
-#|  "about": "플랫폼 프로필 mybatis(설계도 §9.2·§9.4). DAO 호출은 이름으로 정하지 않고 배운다: 같은 (받는 형식, 메서드, 인자 위치)의 문자열 인자가 실제 매퍼 문장 ID인 비율로 정한다. 사람이 확인한 래퍼는 dao_methods에 적는다(작업 폴더 profiles/mybatis.json).",
-#|  "dao_learning": {"min_hits": 2, "min_ratio": 0.6},
+#|  "about": "플랫폼 프로필 mybatis(설계도 §9.2·§9.4). DAO 호출은 이름으로 정하지 않고 배운다: 같은 (받는 형식, 메서드, 인자 위치)의 문자열 인자가 실제 매퍼 문장 ID인 비율로 정한다. 사람이 확인한 래퍼는 dao_methods에 적는다(작업 폴더 profiles/mybatis.json). DAO 조회 결과의 null·비어 있음 검사(§9.6 ∃)는 DAO 메서드의 선언 반환 형식으로 한 행·목록을 가린다: result_list_types에 있는 형식(이름의 끝 부분)이나 배열이면 목록이다. 소스가 없는 DAO는 dao_methods 항목의 returns(one·list)로 적는다.",
+#|  "dao_learning": {
+#|    "min_hits": 2,
+#|    "min_ratio": 0.6
+#|  },
 #|  "dao_methods": [],
-#|  "mapper_interface": "namespace가 자바 인터페이스의 전체 이름과 같으면 그 메서드가 같은 id 문장을 부른다"
+#|  "mapper_interface": "namespace가 자바 인터페이스의 전체 이름과 같으면 그 메서드가 같은 id 문장을 부른다",
+#|  "result_list_types": [
+#|    "List",
+#|    "ArrayList",
+#|    "LinkedList",
+#|    "Collection",
+#|    "Set",
+#|    "HashSet",
+#|    "LinkedHashSet",
+#|    "Iterable"
+#|  ]
 #|}
 #@FILE rulekit/platforms/oracle.json 394a0fccf1c5df32d43dd64708f5877558035c203c92657127ce5d2cc4339167
 #|{
@@ -137581,6 +137794,175 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    main(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else None)
+#@FILE tests/scale/measure_paths.py b13c3b7efc93ecfcd12471de2fe9de60674e866f31db9387de5126d686d02b75
+#|"""경로 합성 규모 실측(설계도 §18 M4.5). 사람·개발자용, 시험 묶음에는 작은 규모만 든다(`tests/test_scale_paths.py`).
+#|
+#|    python -X utf8 -m tests.scale.measure_paths <작업 폴더> <시스템당 업무 단위 수> [작업자 수] [--reuse]
+#|
+#|시스템 두 개(online·batch)를 함정 포함으로 합성해 사실 색인 → 연결 → 코드 규칙(`code-1` 경로 합성)까지 돌리고,
+#|진입점마다 경로 수, 상한 초과(`truncated`) 비율, 효과·규칙·장부 종류, 경로 합성 시간과 최대 메모리를 잰다.
+#|`--reuse`는 같은 폴더의 사실 색인·그래프를 다시 쓴다(경로 합성만 다시 잴 때).
+#|
+#|용어 사전·테이블 명세·메뉴는 합성 소스의 열 이름에서 만든다(사내 값이 아니다). 메뉴는 화면 열에 하나를 비워 맥락 미상
+#|경로가 장부로 가는지도 본다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|import sqlite3
+#|import statistics
+#|import sys
+#|import time
+#|from collections import Counter
+#|from pathlib import Path
+#|
+#|from rulekit import facts as F, linker as L, platform as P
+#|from rulekit.engine import codeside as C
+#|from rulekit.engine.e2e import Glossary
+#|from rulekit.engine.ir import cond_from_json
+#|from tests.scale import synth
+#|
+#|GLOSSARY = [
+#|    {"id": "T:AGE", "domain": "int", "physical": ["AGE"]},
+#|    {"id": "T:INC", "domain": "money", "null": {"nullable": True}, "physical": ["INCOME_AMT"]},
+#|    {"id": "T:PROP", "domain": "money", "physical": ["PROPERTY_AMT"]},
+#|    {"id": "T:PAY", "domain": "code", "codes": ["Y", "N"], "physical": ["PAY_YN"]},
+#|    {"id": "T:INV", "domain": "code", "codes": ["01", "09", "Y"], "null": {"nullable": True}, "physical": ["INV_STAT"]},
+#|    {"id": "T:STOP", "domain": "code", "codes": ["01", "02"], "null": {"nullable": True}, "physical": ["STOP_RSN_CD"]},
+#|    {"id": "T:BIZ", "domain": "code", "physical": ["BIZ_CD"]},
+#|    {"id": "T:YEAR", "domain": "int", "physical": ["YEAR_CD"]},
+#|    {"id": "T:DSBL", "domain": "code", "codes": ["Y", "N"], "physical": ["DSBL_YN"]},
+#|    {"id": "T:DCDT", "domain": "date", "null": {"nullable": True}, "physical": ["DECIDE_DT"]},
+#|]
+#|
+#|PROFILE = {
+#|    "map_getters": ["get", "getString", "getInt", "getValue"],
+#|    "value_preserving_calls": ["Integer.parseInt", "Long.parseLong", "String.valueOf"],
+#|    "row_binding": {"applicant_keys": ["APPL_ID"]},
+#|}
+#|
+#|
+#|def _peak_mb():
+#|    try:
+#|        import resource
+#|        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+#|    except ImportError:
+#|        return None
+#|
+#|
+#|def _q(xs, p):
+#|    if not xs:
+#|        return 0
+#|    xs = sorted(xs)
+#|    return xs[min(len(xs) - 1, int(p * len(xs)))]
+#|
+#|
+#|class _Measured(C.CodeSide):
+#|    """진입점마다 경로 수와 걷기 시간을 적는다(동작은 그대로)."""
+#|
+#|    def __init__(self, *a, **k):
+#|        super().__init__(*a, **k)
+#|        self.per_entry, self.walk_s = [], 0.0
+#|
+#|    def trails(self, entry):
+#|        t = time.perf_counter()
+#|        before = self.stats["truncated"]
+#|        out = super().trails(entry)
+#|        self.walk_s += time.perf_counter() - t
+#|        self.per_entry.append((len(out), self.stats["truncated"] - before))
+#|        return out
+#|
+#|
+#|def reader(facts_db, base):
+#|    """(시스템, 상대 경로) → 글자. 상대 경로는 색인 뿌리들의 공통 상위(base) 기준이고, 사실 색인이 정한 인코딩으로
+#|    읽는다(합성 소스의 CP949 파일)."""
+#|    con = sqlite3.connect(facts_db)
+#|    enc = {(s, r): e for s, r, e in con.execute("SELECT system, rel, encoding FROM files")}
+#|    con.close()
+#|
+#|    def read(system, rel):
+#|        e = enc.get((system, rel))
+#|        p = base / rel
+#|        if e is None or not p.exists():
+#|            return None
+#|        return p.read_bytes().decode(e)
+#|    return read
+#|
+#|
+#|def model(facts_db, menu_skip=7):
+#|    """색인된 합성 소스에서 경로 합성에 넣을 (프로필, 테이블 명세, 메뉴)를 만든다."""
+#|    con = sqlite3.connect(facts_db)
+#|    rels = [(s, r) for s, r in con.execute("SELECT system, rel FROM files WHERE rel LIKE '%.clx'")]
+#|    mappers = [r for s, r in con.execute("SELECT system, rel FROM files WHERE rel LIKE '%Mapper.xml'")]
+#|    con.close()
+#|    menu = {}
+#|    for i, (s, r) in enumerate(sorted(rels)):
+#|        if menu_skip and i % menu_skip == menu_skip - 1:
+#|            continue                       # 맥락 미상(메뉴에 없는 화면)
+#|        menu[f"{s}:{r}"] = {"program": f"P{i % 5}"}
+#|    cols = [synth._col(f) for f in synth.FIELDS]
+#|    tables = sorted({f"T_{Path(m).stem[:-len('Mapper')].upper()}" for m in mappers})
+#|    db = {"tables": [{"table": t, "keys": ["APPL_ID"], "columns": [{"name": c} for c in cols]} for t in tables]}
+#|    prof = dict(PROFILE, menu=menu)
+#|    return prof, db
+#|
+#|
+#|def paths(work, cfg=None, menu_skip=7) -> dict:
+#|    facts_db, graph_db = work / "facts.sqlite", work / "graph.sqlite"
+#|    prof, db = model(facts_db, menu_skip)
+#|    plat = C._platform(prof)
+#|    g = L.Graph(graph_db)
+#|    try:
+#|        t = time.perf_counter()
+#|        cs = _Measured(g, reader(facts_db, work / "src"), Glossary(GLOSSARY), prof, plat, db, cfg)
+#|        rules, ps, reads = cs.build()
+#|        total = time.perf_counter() - t
+#|    finally:
+#|        g.close()
+#|    per = [n for n, _ in cs.per_entry]
+#|    trunc_entries = sum(1 for _, k in cs.per_entry if k)
+#|    kinds = Counter(x["kind"] for x in cs.ledger)
+#|    reasons = Counter(x.get("reason", "")[:60] for x in cs.ledger if x["kind"] == "unresolved_statement")
+#|    opaque = Counter(a.kind for r in rules for a in C._walk_atoms(cond_from_json(r["when"])))
+#|    return {"entries": len(per), "trails": sum(per), "trails_per_entry": {
+#|                "mean": round(statistics.fmean(per), 2) if per else 0, "p50": _q(per, .5), "p99": _q(per, .99),
+#|                "max": max(per or [0])},
+#|            "truncated_events": cs.stats["truncated"], "truncated_entries": trunc_entries,
+#|            "truncated_ratio": round(trunc_entries / len(per), 6) if per else 0,
+#|            "limits": cs.cfg, "stats": cs.stats, "rules": len(rules), "paths": len(ps), "reads": len(reads),
+#|            "atoms_in_rules": dict(opaque), "rules_with_atoms": sum(
+#|                1 for r in rules if next(C._walk_atoms(cond_from_json(r["when"])), None)), "ledger": dict(kinds), "unresolved_reasons": dict(reasons.most_common(10)),
+#|            "walk_s": round(cs.walk_s, 1), "build_s": round(total, 1),
+#|            "ms_per_entry": round(1000 * total / len(per), 2) if per else 0, "peak_mb": _peak_mb()}
+#|
+#|
+#|def main(work, units, workers=None, reuse=False, cfg=None):
+#|    work = Path(work)
+#|    roots = {name: work / "src" / name for name in ("online", "batch")}
+#|    out = {}
+#|    if not reuse:
+#|        t0 = time.perf_counter()
+#|        n = sum(synth.generate(root, units, seed=i, traps=True, system=name)
+#|                for i, (name, root) in enumerate(roots.items()))
+#|        out["generated"], out["generate_s"] = n, round(time.perf_counter() - t0, 1)
+#|        for p in list(work.glob("facts.sqlite*")) + list(work.glob("graph.sqlite*")):
+#|            p.unlink()
+#|        prof = P.load()
+#|        t = time.perf_counter()
+#|        a = F.build([f"{k}={v}" for k, v in roots.items()], work / "facts.sqlite", profile=prof, workers=workers)
+#|        out["files"], out["index_s"] = a["files"], round(time.perf_counter() - t, 1)
+#|        t = time.perf_counter()
+#|        L.link(work / "facts.sqlite", work / "graph.sqlite", prof)
+#|        out["link_s"] = round(time.perf_counter() - t, 1)
+#|        out["peak_mb_before_paths"] = _peak_mb()
+#|    out.update(paths(work, cfg))
+#|    return out
+#|
+#|
+#|if __name__ == "__main__":
+#|    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+#|    print(json.dumps(main(args[0], int(args[1]), int(args[2]) if len(args) > 2 else None, "--reuse" in sys.argv),
+#|                     ensure_ascii=False, indent=1))
 #@FILE tests/scale/synth.py fd546d2ca953c0d1af15019072c223f198567f8f6f9f4d8b9f793d0517d4b414
 #|"""합성 소스 생성기(설계도 §18 M2 규모 실측용). 이름·구조는 모두 합성이고 사내 소스를 본뜨지 않는다.
 #|
@@ -143734,6 +144116,173 @@ if __name__ == "__main__":
 #|
 #|    def test_ibatis_sqlmap_is_counted_as_a_warning(self):
 #|        self.assertEqual(self.res["ibatis_sqlmap_files"], 1)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_row_check.py 4168b2419ed1630fb29a1d3c23dd1e6b1e7afaff29dc4b4f9945fc12c4445ac6
+#|"""DAO 조회 결과의 행 존재 검사(설계도 §9.6 "행이 있는지만 쓰면 ∃", M4.5에서 찾음).
+#|
+#|`Object row = commonDao.selectOne(…); if (row == null) return;`, `list.isEmpty()`, `list.size() > 0`, COUNT 조회의 `cnt > 0`이
+#|그 SELECT의 WHERE(동적 SQL 갈래마다)를 ∃로 읽는지 본다. 한 행·목록은 DAO 메서드의 선언 반환 형식(소스가 없으면 프로필
+#|`mybatis.dao_methods[].returns`)으로 가리고, 맞지 않으면(목록의 null 검사 등) 원자로 남아 판단 불가가 된다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import copy
+#|import unittest
+#|
+#|from rulekit.engine import codeside as C
+#|from rulekit.engine.ir import cond_from_json
+#|from tests.corpus import code_m4_cases as M, ir_cases as irc
+#|from tests.test_corpus import compare
+#|
+#|DAO_SRC = """public class CommonDao {
+#|    public Object selectOne(String id, Object p) { return null; }
+#|    public java.util.List<Object> selectList(String id, Object p) { return null; }
+#|    public int update(String id, Object p) { return 0; }
+#|}
+#|"""
+#|FIND = "SELECT APPL_ID FROM ELDER_APPL WHERE APPL_ID = #{applId} AND AGE &gt; 65"
+#|
+#|
+#|def _case(body, stmts, dao_src=True, returns=None):
+#|    """c1의 지침(65세 이상 지급)과 같은 화면, 서비스 몸체·매퍼 문장만 바꾼다."""
+#|    ir, exp = irc.c1()
+#|    files, e1 = M.online("ElderPay", "/elder/decide.do", "decide", body)
+#|    files["mappers/Pay.xml"] = M.mapper("Pay", [("update", "decide", M.PAY_Y)] + stmts)
+#|    if dao_src:
+#|        files["server/CommonDao.java"] = DAO_SRC
+#|    d = M.case(["T:AGE", "T:PAY"], M.guide_of(ir), files, {"ui/ElderPay.clx": M.ctx("DECIDE")}, [M.PAYPAIR],
+#|               {"db": {"tables": [M.table()]}})
+#|    if returns is not None:
+#|        d["profile"]["mybatis"] = {"dao_methods": [dict(x, **({"returns": returns[x["method"]]}
+#|                                                               if x["method"] in returns else {}))
+#|                                                   for x in M.PROFILE["mybatis"]["dao_methods"]]}
+#|    return d, M.rename(exp, {"E1": e1})
+#|
+#|
+#|def _when(d):
+#|    bundle, meta = C.build(copy.deepcopy(d))
+#|    code = [r for r in bundle["rules"] if r["side"] == "code"]
+#|    return code, meta
+#|
+#|
+#|def _atoms(rules):
+#|    return [a for r in rules for a in C._walk_atoms(cond_from_json(r["when"]))]
+#|
+#|
+#|EARLY = ('        Object row = commonDao.selectOne("Pay.find", param);\n'
+#|         "        if (row == null) {\n            return;\n        }\n" + M.jcall("Pay.decide"))
+#|
+#|
+#|class RowCheck(unittest.TestCase):
+#|    def test_null_check_is_exists_and_reaches_verdict(self):
+#|        """`row == null`이면 끝냄 → 쓰기 경로에 ∃(나이 > 65)(본인 행). c1과 같은 판정(좁음, 반례 65세)에 닿는다."""
+#|        d, exp = _case(EARLY, [("select", "find", FIND)])
+#|        rules, meta = _when(d)
+#|        self.assertEqual(_atoms(rules), [])
+#|        self.assertTrue(any(x["kind"] == "row_check" for x in meta["ledger"]))
+#|        compare(self, exp, C.run(d))
+#|
+#|    def test_not_null_branch(self):
+#|        body = ('        Object row = commonDao.selectOne("Pay.find", param);\n'
+#|                "        if (row != null) {\n" + M.jcall("Pay.decide", indent=12) + "\n        }")
+#|        d, exp = _case(body, [("select", "find", FIND)])
+#|        compare(self, exp, C.run(d))
+#|
+#|    def test_inline_and_cast(self):
+#|        body = ('        if ((Map) commonDao.selectOne("Pay.find", param) != null) {\n'
+#|                + M.jcall("Pay.decide", indent=12) + "\n        }")
+#|        d, exp = _case(body, [("select", "find", FIND)])
+#|        compare(self, exp, C.run(d))
+#|
+#|    def test_list_is_empty_and_size(self):
+#|        for cond in ("!rows.isEmpty()", "rows.size() > 0", "rows.size() >= 1", "0 < rows.size()"):
+#|            with self.subTest(cond=cond):
+#|                body = ('        List<Object> rows = commonDao.selectList("Pay.find", param);\n'
+#|                        f"        if ({cond}) {{\n" + M.jcall("Pay.decide", indent=12) + "\n        }")
+#|                d, exp = _case(body, [("select", "find", FIND)])
+#|                compare(self, exp, C.run(d))
+#|
+#|    def test_count_query(self):
+#|        count = "SELECT COUNT(*) FROM ELDER_APPL WHERE APPL_ID = #{applId} AND AGE &gt; 65"
+#|        for cond, pos in (("cnt > 0", True), ("cnt != 0", True), ("cnt >= 1", True), ("cnt == 0", False)):
+#|            with self.subTest(cond=cond):
+#|                body = ('        int cnt = Integer.parseInt(String.valueOf(commonDao.selectOne("Pay.cnt", param)));\n'
+#|                        f"        if ({cond}) {{\n" + M.jcall("Pay.decide", indent=12) + "\n        }")
+#|                d, exp = _case(body, [("select", "cnt", count)])
+#|                rules, _ = _when(d)
+#|                self.assertEqual(_atoms(rules), [])
+#|                if pos:
+#|                    compare(self, exp, C.run(d))
+#|                else:
+#|                    self.assertTrue(all(any(p.get("op") == ">" for p in _preds_under_not(r["when"])) for r in rules))
+#|
+#|    def test_count_other_threshold_stays_atom(self):
+#|        count = "SELECT COUNT(*) FROM ELDER_APPL WHERE APPL_ID = #{applId} AND AGE &gt; 65"
+#|        body = ('        int cnt = Integer.parseInt(String.valueOf(commonDao.selectOne("Pay.cnt", param)));\n'
+#|                "        if (cnt > 1) {\n" + M.jcall("Pay.decide", indent=12) + "\n        }")
+#|        rules, _ = _when(_case(body, [("select", "cnt", count)])[0])
+#|        self.assertTrue(_atoms(rules))
+#|
+#|    def test_null_check_on_list_result_stays_atom(self):
+#|        """목록을 돌려주는 DAO 결과의 null 검사는 행 존재가 아니다(MyBatis 목록은 null이 아님) → 원자, 장부에 사유."""
+#|        body = ('        List<Object> rows = commonDao.selectList("Pay.find", param);\n'
+#|                "        if (rows != null) {\n" + M.jcall("Pay.decide", indent=12) + "\n        }")
+#|        rules, meta = _when(_case(body, [("select", "find", FIND)])[0])
+#|        self.assertTrue(_atoms(rules))
+#|        self.assertTrue(any(x["kind"] == "row_check_unmodeled" for x in meta["ledger"]))
+#|
+#|    def test_dao_without_source_uses_profile_returns(self):
+#|        d, exp = _case(EARLY, [("select", "find", FIND)], dao_src=False, returns={"selectOne": "one"})
+#|        compare(self, exp, C.run(d))
+#|        rules, meta = _when(_case(EARLY, [("select", "find", FIND)], dao_src=False)[0])
+#|        self.assertTrue(_atoms(rules))
+#|        self.assertTrue(any(x["kind"] == "row_check_unmodeled" and "미상" in x["reason"] for x in meta["ledger"]))
+#|
+#|    def test_dynamic_sql_branches_are_disjoined(self):
+#|        """`<if test="…">` 갈래마다 (갈래 조건 ∧ ∃)의 합. 갈래 조건은 OGNL로 매개변수 값에서 읽는다."""
+#|        find = ('SELECT APPL_ID FROM ELDER_APPL WHERE APPL_ID = #{applId}'
+#|                '<if test="age != null"> AND AGE &gt; 65</if>')
+#|        rules, _ = _when(_case(EARLY, [("select", "find", find)])[0])
+#|        w = rules[0]["when"]
+#|        self.assertIn("or", str(w))
+#|        self.assertIn("not_null", str(w))
+#|
+#|    def test_unresolved_exists_merges_by_table_and_where(self):
+#|        """키만 건 행 존재(다른 테이블의 행이 있음)는 풀지 않는다. 같은 테이블·같은 WHERE면 두 문장도 같은 원자다."""
+#|        q = "SELECT 1 FROM ELDER_HIST WHERE APPL_ID = #{applId}"
+#|        body = ('        Object a = commonDao.selectOne("Pay.h1", param);\n'
+#|                '        Object b = commonDao.selectOne("Pay.h2", param);\n'
+#|                "        if (a != null &amp;&amp; b != null) {\n".replace("&amp;", "&")
+#|                + M.jcall("Pay.decide", indent=12) + "\n        }")
+#|        rules, _ = _when(_case(body, [("select", "h1", q), ("select", "h2", q)])[0])
+#|        ids = {a.id for a in _atoms(rules)}
+#|        self.assertEqual(len(ids), 1)
+#|
+#|    def test_member_exists_via_select(self):
+#|        """가구원 테이블 조회의 null 검사도 EXISTS 하위 질의와 같은 주체 규칙(배우자 = 1인 관계 → any:rel)."""
+#|        q = ("SELECT 1 FROM HH_MEMBER WHERE APPL_ID = #{applId} AND DEL_YN = 'N' AND REL_CD = '1' "
+#|             "AND AGE &gt;= 65")
+#|        d, _ = _case(EARLY, [("select", "find", q)])
+#|        d["profile"]["row_binding"]["member_tables"] = [M.MEMBERS]
+#|        rules, _ = _when(d)
+#|        self.assertEqual(_atoms(rules), [])
+#|        self.assertIn("rel:spouse", str(rules[0]["when"]))
+#|
+#|
+#|def _preds_under_not(w, neg=False):
+#|    out = []
+#|    if isinstance(w, dict):
+#|        if "not" in w:
+#|            out += _preds_under_not(w["not"], not neg)
+#|        elif "and" in w or "or" in w:
+#|            for x in w.get("and") or w.get("or"):
+#|                out += _preds_under_not(x, neg)
+#|        elif "term" in w and neg:
+#|            out.append(w)
+#|    return out
 #|
 #|
 #|if __name__ == "__main__":
