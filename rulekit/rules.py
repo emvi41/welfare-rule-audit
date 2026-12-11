@@ -63,13 +63,18 @@ def fingerprint(rule: dict, ledger_by_id: dict | None = None) -> str:
     return store.fingerprint(json.dumps(body, ensure_ascii=False, sort_keys=True), 20)
 
 
-# ----- code rules against the atoms they cite (review M2)
+# ----- code rules from the atoms they cite (review M2, re-review K3)
+# Qwen does not write a code rule's comparison or value. Each rule atom names ONE code atom (code_atom), the
+# side of that comparison its item is on (code_side: left | right) and the branch the effect happens in
+# (code_branch: then | else); the tool reads the operator, the negation (from the syntax tree) and a literal or
+# constant value from the atom itself. A rule atom that compares with a variable takes value_ref from Qwen.
 _ORDER = {"<", "<=", ">", ">="}
 _MIRROR = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "=", "!=": "!="}
-_NEGATE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "=": "!=", "!=": "="}
-_ATOM_OP = {"==": "=", "=": "=", "<>": "!=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">=",
-            "IN": "in", "contains": "in", "BETWEEN": "between", "LIKE": "like", "IS": "is", "IS NOT": "is not"}
+_NEGATE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "=": "!=", "!=": "=", "in": "not_in", "not_in": "in"}
+_ATOM_OP = {"==": "=", "===": "=", "=": "=", "<>": "!=", "!=": "!=", "!==": "!=", "<": "<", "<=": "<=", ">": ">",
+            ">=": ">=", "IN": "in", "contains": "in", "BETWEEN": "between", "NOT_IN": "not_in"}
 _SCALE = {"천원": 1000, "만원": 10000, "%": Fraction(1, 100)}
+CODE_FIELDS = ("code_atom", "code_side", "code_branch")
 
 
 def _num(x):
@@ -79,54 +84,140 @@ def _num(x):
         return None
 
 
-def _code_values(atoms: list[dict]) -> tuple[set, set]:
-    nums, strs = set(), set()
-    for a in atoms:
-        vals = list(a.get("literals") or [])
-        for v in (a.get("constants") or {}).values():
-            vals += [str(x) for x in v] if isinstance(v, list) else [str(v)]  # a constant list: each element
-        for v in vals:
-            n = _num(v)
-            if n is not None:
-                nums.add(n)
-            strs.add(str(v))
-            strs.add(str(v).lower())
-    return nums, strs
+def _operand_value(text: str, atom: dict):
+    """A literal or a known constant on one side of a comparison: (value, how) or (None, 'variable')."""
+    t = (text or "").strip()
+    while t.startswith("(") and t.endswith(")"):
+        t = t[1:-1].strip()
+    if re.fullmatch(r"-?\d[\d_]*(?:\.\d+)?[LlDdFf]?", t):
+        n = _num(t.replace("_", ""))
+        return (int(n) if n.denominator == 1 else float(n)), "literal"
+    m = re.fullmatch(r"([\"'`])(.*)\1", t, re.S)
+    if m:
+        return m.group(2), "literal"
+    if re.fullmatch(r"\((?:\s*(?:'[^']*'|-?\d+(?:\.\d+)?)\s*,?)+\)", (text or "").strip()):
+        return [a or b for a, b in re.findall(r"'([^']*)'|(-?\d+(?:\.\d+)?)", text)], "literal"  # SQL IN (...)
+    m = re.fullmatch(r"(-?\d+(?:\.\d+)?|'[^']*')\s+AND\s+(-?\d+(?:\.\d+)?|'[^']*')", t, re.I)
+    if m:
+        return [x.strip("'") for x in m.groups()], "literal"  # SQL BETWEEN a AND b
+    consts = atom.get("constants") or {}
+    if t in consts:
+        return consts[t], "constant"
+    tail = t.split(".")[-1]
+    hits = [v for k, v in consts.items() if k.split(".")[-1] == tail]
+    if len(hits) == 1:
+        return hits[0], "constant"
+    return None, "variable"
+
+
+def derive_code_atom(atom: dict, side: str | None, branch: str | None) -> dict:
+    """What one cited code atom says, read by the tool: {op, value?, value_from, operand, problems}."""
+    out = {"problems": []}
+    base = _ATOM_OP.get(atom.get("op", ""))
+    if base is None:
+        out["problems"].append(f"원자 {atom.get('id')}의 비교 '{atom.get('op')}'은(는) 규칙 원자로 쓰지 않습니다")
+        return out
+    if "left" not in atom or "right" not in atom:
+        out["problems"].append(f"원자 {atom.get('id')}에서 비교의 양쪽을 읽지 못했습니다")
+        return out
+    if side not in ("left", "right"):
+        out["problems"].append("code_side는 left 또는 right입니다(규칙 item이 코드 비교의 어느 쪽인지)")
+        return out
+    if base in ("in", "not_in", "between") and side != "left":
+        out["problems"].append(f"{base} 비교의 항목은 왼쪽(left)입니다")
+        return out
+    op = _MIRROR[base] if side == "right" and base in _MIRROR else base
+    cond = atom.get("cond") or {"kind": "sql", "then": True, "else": None}
+    if branch not in ("then", "else"):
+        out["problems"].append("code_branch는 then 또는 else입니다(효과가 일어나는 분기)")
+        return out
+    holds = cond.get(branch)
+    if holds is None:
+        out["problems"].append(
+            f"원자 {atom.get('id')}는 {branch} 분기에서 참거짓이 혼자 정해지지 않습니다"
+            f"({cond.get('kind')}, 결합 {cond.get('logic') or ['OR']}): 다른 조건과 함께 규칙 원자 여러 개로 쓰거나 규칙을 나눕니다")
+        return out
+    if holds is False:
+        if op not in _NEGATE:
+            out["problems"].append(f"{op}의 부정을 정할 수 없습니다")
+            return out
+        op = _NEGATE[op]
+    other = atom["right"] if side == "left" else atom["left"]
+    value, how = _operand_value(other, atom)
+    out.update(op=op, operand=other, value_from=how, negated=holds is False)
+    if value is not None:
+        out["value"] = value
+    return out
+
+
+def _value_equal(rule_value, code_value, unit: str) -> bool:
+    rv = rule_value if isinstance(rule_value, list) else [rule_value]
+    cv = code_value if isinstance(code_value, list) else [code_value]
+    if len(rv) != len(cv) and not (isinstance(rule_value, list) or isinstance(code_value, list)):
+        return False
+    scale = _SCALE.get(unit or "", 1)
+
+    def norm(v, s=1):
+        n = _num(v) if not isinstance(v, bool) else None
+        return ("n", n * s) if n is not None else ("s", str(v).strip().lower())
+    return sorted({norm(x, scale) for x in rv}) == sorted({norm(x) for x in cv}) or \
+        sorted({norm(x) for x in rv}) == sorted({norm(x) for x in cv})
+
+
+def fill_code_rule(rule: dict, atom_get) -> list[str]:
+    """Fill op and value of each code rule atom from its cited atom; the problems found doing it."""
+    p, seen = [], {}
+    cited = set((rule.get("source") or {}).get("atoms") or [])
+    entries = [(f"atoms[{i}]", a) for i, a in enumerate(rule.get("atoms") or []) if isinstance(a, dict)]
+    for i, a in enumerate(rule.get("atoms") or []):
+        for j, w in enumerate(((a.get("context") or {}).get("when") or []) if isinstance(a, dict) else []):
+            if isinstance(w, dict):
+                entries.append((f"atoms[{i}].context.when[{j}]", w))
+    for where, a in entries:
+        cid = a.get("code_atom")
+        if not cid or not isinstance(cid, str):
+            p.append(f"{where}에 code_atom(인용 원자 ID 하나)이 필요합니다")
+            continue
+        if cid in seen:
+            p.append(f"{where}와 {seen[cid]}가 같은 원자 {cid}를 인용합니다(원자 하나는 규칙 조건 하나)")
+            continue
+        seen[cid] = where
+        if cid not in cited:
+            p.append(f"{where}.code_atom {cid}이(가) source.atoms에 없습니다")
+            continue
+        atom = atom_get(cid) if atom_get else None
+        if atom is None:
+            continue  # reported as a missing atom
+        d = derive_code_atom(atom, a.get("code_side"), a.get("code_branch"))
+        if d["problems"]:
+            p += [f"{where}: {x}" for x in d["problems"]]
+            continue
+        if a.get("op") is not None and a["op"] != d["op"]:
+            p.append(f"{where}.op {a['op']}: 도구가 원자에서 읽은 비교는 {d['op']}입니다(op는 비워 두면 도구가 채움)")
+            continue
+        a["op"] = d["op"]
+        if "code_form" in a and (a["code_form"] == "negated") != d["negated"]:
+            p.append(f"{where}.code_form이 구문 트리와 다릅니다(분기 {a.get('code_branch')}: "
+                     f"{'부정' if d['negated'] else '그대로'})")
+        a["code_operand"] = d["operand"]
+        if "value" in d:
+            if a.get("value_ref") is not None:
+                p.append(f"{where}: 코드 비교 상대가 {d['value_from']} {d['value']!r}이므로 value_ref가 아니라 value입니다")
+            elif "value" in a and not _value_equal(a["value"], d["value"], a.get("unit", "")):
+                p.append(f"{where} 값 {a['value']!r}: 원자의 {d['value_from']}은(는) {d['value']!r}입니다(value는 비워 두면 도구가 채움)")
+            else:
+                a.setdefault("value", d["value"])
+        elif a.get("value_ref") is None:
+            p.append(f"{where}: 코드가 변수 '{d['operand']}'와 비교하므로 value_ref(그 변수가 무엇인지)가 필요합니다")
+        elif "value" in a:
+            p.append(f"{where}: 변수와 비교하는 조건에 value를 쓰지 않습니다(value_ref만)")
+    return p
 
 
 def code_atom_problems(rule: dict, cited: list[dict]) -> list[str]:
-    """A code rule says what the atoms it cites say: its comparison is one of theirs (the same, written the
-    other way round, or, when the rule atom says code_form: negated, the negation), and a literal value it
-    states is a literal or constant in those atoms. A rule that compares with a variable uses value_ref."""
-    p = []
-    ops = {_ATOM_OP.get(a.get("op", ""), a.get("op", "")) for a in cited}
-    order_atoms = sum(1 for a in cited if _ATOM_OP.get(a.get("op", "")) in _ORDER)
-    nums, strs = _code_values(cited)
-    for i, a in enumerate(rule.get("atoms") or []):
-        op = a.get("op")
-        negated = (a.get("code_form") or "") == "negated"
-        if op in _MIRROR and ops & (set(_MIRROR) | {"in"}):
-            want = {_NEGATE[op], _MIRROR[_NEGATE[op]]} if negated else {op, _MIRROR[op]}
-            if not ops & want:
-                p.append(f"atoms[{i}].op {op}가 인용한 원자의 비교 {sorted(o for o in ops if o)}와 맞지 않습니다"
-                         + ("" if negated else " (else·부정 분기에서 읽었으면 code_form: negated)"))
-        elif op == "between" and order_atoms < 2 and "between" not in ops:
-            p.append(f"atoms[{i}].op between에는 인용 원자에 비교 두 개(하한·상한) 또는 BETWEEN이 필요합니다")
-        elif op in ("in", "not_in") and ops and not ops & {"in", "=", "!="}:
-            p.append(f"atoms[{i}].op {op}가 인용한 원자의 비교 {sorted(o for o in ops if o)}와 맞지 않습니다")
-        if "value" not in a or a.get("value_ref") is not None or op in ("between", "assign", "transition"):
-            continue
-        vals = a["value"] if isinstance(a["value"], list) else [a["value"]]
-        for v in vals:
-            n = _num(v) if not isinstance(v, bool) else None
-            if n is not None:
-                scale = _SCALE.get(a.get("unit", ""), 1)
-                if n not in nums and n * scale not in nums:
-                    p.append(f"atoms[{i}] 값 {v}이(가) 인용 원자의 리터럴·상수에 없습니다"
-                             "(변수와 비교하면 value_ref로 씁니다)")
-            elif str(v) not in strs and str(v).lower() not in strs:
-                p.append(f"atoms[{i}] 값 '{v}'이(가) 인용 원자의 리터럴·상수에 없습니다")
-    return p
+    """Kept for callers of the earlier check: every cited atom by its ID, through fill_code_rule."""
+    by_id = {a.get("id"): a for a in cited}
+    return fill_code_rule(rule, by_id.get)
 
 
 def check(rule: dict, *, dictionary: T.Dictionary, fragments: dict, atom_ids, cfg: dict,
@@ -174,7 +265,7 @@ def check(rule: dict, *, dictionary: T.Dictionary, fragments: dict, atom_ids, cf
         if missing:
             p.append(f"원자 장부에 없는 원자: {missing[:5]}")
         elif atom_get is not None and at:
-            p += code_atom_problems(rule, [x for x in (atom_get(a) for a in at) if x])
+            p += fill_code_rule(rule, atom_get)
     atoms = rule.get("atoms")
     if not isinstance(atoms, list) or not atoms:
         p.append("atoms가 없습니다")

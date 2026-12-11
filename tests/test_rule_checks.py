@@ -1,4 +1,4 @@
-"""Regression tests for review items M2 (code rule vs the atoms it cites) and M7 (system boundary lists).
+"""Regression tests for review items M2/K3 (code rule from the atoms it cites) and M7 (system boundary lists).
 
 Synthetic atoms and rules: they show the deterministic checks hold on these cases only.
 """
@@ -10,59 +10,112 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from rulekit import boundary as B, rules as R  # noqa: E402
+from rulekit import boundary as B, codeatoms, rules as R  # noqa: E402
 
 
-def atom(op, literals=(), constants=None):
-    a = {"id": "x", "op": op, "literals": list(literals)}
-    if constants:
-        a["constants"] = constants
-    return a
+JAVA = b"""
+class Elig {
+    static final long LIMIT = 3044848L;
+    void f(long income, long limit, int age, String code) {
+        if (income < limit) { ok(); } else { no(); }
+        if (age > 65 && income <= 3044848) { ok(); } else { no(); }
+        if (age >= 65 || code.equals("Y")) { ok(); }
+        if (!(income > LIMIT)) { ok(); }
+        boolean big = 300 < income;
+    }
+}
+"""
 
 
-def rule(*atoms):
-    return {"rule_id": "C-1", "stage": "code", "atoms": list(atoms)}
+def scanned():
+    return {a["text"]: a for a in codeatoms.scan_java(JAVA, "Elig.java")["atoms"]}
+
+
+def code_rule(*atoms):
+    ids = [a["code_atom"] for a in atoms]
+    return {"rule_id": "C-1", "stage": "code", "atoms": [dict(a) for a in atoms], "source": {"atoms": ids}}
 
 
 class CodeAtomTest(unittest.TestCase):
-    def probs(self, r, cited):
-        return R.code_atom_problems(r, cited)
+    """Re-review K3: one code atom per rule condition; the tool reads op, negation and value from it."""
 
-    def test_same_or_mirrored_comparison(self):
-        self.assertEqual(self.probs(rule({"op": "<", "value_ref": {"kind": "item"}}), [atom("<")]), [])
-        self.assertEqual(self.probs(rule({"op": ">", "value_ref": {"kind": "item"}}), [atom("<")]), [])  # limit > income
-        self.assertTrue(self.probs(rule({"op": "<=", "value_ref": {"kind": "item"}}), [atom("<")]))
+    def setUp(self):
+        self.a = scanned()
+        self.get = {a["id"]: a for a in self.a.values()}.get
 
-    def test_negated_branch_must_say_so(self):
-        r = rule({"op": ">=", "value_ref": {"kind": "item"}})
-        self.assertTrue(self.probs(r, [atom("<")]))
-        r["atoms"][0]["code_form"] = "negated"
-        self.assertEqual(self.probs(r, [atom("<")]), [])
+    def fill(self, **ra):
+        r = code_rule(ra)
+        return R.fill_code_rule(r, self.get), r["atoms"][0]
+
+    def cite(self, text, side="left", branch="then", **more):
+        return dict(code_atom=self.a[text]["id"], code_side=side, code_branch=branch, item="STD:T001", **more)
+
+    def test_op_comes_from_the_atom_and_its_side(self):
+        p, a = self.fill(**self.cite("income < limit", value_ref={"kind": "item", "item": "STD:T002"}))
+        self.assertEqual((p, a["op"]), ([], "<"))
+        p, a = self.fill(**self.cite("income < limit", side="right", value_ref={"kind": "item", "item": "STD:T002"}))
+        self.assertEqual((p, a["op"]), ([], ">"))  # the rule's item is 'limit': limit > income
+        p, _ = self.fill(**self.cite("income < limit", op="<=", value_ref={"kind": "item", "item": "STD:T002"}))
+        self.assertIn("도구가 원자에서 읽은 비교는 <", p[0])
+
+    def test_negation_is_read_from_the_tree(self):
+        p, a = self.fill(**self.cite("income < limit", branch="else", value_ref={"kind": "item", "item": "STD:T002"}))
+        self.assertEqual((p, a["op"]), ([], ">="))
+        self.a["income > LIMIT"]["constants"] = {"LIMIT": "3044848"}  # what link() adds from the static final field
+        p, a = self.fill(**self.cite("income > LIMIT", branch="then"))
+        self.assertEqual((p, a["op"], a["value"]), ([], "<=", "3044848"))  # !(income > LIMIT)
+        p, _ = self.fill(**self.cite("income < limit", branch="else", code_form="as_written",
+                                     value_ref={"kind": "item", "item": "STD:T002"}))
+        self.assertTrue(any("code_form" in x for x in p))
+
+    def test_a_joined_condition_does_not_decide_one_atom_in_every_branch(self):
+        p, a = self.fill(**self.cite("age > 65", value=65))
+        self.assertEqual((p, a["op"]), ([], ">"))  # && in then: each part holds
+        p, _ = self.fill(**self.cite("age > 65", branch="else", value=65))
+        self.assertIn("혼자 정해지지 않습니다", p[0])  # else of &&: not age>65 OR not income<=...
+        p, _ = self.fill(**self.cite("age >= 65", value=65))
+        self.assertIn("혼자 정해지지 않습니다", p[0])  # then of ||
+
+    def test_the_k3_bypass_is_refused(self):
+        # 1a42ca3 let a rule '연령 >= 65' cite both atoms of 'age > 65 && income <= 3044848' and pass
+        both = [self.a["age > 65"]["id"], self.a["income <= 3044848"]["id"]]
+        r = {"rule_id": "C-1", "stage": "code", "source": {"atoms": both},
+             "atoms": [{"item": "STD:T003", "op": ">=", "value": 65, "code_atom": both[0], "code_side": "left",
+                        "code_branch": "then"}]}
+        self.assertIn("도구가 원자에서 읽은 비교는 >", R.fill_code_rule(r, self.get)[0])
+        r["atoms"].append(dict(r["atoms"][0], op=None))
+        self.assertTrue(any("같은 원자" in x for x in R.fill_code_rule(r, self.get)))
+        r = {"rule_id": "C-1", "stage": "code", "source": {"atoms": both}, "atoms": [{"item": "STD:T003", "op": ">="}]}
+        self.assertIn("code_atom", R.fill_code_rule(r, self.get)[0])
+
+    def test_value_comes_from_a_literal_or_constant(self):
+        p, a = self.fill(**self.cite("income <= 3044848"))
+        self.assertEqual((p, a["value"]), ([], 3044848))
+        p, _ = self.fill(**self.cite("income <= 3044848", value=3000000))
+        self.assertIn("원자의 literal은(는) 3044848", p[0])
+        p, _ = self.fill(**self.cite("income <= 3044848", value=304.4848, unit="만원"))
+        self.assertEqual(p, [])
+        p, a = self.fill(**self.cite("300 < income", side="right"))
+        self.assertEqual((p, a["op"], a["value"]), ([], ">", 300))
+
+    def test_a_variable_needs_value_ref(self):
+        p, _ = self.fill(**self.cite("income < limit"))
+        self.assertIn("value_ref", p[0])
+        p, _ = self.fill(**self.cite("income < limit", value=3044848))
+        self.assertIn("value_ref", p[0])
+        p, _ = self.fill(**self.cite("income <= 3044848", value_ref={"kind": "item", "item": "STD:T002"}))
+        self.assertIn("value_ref가 아니라 value", p[0])
 
     def test_equality_and_membership(self):
-        self.assertEqual(self.probs(rule({"op": "=", "value": "Y"}), [atom("==", ["Y"])]), [])
-        self.assertEqual(self.probs(rule({"op": "in", "value": ["01", "02"]}), [atom("contains", ["01", "02"])]), [])
-        self.assertTrue(self.probs(rule({"op": "<", "value_ref": {"kind": "item"}}), [atom("==")]))
-
-    def test_between_needs_two_bounds(self):
-        r = rule({"op": "between", "value": "VALID_FROM~VALID_UNTIL"})
-        self.assertTrue(self.probs(r, [atom("<=")]))
-        self.assertEqual(self.probs(r, [atom("<="), atom(">")]), [])
-        self.assertEqual(self.probs(r, [atom("BETWEEN")]), [])
-
-    def test_literal_value_must_be_in_the_code(self):
-        self.assertEqual(self.probs(rule({"op": "<=", "value": 3044848}), [atom("<=", ["3044848"])]), [])
-        self.assertEqual(self.probs(rule({"op": "<=", "value": 3044848}),
-                                    [atom("<=", [], {"LIMIT": "3_044_848".replace("_", "")})]), [])
-        msg = self.probs(rule({"op": "<=", "value": 3000000}), [atom("<=", ["3044848"])])
-        self.assertIn("리터럴·상수에 없습니다", msg[0])
-        self.assertEqual(self.probs(rule({"op": "<=", "value": 300, "unit": "만원"}), [atom("<=", ["3000000"])]), [])
-        self.assertEqual(self.probs(rule({"op": ">=", "value": 30, "unit": "%"}), [atom(">=", ["0.3"])]), [])
-        self.assertTrue(self.probs(rule({"op": "=", "value": "N"}), [atom("==", ["Y"])]))
-
-    def test_value_ref_is_not_a_literal_claim(self):
-        self.assertEqual(self.probs(rule({"op": "<", "value_ref": {"kind": "db", "table": "T", "column": "C"}}),
-                                    [atom("<")]), [])
+        p, a = self.fill(**self.cite('code.equals("Y")', branch="then"))
+        self.assertIn("혼자 정해지지 않습니다", p[0])  # it is OR-joined in the fixture
+        atoms = codeatoms.scan_java(b'class A{ static final java.util.List<String> CODES = java.util.List.of("01","02");'
+                                    b' void f(String c){ if (CODES.contains(c)) { ok(); } } }', "A.java")["atoms"]
+        con = next(a for a in atoms if a["op"] == "contains")
+        con["constants"] = {"CODES": ["01", "02"]}
+        r = code_rule({"code_atom": con["id"], "code_side": "left", "code_branch": "then", "item": "STD:T009"})
+        self.assertEqual(R.fill_code_rule(r, {con["id"]: con}.get), [])
+        self.assertEqual((r["atoms"][0]["op"], r["atoms"][0]["value"]), ("in", ["01", "02"]))
 
 
 class BoundaryListTest(unittest.TestCase):

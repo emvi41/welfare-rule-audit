@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-4"
+PARSER_VERSION = "atoms-5"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -44,14 +44,20 @@ BIG_ARITH = {"multiply", "divide", "setScale", "subtract", "add", "remainder", "
 _STATIC_UTIL = re.compile(r"^(?:[a-z_]\w*\.)*[A-Z]\w*$")
 MAPPING_ANNOTATIONS = {"RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"}
 
+# Each pattern is matched against ONE comparison (a sub-condition), never a whole joined expression: a test like
+# "age != null and age >= 65" is a null check and a business condition, and stays business (review M3).
+_NULLISH = r"(?:null|undefined|''|\"\")"
 _TECH_PATTERNS = [
-    (re.compile(r"(^|\W)null(\W|$)"), "null 확인"),
-    (re.compile(r"\b(isEmpty|isBlank|isNotEmpty|isNotBlank|hasText|hasLength)\s*\("), "빈 값 확인"),
-    (re.compile(r"\.(size|length)\s*\(?\)?\s*(==|!=|>|<|>=|<=|===|!==)\s*0\b|\b0\s*(==|!=|<|>|<=|>=)\s*\S+\.(size|length)"), "건수 0 확인"),
-    (re.compile(r"\b(isDebugEnabled|isInfoEnabled|isTraceEnabled|log\.|logger\.)"), "로그"),
-    (re.compile(r"\binstanceof\b|\btypeof\b"), "형식 확인"),
-    (re.compile(r"\bundefined\b"), "정의 여부 확인"),
+    (re.compile(rf"^!?\s*\(?\s*[\w$.\[\]()]+\s*(?:==|!=|===|!==|<>)\s*{_NULLISH}\s*\)?$|^{_NULLISH}\s*(?:==|!=|===|!==)\s*\S+$"
+                r"|^\S+\s+IS\s+(?:NOT\s+)?NULL$", re.I), "null 확인"),
+    (re.compile(r"^!?\s*(?:[\w$.]+\.)?(isEmpty|isBlank|isNotEmpty|isNotBlank|hasText|hasLength)\s*\([^()]*\)$"), "빈 값 확인"),
+    (re.compile(r"^\S+\.(size|length)\s*\(?\)?\s*(==|!=|>|<|>=|<=|===|!==)\s*0$|^0\s*(==|!=|<|>|<=|>=)\s*\S+\.(size|length)\s*\(?\)?$"), "건수 0 확인"),
+    (re.compile(r"\b(isDebugEnabled|isInfoEnabled|isTraceEnabled)\b|^\s*(log|logger)\."), "로그"),
+    (re.compile(r"^\S+\s+instanceof\s+\S+$|^typeof\s+\S+\s*(?:==|!=|===|!==)\s*\S+$"), "형식 확인"),
 ]
+# a loop counter compared with a bound that is the collection's own size or a tiny literal is technical; a loop
+# counter compared with anything else (i < maxMonths) may be the business limit and stays business
+_LOOP_BOUND = re.compile(r"^(?:[\w$.]+\.(?:size\(\)|length\(?\)?)|[01]|[\w$]+\.length)$")
 _MAPPER_ID = re.compile(r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)+$")
 _URL = re.compile(r"^/[\w\-./{}]*$|^[\w\-./]+\.(do|action|json|ajax)$")
 
@@ -76,13 +82,69 @@ def _walk(n):
         stack.extend(reversed(x.children))
 
 
-def technical_reason(text: str, loop_vars=()) -> str | None:
+def _logic_parts(text: str) -> list[str]:
+    """The text split at top-level &&, ||, and/or (MyBatis OGNL), outside parentheses and quotes."""
+    out, cur, depth, q, i = [], [], 0, None, 0
+    while i < len(text):
+        ch = text[i]
+        if q:
+            cur.append(ch)
+            if ch == q:
+                q = None
+            i += 1
+            continue
+        if ch in "'\"":
+            q = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if depth == 0:
+            m = re.match(r"&&|\|\||\s(?:and|or|AND|OR)\s", text[i:])
+            if m:
+                out.append("".join(cur))
+                cur = []
+                i += m.end()
+                continue
+        cur.append(ch)
+        i += 1
+    out.append("".join(cur))
+    return [x.strip() for x in out if x.strip()]
+
+
+def _unwrap(t: str) -> str:
+    t = t.strip()
+    while t.startswith("(") and t.endswith(")") and _depth_ok(t[1:-1]):
+        t = t[1:-1].strip()
+    return t
+
+
+def _depth_ok(t: str) -> bool:
+    d = 0
+    for ch in t:
+        d += (ch == "(") - (ch == ")")
+        if d < 0:
+            return False
+    return d == 0
+
+
+def technical_reason(text: str, loop_vars=(), left=None, right=None) -> str | None:
+    """Why a condition carries no business rule, or None. A joined condition is technical only when every
+    part is (review M3); one part is judged by its own operands."""
+    text = _unwrap(text)
+    parts = _logic_parts(text)
+    if len(parts) > 1:
+        whys = [technical_reason(x, loop_vars) for x in parts]
+        return whys[0] if all(whys) else None
+    one = re.sub(r"\s+", " ", text)
     for rx, why in _TECH_PATTERNS:
-        if rx.search(text):
+        if rx.search(one):
             return why
-    for v in loop_vars:
-        if re.match(rf"^\s*{re.escape(v)}\s*(<|<=|>|>=|!=)", text):
-            return "반복 변수"
+    if left is not None and right is not None and (left.strip() in ("null", "undefined") or right.strip() in ("null", "undefined")):
+        return "null 확인"
+    m = re.match(r"^\s*([\w$]+)\s*(<|<=|>|>=|!=)\s*(.+?)\s*$", one)
+    if m and m.group(1) in loop_vars and _LOOP_BOUND.match(m.group(3).strip()):
+        return "반복 변수"
     return None
 
 
@@ -262,6 +324,57 @@ def _context(n) -> str:
     return "other"
 
 
+def _same(a, b) -> bool:
+    return a is not None and b is not None and (a.type, a.start_byte, a.end_byte) == (b.type, b.start_byte, b.end_byte)
+
+
+def _polarity(ops: list[str], target: bool):
+    """Whether the atom holds (True), fails (False) or is not decided (None) when the whole condition is target.
+    ops: the logical operators from the atom outwards ('!', '&&', '||'). Going inwards: '!' flips; '&&' true
+    makes each part true, '&&' false decides nothing about one part; '||' the other way round."""
+    for o in reversed(ops):
+        if o == "!":
+            target = not target
+        elif o == "&&" and not target:
+            return None
+        elif o == "||" and target:
+            return None
+    return target
+
+
+def _line_span(n, line) -> list[int] | None:
+    return [line(n.start_byte), line(max(n.start_byte, n.end_byte - 1))] if n is not None else None
+
+
+def _cond_info(src, n, line) -> dict:
+    """Where a comparison sits in the syntax tree (review K3: negation read from the tree, not claimed):
+    the statement whose condition it is in, the lines of its then/else branches, and whether the atom holds
+    (True), fails (False) or is undecided (None, joined by && or || to other conditions) in each branch."""
+    ops, child, p = [], n, n.parent
+    while p is not None:
+        t = p.type
+        if t == "parenthesized_expression":
+            child, p = p, p.parent
+            continue
+        if t == "unary_expression" and _op(src, p) == "!":
+            ops.append("!")
+            child, p = p, p.parent
+            continue
+        if t == "binary_expression" and _op(src, p) in ("&&", "||"):
+            ops.append(_op(src, p))
+            child, p = p, p.parent
+            continue
+        if t in ("if_statement", "while_statement", "do_statement", "ternary_expression", "for_statement") \
+                and _same(p.child_by_field_name("condition"), child):
+            kind = {"if_statement": "if", "ternary_expression": "ternary"}.get(t, "loop")
+            then = p.child_by_field_name("consequence") or p.child_by_field_name("body")
+            alt = p.child_by_field_name("alternative")
+            return {"kind": kind, "then": _polarity(ops, True), "else": _polarity(ops, False) if alt is not None else None,
+                    "then_lines": _line_span(then, line), "else_lines": _line_span(alt, line), "logic": ops}
+        break
+    return {"kind": "expression", "then": _polarity(ops, True), "else": _polarity(ops, False), "logic": ops}
+
+
 def _identifiers(src, n) -> list[str]:
     ids = []
     for x in _walk(n):
@@ -298,7 +411,9 @@ def _atom(out, src, n, mid, rel, line, kind, op, loop_vars, context=None):
         if left is not None and right is not None:
             atom["left"] = re.sub(r"\s+", " ", _text(src, left))
             atom["right"] = re.sub(r"\s+", " ", _text(src, right))
-    why = technical_reason(text, loop_vars)
+    if kind == "compare":
+        atom["cond"] = _cond_info(src, n, line)
+    why = technical_reason(text, loop_vars, atom.get("left"), atom.get("right"))
     atom["technical"] = bool(why)
     if why:
         atom["technical_reason"] = why
@@ -317,6 +432,7 @@ def _java_equals(src, n, mid, rel, line, out, loop_vars, ignore_case=False):
     _atom(out, src, n, mid, rel, line, "compare", "==", loop_vars)
     out["atoms"][-1]["left"] = re.sub(r"\s+", " ", _text(src, a))
     out["atoms"][-1]["right"] = re.sub(r"\s+", " ", _text(src, b))
+    _retag(out["atoms"][-1], loop_vars)
     if ignore_case:
         out["atoms"][-1]["ignore_case"] = True
 
@@ -329,6 +445,15 @@ def _java_contains(src, n, mid, rel, line, out, loop_vars):
     _atom(out, src, n, mid, rel, line, "compare", "contains", loop_vars)
     out["atoms"][-1]["left"] = re.sub(r"\s+", " ", _text(src, args.named_children[0]))
     out["atoms"][-1]["right"] = re.sub(r"\s+", " ", _text(src, obj))
+    _retag(out["atoms"][-1], loop_vars)
+
+
+def _retag(atom, loop_vars):
+    why = technical_reason(atom["text"], loop_vars, atom.get("left"), atom.get("right"))
+    atom["technical"] = bool(why)
+    atom.pop("technical_reason", None)
+    if why:
+        atom["technical_reason"] = why
 
 
 def _is_big_arith(src, n, name, rtype) -> bool:
@@ -535,8 +660,10 @@ def _mybatis_sql(el) -> tuple[str, list[str]]:
     return "".join(parts), tests
 
 
-def _split_top(expr: str, words=("AND", "OR")) -> list[str]:
-    out, depth, cur, i = [], 0, [], 0
+def _split_top(expr: str, words=("AND", "OR"), joins: list | None = None) -> list[str]:
+    """Top-level parts joined by AND/OR (the AND of 'BETWEEN a AND b' is not a join). joins, when given,
+    receives the joining words found."""
+    out, depth, cur, between = [], 0, [], False
     toks = re.split(r"(\(|\)|'(?:[^']|'')*'|\s+)", expr)
     for t in toks:
         if t is None or t == "":
@@ -545,9 +672,18 @@ def _split_top(expr: str, words=("AND", "OR")) -> list[str]:
             depth += 1
         elif t == ")":
             depth -= 1
-        if depth == 0 and t.strip().upper() in words:
+        w = t.strip().upper()
+        if depth == 0 and w == "BETWEEN":
+            between = True
+        elif depth == 0 and w == "AND" and between:
+            between = False
+            cur.append(t)
+            continue
+        if depth == 0 and w in words:
             out.append("".join(cur).strip())
             cur = []
+            if joins is not None:
+                joins.append(w)
             continue
         cur.append(t)
     out.append("".join(cur).strip())
@@ -575,8 +711,13 @@ def _depths(sql: str) -> list[int]:
 
 
 def _clauses(sql: str) -> list[str]:
+    return [p for p, _ in _clause_items(sql)]
+
+
+def _clause_items(sql: str) -> list[tuple[str, bool]]:
     """Predicate texts of WHERE / ON / HAVING clauses, each at its own parenthesis depth: a sub-query's WHERE is
-    its own clause, and the outer clause runs past the sub-query to its own end (review C2)."""
+    its own clause, and the outer clause runs past the sub-query to its own end (review C2). With each, whether
+    its clause joins predicates with OR at the top (then one predicate alone does not decide the row)."""
     depth = _depths(sql)
     stops = [(m.start(), m.end()) for m in _CLAUSE_STOP.finditer(sql)]
     preds = []
@@ -593,10 +734,12 @@ def _clauses(sql: str) -> list[str]:
             if i <= a < end and depth[a] == d and a != m.start():
                 end = a
                 break
-        for p in _split_top(sql[i:end]):
+        joins: list = []
+        parts = _split_top(sql[i:end], joins=joins)
+        for p in parts:
             p = re.sub(r"\s+", " ", p).strip()
             if p and p.upper() not in ("1=1",) and re.search(r"[<>=!]|\bIN\b|\bLIKE\b|\bBETWEEN\b|\bIS\b|\bEXISTS\b", p, re.I):
-                preds.append(p)
+                preds.append((p, "OR" in joins))
     return preds
 
 
@@ -672,12 +815,16 @@ def scan_xml(src: bytes, rel: str) -> dict | None:
                                       "writes": writes, "columns": facts["columns"], "binds": facts["binds"],
                                       "includes": re.findall(r"/\*include ([\w.]+)\*/", sql),
                                       "calls": [c.upper() for c in re.findall(r"\bcall\s+([\w$#.]+)", sql, re.I)]})
-            for i, p in enumerate(_clauses(sql)):
-                _sql_atom(out, rel, ln, node, "sql_predicate", p, i)
+            for i, (p, has_or) in enumerate(_clause_items(sql)):
+                _sql_atom(out, rel, ln, node, "sql_predicate", p, i, or_joined=has_or)
             for i, m in enumerate(re.finditer(r"\bCASE\b.*?\bEND\b|\b(?:DECODE|NVL2?|COALESCE)\s*\([^()]*(?:\([^()]*\)[^()]*)*\)", sql, re.I | re.S)):
                 _sql_atom(out, rel, ln, node, "sql_case", m.group(0), 100 + i)
             for i, t in enumerate(tests):
-                _sql_atom(out, rel, ln, node, "dynamic_condition", t, 200 + i)
+                parts = _logic_parts(t)  # 'age != null and age >= 65': one atom per part (review M3)
+                ors = bool(re.search(r"\|\||\sor\s", t, re.I))
+                for k, part in enumerate(parts):
+                    _sql_atom(out, rel, ln, node, "dynamic_condition", part, 200 + 10 * i + k,
+                              or_joined=ors and len(parts) > 1, test=t)
         return out
     if tag == "screen" or rel.lower().endswith(".clx"):
         out["screen"] = f"screen:{rel}"
@@ -818,13 +965,17 @@ def scan_plsql(src: bytes, rel: str) -> dict:
                                    "entry": "trigger" if kind == "TRIGGER" else None})
         for i, (cs, ce) in enumerate(_plsql_conditions(body)):
             cond = nocomment[a + cs:a + ce]  # same offsets, string literals kept
-            for k, pred in enumerate(_split_top(cond)):
+            joins: list = []
+            preds = _split_top(cond, joins=joins)
+            for k, pred in enumerate(preds):
                 pl = line_of(len(text[:a + cs].encode("utf-8")))
-                _sql_atom(out, rel, pl, nid, "plsql_condition", pred, 1000 * i + k)
+                _sql_atom(out, rel, pl, nid, "plsql_condition", pred, 1000 * i + k, or_joined="OR" in joins,
+                          has_else=bool(re.search(r"\bELSE\b", body[ce:], re.I)) and len(preds) == 1)
         n = 0
         for ss, se in _plsql_statements(body):
-            for p in _clauses(nocomment[a + ss:a + se]):
-                _sql_atom(out, rel, line_of(len(text[:a + ss].encode("utf-8"))), nid, "sql_predicate", p, 5000 + n)
+            for p, has_or in _clause_items(nocomment[a + ss:a + se]):
+                _sql_atom(out, rel, line_of(len(text[:a + ss].encode("utf-8"))), nid, "sql_predicate", p, 5000 + n,
+                          or_joined=has_or)
                 n += 1
     for m in re.finditer(r"job_action\s*=>\s*'([^']+)'", text, re.I):
         action = re.sub(r"^\s*(?:BEGIN\s+)?|;?\s*(?:END;?)?\s*$", "", m.group(1), flags=re.I)
@@ -835,15 +986,38 @@ def scan_plsql(src: bytes, rel: str) -> dict:
     return out
 
 
-def _sql_atom(out, rel, ln, node, kind, text, n):
+_SQL_OP = re.compile(r"(<=|>=|<>|!=|==|=|<|>|\bNOT\s+IN\b|\bIN\b|\bNOT\s+LIKE\b|\bLIKE\b|\bBETWEEN\b|\bIS\s+NOT\b|\bIS\b)", re.I)
+
+
+def _top_op(t: str):
+    """The comparison operator at parenthesis depth 0 (a function call's arguments do not count)."""
+    depth = _depths(t)
+    for m in _SQL_OP.finditer(t):
+        if depth[m.start()] == 0:
+            return m
+    return None
+
+
+def _sql_atom(out, rel, ln, node, kind, text, n, or_joined=False, has_else=False, test=None):
     t = re.sub(r"\s+", " ", text).strip()
-    m = re.search(r"(<=|>=|<>|!=|=|<|>|\bIN\b|\bLIKE\b|\bBETWEEN\b|\bIS\s+NOT\b|\bIS\b)", t, re.I)
+    m = _top_op(t)
     facts = sql_facts(t)
+    op = re.sub(r"\s+", " ", m.group(1).upper()) if m else ""
     atom = {"id": f"{rel}:{ln}:{node.split(':', 1)[1]}#{n}", "file": rel, "line": ln, "owner": node, "kind": kind,
-            "op": m.group(1).upper() if m else "", "text": t, "context": kind,
+            "op": {"NOT IN": "NOT_IN"}.get(op, op), "text": t, "context": kind,
             "identifiers": facts["columns"] + facts["binds"],
             "literals": [a or b for a, b in re.findall(r"'([^']*)'|(?<![\w.])(\d+(?:\.\d+)?)\b", t)],
             "binds": facts["binds"]}
+    if m and kind != "sql_case":
+        atom["left"], atom["right"] = t[:m.start()].strip(), t[m.end():].strip()
+        # a WHERE / IF predicate holds for the rows (branch) it lets through, unless OR joins it to others;
+        # the ELSE of a single-predicate PL/SQL IF is its negation
+        atom["cond"] = {"kind": "sql" if kind != "plsql_condition" else "plsql_if",
+                        "then": None if or_joined else True,
+                        "else": False if has_else and not or_joined else None,
+                        "logic": ["||"] if or_joined else []}
+    if test is not None:
+        atom["test"] = test
     why = technical_reason(t) if kind == "dynamic_condition" else _sql_key_reason(t)
     if why:
         atom["technical"], atom["technical_reason"] = True, why
@@ -978,6 +1152,17 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
             progress(i, len(files))
     graph, atoms = link(results)
     errors = {rel: r["error"] for rel, r in results.items() if "error" in r}
+    # technical atoms are not given to Qwen: a fixed sample per reason goes to a person (review M3)
+    tech_counts, by_reason = {}, {}
+    for a in atoms:
+        if a.get("technical"):
+            tech_counts[a["technical_reason"]] = tech_counts.get(a["technical_reason"], 0) + 1
+            by_reason.setdefault(a["technical_reason"], []).append(a)
+    sample = []
+    for why in sorted(by_reason):
+        rows = sorted(by_reason[why], key=lambda a: store.fingerprint(a["id"]))[:TECH_SAMPLE]
+        sample += [{k: a.get(k) for k in ("id", "file", "line", "owner", "kind", "text", "technical_reason")} for a in rows]
+    store.write_jsonl(store.path(work, "code_technical_sample"), sample)
     skipped = {}
     for r in results.values():
         if "skipped" in r:
@@ -991,6 +1176,8 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
                       for e in sorted({r.get("encoding") for r in results.values() if r.get("encoding")})},
         "errors": len(errors), "error_files": dict(list(errors.items())[:100]),
         "atoms": len(atoms), "technical_atoms": sum(1 for a in atoms if a.get("technical")),
+        "technical_by_reason": tech_counts, "technical_sample": f"{store.path(work, 'code_technical_sample').name} "
+                                                             f"({len(sample)}개: 사람이 표본으로 확인)",
         "nodes": len(graph["nodes"]), "edges": len(graph["edges"]),
         "edges_by_name": sum(1 for e in graph["edges"] if e.get("by_name")),
         "calls_to_library_types": graph["link_stats"]["library_calls"],
@@ -1240,6 +1427,7 @@ def link(results: dict) -> tuple[dict, list]:
 
 
 MAX_BY_NAME = 5
+TECH_SAMPLE = 30  # technical atoms per reason in the review sample
 _LIBRARY_RECV = re.compile(r"^(?:[a-z_][\w]*\.)*[A-Z][\w]*$")
 _COMMON_NAMES = {"equals", "get", "set", "toString", "hashCode", "add", "put", "size", "isEmpty", "init", "execute",
                  "run", "close", "valueOf", "length", "append", "contains", "remove", "clear", "iterator", "next"}

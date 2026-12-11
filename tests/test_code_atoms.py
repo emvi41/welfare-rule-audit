@@ -116,9 +116,11 @@ class CodeAtomTest(unittest.TestCase):
 
     def test_a_rule_can_cite_a_constant_list(self):
         cited = [self.atom("CODES.contains")]
-        ok = {"atoms": [{"item": "STD:T009", "op": "in", "value": ["01", "02"]}]}
+        ref = {"code_atom": cited[0]["id"], "code_side": "left", "code_branch": "then"}
+        src = {"atoms": [cited[0]["id"]]}
+        ok = {"atoms": [{"item": "STD:T009", "op": "in", "value": ["01", "02"], **ref}], "source": src}
         self.assertEqual(rules.code_atom_problems(ok, cited), [])
-        bad = {"atoms": [{"item": "STD:T009", "op": "in", "value": ["01", "03"]}]}
+        bad = {"atoms": [{"item": "STD:T009", "op": "in", "value": ["01", "03"], **ref}], "source": src}
         self.assertTrue(rules.code_atom_problems(bad, cited))
 
     def test_mapper_dynamic_where_lower_case_and_namespace(self):

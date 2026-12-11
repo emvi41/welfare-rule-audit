@@ -81,12 +81,16 @@ def c_rules(prj_period):
     return [
         {"rule_id": "C-0001", "stage": "code", "statement": "소득인정액이 가구원수별 기준액 미만이면 소득 요건 충족",
          "rule_type": "ELIGIBILITY",
-         "atoms": [{"item": "STD:T001", "op": "<", "unit": "원",
-                    "value_ref": {"kind": "db", "table": "INCOME_LIMIT", "column": "LIMIT_WON",
-                                  "key": {"HOUSEHOLD_SIZE": {"item": "STD:T002"}}}}],
+         "atoms": [{"item": "STD:T001", "code_atom": SERVICE_ATOM, "code_side": "left", "code_branch": "then",
+                    "unit": "원", "value_ref": {"kind": "db", "table": "INCOME_LIMIT", "column": "LIMIT_WON",
+                                               "key": {"HOUSEHOLD_SIZE": {"item": "STD:T002"}}}}],
          "effect": {"item": "STD:T004", "value": "충족"}, "source": {"atoms": [SERVICE_ATOM]}},
         {"rule_id": "C-0002", "stage": "code", "statement": "결정일이 기준의 적용 기간 안에 있는 기준액만 쓴다",
-         "rule_type": "VALIDATION", "atoms": [{"item": prj_period, "op": "between", "value": "VALID_FROM~VALID_UNTIL"}],
+         "rule_type": "VALIDATION",
+         "atoms": [{"item": prj_period, "code_atom": VALID_ATOMS[0], "code_side": "right", "code_branch": "then",
+                    "value_ref": {"kind": "db", "table": "INCOME_LIMIT", "column": "VALID_FROM"}},
+                   {"item": prj_period, "code_atom": VALID_ATOMS[1], "code_side": "right", "code_branch": "then",
+                    "value_ref": {"kind": "db", "table": "INCOME_LIMIT", "column": "VALID_UNTIL"}}],
          "source": {"atoms": VALID_ATOMS}},
     ]
 
@@ -375,7 +379,7 @@ class CompareTest(Base):
         # the code says '<': a code rule that says '<=' is refused before any comparison (review M2)
         r = api.rules_put(self.work, [rows[0]])
         self.assertFalse(r["ok"])
-        self.assertIn("인용한 원자의 비교", r["problems"][0]["problem"])
+        self.assertIn("도구가 원자에서 읽은 비교는 <", r["problems"][0]["problem"])
         store.write_jsonl(store.path(self.work, "code_rules"), rows)
         self.assertFalse(compare.run(self.work)["ok"])  # the stored rule fails rules_check: no comparison
         # the same rule over code that really says '<=' matches
@@ -388,6 +392,7 @@ class CompareTest(Base):
         atom = next(a["id"] for a in store.read_jsonl(store.path(self.work, "code_atoms"))
                     if a.get("text") == "recognizedIncome <= limit")
         rows[0]["source"] = {"atoms": [atom]}
+        rows[0]["atoms"][0]["code_atom"] = atom
         self.assertTrue(api.rules_put(self.work, [rows[0]])["ok"])
         api.code_scope(self.work, entries=["Income.clx"], terms=["STD:T001"])
         self.assertTrue(api.code_mark(self.work, [{"atom": DATE_KEY_ATOM, "reason": "결과 행을 찾는 결정일자 키"}])["ok"])

@@ -21,6 +21,7 @@ LAYOUT = {
     "page_confirmations": "guideline/page_confirmations.jsonl",
     "guideline_assign_stale": "guideline/assignments.stale.jsonl",
     "code_atoms": "code/atoms.jsonl",
+    "code_technical_sample": "code/technical_sample.jsonl",
     "code_graph": "code/graph.json",
     "code_cache": "code/cache",
     "code_scope": "code/scope.json",
