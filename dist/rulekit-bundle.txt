@@ -7841,6 +7841,732 @@ if __name__ == "__main__":
 #|단계별로 채운다: M0 측정 틀(`metrics`), M1 IR·정규형·상자 대수·SQL 참·거짓 쌍·주체·상태 치환·판정·기준 구현.
 #|코퍼스 시험은 `corpus_runner.run(layer, input)`을 부른다(M1에서 생김). 그 전에는 코퍼스 사례가 예상 실패다.
 #|"""
+#@FILE rulekit/engine/ir.py 873f7a3cf6823d797fbc98f0285c6894e846661aa5b8296bc1ac48c90d17590a
+#|"""공통 규칙 표현 IR-1(설계도 4.8판 §6, §9.7).
+#|
+#|- 조건식: 술어(`Pred`), 존재(`Exists`), 인원(`Count`), 미분류 원자(`Atom`), 논리(`And`·`Or`·`Not`), 상수(`TRUE`·`FALSE`).
+#|- 규칙(`Rule`), 효과(`Effect`), 용어 형식(`TermDef`), 상태 쓰기·이탈 경로(`StatePath`), 출처와 행 결속(`Origin`·`RowBinding`).
+#|- JSON 왕복: `cond_from_json`·`cond_to_json`, `Rule.from_dict`·`Rule.to_dict`, `StatePath.from_dict`·`StatePath.to_dict`.
+#|
+#|값 없음(⊥)은 파이썬에서 `BOTTOM`, JSON 값 목록 안에서 `null`이다.
+#|이 모듈은 형식과 검사만 맡는다. 정규형은 `normal`, 상자 대수는 `box`, 의미 계산은 뒤 단계 모듈이다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import hashlib
+#|import json
+#|import re
+#|from dataclasses import dataclass, field
+#|from typing import Any, Iterable
+#|
+#|IR_VERSION = 1
+#|
+#|KINDS = ("ELIGIBILITY", "EXCLUSION", "CALCULATION", "PARAMETER", "LIMIT", "DEADLINE", "STATE_TRANSITION",
+#|         "PROCEDURE", "DOCUMENT", "NOTIFICATION", "VALIDATION", "DEFINITION", "REFERENCE", "INFO")
+#|ROLES = ("GRANT", "REQUIRE", "EXCLUDE", "SET", "EXCEPTION")
+#|SIDES = ("guide", "code")
+#|TARGETS = ("SYSTEM", "PARTIAL", "MANUAL", "EXTERNAL", "INFO")
+#|STAGES = ("APPLY", "INVESTIGATE", "DECIDE", "PAY", "CHANGE", "SUSPEND", "RECOVER", "MANAGE")
+#|STATUSES = ("draft", "validated", "confirmed")
+#|EFFECT_TYPES = ("decide", "assign", "compute", "transition", "require", "notify", "reject")
+#|ATOM_KINDS = ("unknown", "choice", "context", "row", "timing")
+#|OPS = ("=", "!=", "<", "<=", ">", ">=", "in", "not_in", "between", "is_null", "not_null", "like")
+#|CMP_OPS = ("=", "!=", "<", "<=", ">", ">=")
+#|DOMAINS = ("int", "decimal", "money", "date", "code", "bool", "str")
+#|CATEGORIES = ("business", "procedure", "technical", "permission")
+#|PATH_ACTIONS = ("write", "delete", "end_current")
+#|PATH_VIA = ("const", "expr", "default", "trigger", "choice")
+#|CURRENT_MODES = ("new_latest", "same_current", "all_by_key", "filter", "unknown", "none")
+#|ROW_SUBJECTS = ("self", "member", "household")
+#|
+#|_REL = r"rel:[^\s:|]+"
+#|SUBJECT_RE = re.compile(rf"^(self|household|any|all|(any|all):{_REL})$")
+#|EXISTS_RE = re.compile(rf"^exists:({_REL})$")
+#|COUNT_RE = re.compile(rf"^count(:{_REL})?$")
+#|
+#|
+#|class IRError(ValueError):
+#|    """IR 형식 오류. 메시지에 경로(예: `when.and[1].op`)를 넣는다."""
+#|
+#|
+#|class _Bottom:
+#|    """값 없음(⊥). 하나뿐이다."""
+#|    _inst = None
+#|
+#|    def __new__(cls):
+#|        if cls._inst is None:
+#|            cls._inst = super().__new__(cls)
+#|        return cls._inst
+#|
+#|    def __repr__(self):
+#|        return "⊥"
+#|
+#|    def __reduce__(self):
+#|        return (_Bottom, ())
+#|
+#|
+#|BOTTOM = _Bottom()
+#|
+#|
+#|def _v_in(v):
+#|    return BOTTOM if v is None else v
+#|
+#|
+#|def _v_out(v):
+#|    return None if v is BOTTOM else v
+#|
+#|
+#|def _vals_in(vs) -> tuple:
+#|    return tuple(_v_in(v) for v in vs)
+#|
+#|
+#|def _vals_out(vs) -> list:
+#|    return [_v_out(v) for v in vs]
+#|
+#|
+#|def canon_json(obj) -> str:
+#|    """해시·정렬용 표준 JSON(키 정렬, 공백 없음, 한글 그대로). OS와 무관하게 같다."""
+#|    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=_json_default)
+#|
+#|
+#|def _json_default(o):
+#|    if o is BOTTOM:
+#|        return None
+#|    if isinstance(o, (set, frozenset, tuple)):
+#|        return list(o)
+#|    raise TypeError(f"JSON으로 바꿀 수 없음: {type(o).__name__}")
+#|
+#|
+#|def short_hash(obj, prefix: str, n: int = 16) -> str:
+#|    return prefix + hashlib.sha256(canon_json(obj).encode("utf-8")).hexdigest()[:n]
+#|
+#|
+#|_QUOTED = re.compile(r"('(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\")")
+#|
+#|
+#|def normalize_text(text: str) -> str:
+#|    """식 글자의 정규화: 따옴표 밖의 연속 공백을 하나로, 앞뒤 공백 제거. 따옴표 안은 그대로 둔다."""
+#|    parts = _QUOTED.split(text or "")
+#|    out = []
+#|    for i, p in enumerate(parts):
+#|        out.append(p if i % 2 else re.sub(r"\s+", " ", p))
+#|    s = "".join(out).strip()
+#|    # 괄호·쉼표·연산자 둘레 공백은 의미가 없으므로 없앤다(따옴표 밖만).
+#|    parts = _QUOTED.split(s)
+#|    s = "".join(p if i % 2 else re.sub(r"\s*([(),=<>!+*/-])\s*", r"\1", p) for i, p in enumerate(parts))
+#|    return s
+#|
+#|
+#|# ---------------------------------------------------------------- 출처와 행 결속
+#|
+#|@dataclass(frozen=True)
+#|class RowBinding:
+#|    """행 결속 = 행 역할 + 행 선택 술어(§6). 선택 술어는 정규화한 글자의 정렬 집합이다."""
+#|    role: str
+#|    select: tuple = ()
+#|
+#|    def __post_init__(self):
+#|        if not isinstance(self.role, str) or not self.role:
+#|            raise IRError("row.role: 빈 값")
+#|        sel = tuple(sorted({normalize_text(s) for s in self.select if normalize_text(s)}))
+#|        object.__setattr__(self, "select", sel)
+#|
+#|    def to_json(self):
+#|        return {"role": self.role, "select": list(self.select)}
+#|
+#|    @classmethod
+#|    def from_json(cls, d, path="row"):
+#|        if not isinstance(d, dict) or "role" not in d:
+#|            raise IRError(f"{path}: role이 필요함")
+#|        sel = d.get("select", [])
+#|        if not isinstance(sel, list) or not all(isinstance(s, str) for s in sel):
+#|            raise IRError(f"{path}.select: 글자 목록이어야 함")
+#|        return cls(d["role"], tuple(sel))
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Origin:
+#|    """데이터 흐름 출처: 원천(화면 데이터셋 컬럼, 요청 매개변수 출처, 테이블 컬럼) + 행 결속."""
+#|    source: str
+#|    row: RowBinding | None = None
+#|
+#|    def __post_init__(self):
+#|        if not isinstance(self.source, str) or not self.source.strip():
+#|            raise IRError("origin.source: 빈 값")
+#|
+#|    def to_json(self):
+#|        d = {"source": self.source}
+#|        if self.row is not None:
+#|            d["row"] = self.row.to_json()
+#|        return d
+#|
+#|    @classmethod
+#|    def from_json(cls, d, path="origin"):
+#|        if not isinstance(d, dict) or "source" not in d:
+#|            raise IRError(f"{path}: source가 필요함")
+#|        row = RowBinding.from_json(d["row"], path + ".row") if d.get("row") is not None else None
+#|        return cls(d["source"], row)
+#|
+#|
+#|# ---------------------------------------------------------------- 조건식
+#|
+#|class Cond:
+#|    """조건식의 공통 바탕. 모든 하위 클래스는 불변이고 해시할 수 있다."""
+#|    __slots__ = ()
+#|
+#|    def key(self) -> str:
+#|        """정렬·비교용 표준 글자."""
+#|        return canon_json(cond_to_json(self))
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Const(Cond):
+#|    value: bool
+#|
+#|
+#|TRUE = Const(True)
+#|FALSE = Const(False)
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Pred(Cond):
+#|    """술어: (용어 ID, 주체) op 값. `ref`는 값 표 ID(정규형 3에서 펼침). `unit`은 값의 단위(없으면 용어 단위)."""
+#|    term: str
+#|    subject: str
+#|    op: str
+#|    value: Any = None
+#|    ref: str | None = None
+#|    unit: str | None = None
+#|
+#|    def __post_init__(self):
+#|        if not isinstance(self.term, str) or not self.term:
+#|            raise IRError("pred.term: 빈 값")
+#|        if not SUBJECT_RE.match(self.subject or ""):
+#|            raise IRError(f"pred.subject: 알 수 없는 주체 {self.subject!r}")
+#|        if self.op not in OPS:
+#|            raise IRError(f"pred.op: 알 수 없는 비교어 {self.op!r}")
+#|        v = self.value
+#|        if isinstance(v, list):
+#|            v = tuple(_vals_in(v))
+#|            object.__setattr__(self, "value", v)
+#|        if self.op in ("is_null", "not_null"):
+#|            if v is not None or self.ref is not None:
+#|                raise IRError("pred: is_null·not_null에는 값이 없음")
+#|        elif self.ref is not None:
+#|            if v is not None:
+#|                raise IRError("pred: value와 ref를 함께 쓸 수 없음")
+#|            if self.op not in CMP_OPS:
+#|                raise IRError("pred: ref는 비교어(=,!=,<,<=,>,>=)에만 씀")
+#|        elif self.op in ("in", "not_in"):
+#|            if not isinstance(v, tuple) or not v:
+#|                raise IRError("pred: in·not_in 값은 빈 목록이 아니어야 함")
+#|        elif self.op == "between":
+#|            if not isinstance(v, tuple) or len(v) != 2:
+#|                raise IRError("pred: between 값은 [하한, 상한]")
+#|        elif v is None or isinstance(v, tuple):
+#|            raise IRError(f"pred: {self.op}의 값이 없거나 목록임")
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Exists(Cond):
+#|    """관계 코드 c의 가구원이 있음(`exists:rel:c`)."""
+#|    rel: str
+#|
+#|    def __post_init__(self):
+#|        if not re.match(rf"^{_REL}$", self.rel or ""):
+#|            raise IRError(f"exists: 관계는 rel:c 형식 {self.rel!r}")
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Count(Cond):
+#|    """인원 술어: `count`, `count|φ`, `count:rel:c`, `count:rel:c|φ`. φ(`where`)는 가구원 한 사람에 대한 단일 술어(주체 self)다."""
+#|    op: str
+#|    value: int
+#|    rel: str | None = None
+#|    where: Pred | None = None
+#|
+#|    def __post_init__(self):
+#|        if self.op not in CMP_OPS:
+#|            raise IRError(f"count.op: {self.op!r}")
+#|        if isinstance(self.value, bool) or not isinstance(self.value, int):
+#|            raise IRError("count.value: 정수여야 함")
+#|        if self.rel is not None and not re.match(rf"^{_REL}$", self.rel):
+#|            raise IRError(f"count.rel: {self.rel!r}")
+#|        if self.where is not None and (not isinstance(self.where, Pred) or self.where.subject != "self"):
+#|            raise IRError("count.where: 주체가 self인 단일 술어여야 함(그 가구원 자신)")
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Atom(Cond):
+#|    """미분류 원자(opaque, §6·§10.0.6). ID는 정규화한 식 + 출처(행 결속 포함)로 만들고, 출처가 없으면 위치로 만든다."""
+#|    kind: str
+#|    text: str = ""
+#|    origin: Origin | None = None
+#|    site: str | None = None
+#|    id: str = ""
+#|    side: str | None = None
+#|
+#|    def __post_init__(self):
+#|        if self.kind not in ATOM_KINDS:
+#|            raise IRError(f"opaque.kind: {self.kind!r}")
+#|        if self.side is not None and self.side not in SIDES:
+#|            raise IRError(f"opaque.side: {self.side!r}")
+#|        if not self.id:
+#|            if self.origin is None and not self.site:
+#|                raise IRError("opaque: id·출처·위치 중 하나가 필요함")
+#|            object.__setattr__(self, "id", atom_id(self.kind, self.text, self.origin, self.site, self.side))
+#|
+#|    @property
+#|    def by_site(self) -> bool:
+#|        """출처를 몰라 위치로 ID를 정한 원자. 중복 제거에서 합치지 않는다(§9.8)."""
+#|        return self.origin is None
+#|
+#|
+#|def atom_id(kind: str, text: str, origin: Origin | None, site: str | None, side: str | None = None) -> str:
+#|    """원자 ID. 같은 글자라도 출처(행 결속 포함)가 다르면 다르다. 지침 원자와 코드 원자는 다르다(§10.0.6)."""
+#|    basis = {"k": kind, "t": normalize_text(text), "s": side}
+#|    if origin is not None:
+#|        basis["o"] = origin.to_json()
+#|    else:
+#|        basis["site"] = site
+#|    return short_hash(basis, "U-")
+#|
+#|
+#|@dataclass(frozen=True)
+#|class And(Cond):
+#|    items: tuple
+#|
+#|    def __post_init__(self):
+#|        object.__setattr__(self, "items", tuple(self.items))
+#|        for it in self.items:
+#|            if not isinstance(it, Cond):
+#|                raise IRError("and: 조건식이 아닌 항목")
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Or(Cond):
+#|    items: tuple
+#|
+#|    def __post_init__(self):
+#|        object.__setattr__(self, "items", tuple(self.items))
+#|        for it in self.items:
+#|            if not isinstance(it, Cond):
+#|                raise IRError("or: 조건식이 아닌 항목")
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Not(Cond):
+#|    item: Cond
+#|
+#|    def __post_init__(self):
+#|        if not isinstance(self.item, Cond):
+#|            raise IRError("not: 조건식이 아님")
+#|
+#|
+#|def cond_from_json(d, path: str = "cond") -> Cond:
+#|    if d is True or d is None:
+#|        return TRUE
+#|    if d is False:
+#|        return FALSE
+#|    if not isinstance(d, dict):
+#|        raise IRError(f"{path}: 조건식은 객체여야 함")
+#|    try:
+#|        if "and" in d:
+#|            return And(tuple(cond_from_json(x, f"{path}.and[{i}]") for i, x in enumerate(_list(d["and"], path))))
+#|        if "or" in d:
+#|            return Or(tuple(cond_from_json(x, f"{path}.or[{i}]") for i, x in enumerate(_list(d["or"], path))))
+#|        if "not" in d:
+#|            return Not(cond_from_json(d["not"], f"{path}.not"))
+#|        if "opaque" in d:
+#|            origin = Origin.from_json(d["origin"], path + ".origin") if d.get("origin") is not None else None
+#|            given = d["opaque"] if isinstance(d["opaque"], str) else ""
+#|            if origin is None and not d.get("site"):
+#|                return Atom(d.get("kind", "unknown"), d.get("text", ""), None, None, given, d.get("side"))
+#|            a = Atom(d.get("kind", "unknown"), d.get("text", ""), origin, d.get("site"), "", d.get("side"))
+#|            if given and given != a.id:
+#|                raise IRError(f"{path}.opaque: 주어진 ID {given}가 출처·위치로 만든 ID {a.id}와 다름")
+#|            return a
+#|        subj = d.get("subject", "")
+#|        m = EXISTS_RE.match(subj)
+#|        if m:
+#|            return Exists(m.group(1))
+#|        m = COUNT_RE.match(subj)
+#|        if m:
+#|            where = cond_from_json(d["where"], path + ".where") if d.get("where") is not None else None
+#|            if where is not None and not isinstance(where, Pred):
+#|                raise IRError(f"{path}.where: 단일 술어여야 함")
+#|            rel = m.group(1)[1:] if m.group(1) else None
+#|            return Count(d.get("op"), d.get("value"), rel, where)
+#|        if "term" in d:
+#|            return Pred(d["term"], subj, d.get("op"), d.get("value"), d.get("ref"), d.get("unit"))
+#|    except IRError as e:
+#|        if str(e).startswith(path):
+#|            raise
+#|        raise IRError(f"{path}: {e}") from None
+#|    raise IRError(f"{path}: 알 수 없는 조건식 {sorted(d)}")
+#|
+#|
+#|def _list(x, path):
+#|    if not isinstance(x, list):
+#|        raise IRError(f"{path}: 목록이어야 함")
+#|    return x
+#|
+#|
+#|def cond_to_json(c: Cond):
+#|    if isinstance(c, Const):
+#|        return c.value
+#|    if isinstance(c, And):
+#|        return {"and": [cond_to_json(x) for x in c.items]}
+#|    if isinstance(c, Or):
+#|        return {"or": [cond_to_json(x) for x in c.items]}
+#|    if isinstance(c, Not):
+#|        return {"not": cond_to_json(c.item)}
+#|    if isinstance(c, Atom):
+#|        d = {"opaque": c.id, "kind": c.kind}
+#|        if c.text:
+#|            d["text"] = c.text
+#|        if c.origin is not None:
+#|            d["origin"] = c.origin.to_json()
+#|        if c.site:
+#|            d["site"] = c.site
+#|        if c.side:
+#|            d["side"] = c.side
+#|        return d
+#|    if isinstance(c, Exists):
+#|        return {"subject": "exists:" + c.rel}
+#|    if isinstance(c, Count):
+#|        d = {"subject": "count" + (":" + c.rel if c.rel else ""), "op": c.op, "value": c.value}
+#|        if c.where is not None:
+#|            d["where"] = cond_to_json(c.where)
+#|        return d
+#|    if isinstance(c, Pred):
+#|        d = {"term": c.term, "subject": c.subject, "op": c.op}
+#|        if c.value is not None:
+#|            d["value"] = _vals_out(c.value) if isinstance(c.value, tuple) else c.value
+#|        if c.ref is not None:
+#|            d["ref"] = c.ref
+#|        if c.unit is not None:
+#|            d["unit"] = c.unit
+#|        return d
+#|    raise IRError(f"알 수 없는 조건식 {type(c).__name__}")
+#|
+#|
+#|def walk(c: Cond) -> Iterable[Cond]:
+#|    """조건식의 모든 마디(자기 포함, 앞 순서)."""
+#|    stack = [c]
+#|    while stack:
+#|        x = stack.pop()
+#|        yield x
+#|        if isinstance(x, (And, Or)):
+#|            stack.extend(reversed(x.items))
+#|        elif isinstance(x, Not):
+#|            stack.append(x.item)
+#|        elif isinstance(x, Count) and x.where is not None:
+#|            stack.append(x.where)
+#|
+#|
+#|def atoms(c: Cond) -> list:
+#|    seen, out = set(), []
+#|    for x in walk(c):
+#|        if isinstance(x, Atom) and x.id not in seen:
+#|            seen.add(x.id)
+#|            out.append(x)
+#|    return out
+#|
+#|
+#|def terms(c: Cond) -> set:
+#|    return {x.term for x in walk(c) if isinstance(x, Pred)}
+#|
+#|
+#|# ---------------------------------------------------------------- 용어 형식
+#|
+#|@dataclass(frozen=True)
+#|class TermDef:
+#|    """용어 형식(§6 끝): 영역, 단위, 비교 정밀도 ε, 코드 그룹(값 목록), 범주, 기본 주체, 값 없음 규칙, 인원 정의."""
+#|    id: str
+#|    domain: str
+#|    unit: str | None = None
+#|    eps: Any = None
+#|    codes: tuple | None = None
+#|    category: str = "business"
+#|    default_subject: str = "self"
+#|    nullable: bool = False
+#|    null_default: Any = None
+#|    has_null_default: bool = False
+#|    count_rels: tuple | None = None
+#|    count_where: Pred | None = None
+#|
+#|    def __post_init__(self):
+#|        if self.domain not in DOMAINS:
+#|            raise IRError(f"term {self.id}: 영역 {self.domain!r}")
+#|        if self.category not in CATEGORIES:
+#|            raise IRError(f"term {self.id}: 범주 {self.category!r}")
+#|        if not SUBJECT_RE.match(self.default_subject):
+#|            raise IRError(f"term {self.id}: 기본 주체 {self.default_subject!r}")
+#|        if self.codes is not None:
+#|            object.__setattr__(self, "codes", tuple(self.codes))
+#|        if self.has_null_default and not self.nullable:
+#|            raise IRError(f"term {self.id}: 값 없음 기본값은 값 없음을 허용하는 용어에만 있음")
+#|
+#|    @classmethod
+#|    def from_dict(cls, d):
+#|        if not isinstance(d, dict) or "id" not in d or "domain" not in d:
+#|            raise IRError("term: id·domain이 필요함")
+#|        null = d.get("null") or {}
+#|        where = cond_from_json(d["count"]["where"], f"term {d['id']}.count.where") \
+#|            if d.get("count", {}).get("where") is not None else None
+#|        return cls(d["id"], d["domain"], d.get("unit"), d.get("eps"), d.get("codes"), d.get("category", "business"),
+#|                   d.get("default_subject", "self"), bool(null.get("nullable", False)), null.get("default"),
+#|                   "default" in null, tuple(d["count"]["rels"]) if d.get("count", {}).get("rels") else None, where)
+#|
+#|    def to_dict(self):
+#|        d = {"id": self.id, "domain": self.domain}
+#|        if self.unit is not None:
+#|            d["unit"] = self.unit
+#|        if self.eps is not None:
+#|            d["eps"] = self.eps
+#|        if self.codes is not None:
+#|            d["codes"] = list(self.codes)
+#|        if self.category != "business":
+#|            d["category"] = self.category
+#|        if self.default_subject != "self":
+#|            d["default_subject"] = self.default_subject
+#|        if self.nullable:
+#|            d["null"] = {"nullable": True}
+#|            if self.has_null_default:
+#|                d["null"]["default"] = self.null_default
+#|        if self.count_rels is not None or self.count_where is not None:
+#|            d["count"] = {}
+#|            if self.count_rels is not None:
+#|                d["count"]["rels"] = list(self.count_rels)
+#|            if self.count_where is not None:
+#|                d["count"]["where"] = cond_to_json(self.count_where)
+#|        return d
+#|
+#|
+#|# ---------------------------------------------------------------- 효과와 규칙
+#|
+#|@dataclass(frozen=True)
+#|class Effect:
+#|    type: str
+#|    term: str | None = None
+#|    value: Any = None
+#|    expr: Any = None
+#|    from_: Any = None
+#|    to: Any = None
+#|
+#|    def __post_init__(self):
+#|        if self.type not in EFFECT_TYPES:
+#|            raise IRError(f"then.type: {self.type!r}")
+#|
+#|    @classmethod
+#|    def from_dict(cls, d, path="then"):
+#|        if not isinstance(d, dict) or "type" not in d:
+#|            raise IRError(f"{path}: type이 필요함")
+#|        try:
+#|            return cls(d["type"], d.get("term"), d.get("value"), d.get("expr"), d.get("from"), d.get("to"))
+#|        except IRError as e:
+#|            raise IRError(f"{path}: {e}") from None
+#|
+#|    def to_dict(self):
+#|        d = {"type": self.type}
+#|        for k, v in (("term", self.term), ("value", self.value), ("expr", self.expr), ("from", self.from_),
+#|                     ("to", self.to)):
+#|            if v is not None:
+#|                d[k] = v
+#|        return d
+#|
+#|
+#|_RULE_ENUMS = {"side": SIDES, "kind": KINDS, "role": ROLES, "status": STATUSES}
+#|
+#|
+#|@dataclass(frozen=True)
+#|class Rule:
+#|    """IR-1 규칙. 조건(`when`, `population`)과 효과(`then`)는 해석한 형태로, 나머지 칸은 검사한 원래 값으로 둔다."""
+#|    id: str
+#|    side: str
+#|    kind: str
+#|    role: str
+#|    when: Cond = TRUE
+#|    population: Cond | None = None
+#|    then: tuple = ()
+#|    data: Any = field(default=None, compare=False, hash=False)
+#|
+#|    @classmethod
+#|    def from_dict(cls, d) -> "Rule":
+#|        if not isinstance(d, dict):
+#|            raise IRError("rule: 객체여야 함")
+#|        for k in ("id", "side", "kind", "role"):
+#|            if k not in d:
+#|                raise IRError(f"rule: {k}가 필요함")
+#|        rid = d["id"]
+#|        if d.get("ir", IR_VERSION) != IR_VERSION:
+#|            raise IRError(f"{rid}.ir: 판 {d.get('ir')!r}은 이 엔진의 {IR_VERSION}판이 아님")
+#|        for k, allowed in _RULE_ENUMS.items():
+#|            if k in d and d[k] not in allowed:
+#|                raise IRError(f"{rid}.{k}: {d[k]!r}")
+#|        if d["role"] == "EXCEPTION" and not d.get("exception_of"):
+#|            raise IRError(f"{rid}: EXCEPTION에는 exception_of(부모 규칙)가 필요함")
+#|        if d.get("specificity", "general") not in ("general", "special"):
+#|            raise IRError(f"{rid}.specificity: {d.get('specificity')!r}")
+#|        tgt = d.get("target")
+#|        if tgt is not None and (not isinstance(tgt, dict) or tgt.get("value") not in TARGETS):
+#|            raise IRError(f"{rid}.target.value: {tgt!r}")
+#|        ctx = d.get("context") or {}
+#|        if ctx.get("stage") is not None and ctx["stage"] not in STAGES:
+#|            raise IRError(f"{rid}.context.stage: {ctx['stage']!r}")
+#|        for vid, v in (d.get("values") or {}).items():
+#|            if not isinstance(v, dict) or not v.get("source"):
+#|                raise IRError(f"{rid}.values.{vid}: source가 필요함(§6)")
+#|        for i, p in enumerate(d.get("premises") or []):
+#|            if not isinstance(p, dict) or not p.get("confirmed_by"):
+#|                raise IRError(f"{rid}.premises[{i}]: confirmed_by가 필요함(§6)")
+#|        when = cond_from_json(d.get("when"), f"{rid}.when")
+#|        pop = cond_from_json(d["population"], f"{rid}.population") if d.get("population") is not None else None
+#|        then = tuple(Effect.from_dict(e, f"{rid}.then[{i}]") for i, e in enumerate(d.get("then") or []))
+#|        side = d["side"]
+#|        when = _stamp_side(when, side)
+#|        if pop is not None:
+#|            pop = _stamp_side(pop, side)
+#|        refs = {x.ref for x in walk(when) if isinstance(x, Pred) and x.ref}
+#|        missing = refs - set((d.get("values") or {}))
+#|        if missing:
+#|            raise IRError(f"{rid}: 값 표 {sorted(missing)}가 values에 없음")
+#|        return cls(rid, side, d["kind"], d["role"], when, pop, then, d)
+#|
+#|    def to_dict(self) -> dict:
+#|        d = dict(self.data) if isinstance(self.data, dict) else {}
+#|        d.update({"id": self.id, "side": self.side, "ir": IR_VERSION, "kind": self.kind, "role": self.role,
+#|                  "when": cond_to_json(self.when)})
+#|        if self.population is not None:
+#|            d["population"] = cond_to_json(self.population)
+#|        else:
+#|            d.pop("population", None)
+#|        d["then"] = [e.to_dict() for e in self.then]
+#|        return d
+#|
+#|    @property
+#|    def values(self) -> dict:
+#|        return (self.data or {}).get("values") or {}
+#|
+#|    @property
+#|    def premises(self) -> list:
+#|        return (self.data or {}).get("premises") or []
+#|
+#|    @property
+#|    def evidence(self) -> dict:
+#|        return (self.data or {}).get("evidence") or {}
+#|
+#|
+#|def _stamp_side(c: Cond, side: str) -> Cond:
+#|    """원자에 규칙의 쪽을 붙인다. 지침 원자와 코드 원자는 같은 글자라도 다른 원자다(§10.0.6)."""
+#|    if isinstance(c, Atom):
+#|        if c.side == side:
+#|            return c
+#|        if c.side is not None:
+#|            raise IRError(f"opaque {c.id}: 원자의 쪽 {c.side}가 규칙의 쪽 {side}와 다름")
+#|        if c.origin is None and not c.site:
+#|            return Atom(c.kind, c.text, None, None, c.id, side)
+#|        return Atom(c.kind, c.text, c.origin, c.site, "", side)
+#|    if isinstance(c, And):
+#|        return And(tuple(_stamp_side(x, side) for x in c.items))
+#|    if isinstance(c, Or):
+#|        return Or(tuple(_stamp_side(x, side) for x in c.items))
+#|    if isinstance(c, Not):
+#|        return Not(_stamp_side(c.item, side))
+#|    return c
+#|
+#|
+#|# ---------------------------------------------------------------- 상태 쓰기·이탈 경로(§9.7)
+#|
+#|@dataclass(frozen=True)
+#|class StatePath:
+#|    """상태 열 S를 바꾸는 코드 경로 하나. 쓰기·이탈 분류는 읽기 값 집합 Σ마다 `substitute`가 한다.
+#|
+#|    - `action`: write(S에 값을 씀, 새 차수 행 삽입 포함), delete(행 삭제), end_current(현재 행에서 뺌: 유효 기간 종료·탈퇴).
+#|    - `values`: 쓰는 값 집합(⊥ 포함 가능). None이면 값 집합을 모름(미해석 쓰기, 관측 값 모두에 계상).
+#|    - `value_origin`: 값이 사람의 선택이면 그 출처(선택 원자를 만듦).
+#|    - `cond`: 경로 조건(원래 상태 조건 제외). `source_state`: 원래 상태 조건의 값 집합(None = 원래 상태를 보지 않음).
+#|    - `keys`: 쓰는 행의 키 열 값 집합(용어 ID → 값 목록, None = 모름). `key_origins`: 모르는 키 값의 출처.
+#|    - `current`: 현재 행 대조(§9.7). mode = new_latest·same_current·all_by_key·filter(현재 행 열 술어 `current_filter`)·unknown·none(현재 행 개념 없음).
+#|    - `row_subject`: 쓰는 행의 사람(self 본인 행, member 가구원 행마다, household 가구 행). member이면 `cond`의 주체 self 술어는 그 행의 사람 m에 대한 것이다.
+#|    - `resolved`: 경로를 해석했는지. False면 치환하지 않는다(단계 간 미해석).
+#|    """
+#|    id: str
+#|    column: str
+#|    action: str = "write"
+#|    values: tuple | None = ()
+#|    value_origin: Origin | None = None
+#|    via: str = "const"
+#|    cond: Cond = TRUE
+#|    source_state: tuple | None = None
+#|    keys: Any = None
+#|    key_origins: Any = None
+#|    current: str = "none"
+#|    current_filter: Cond | None = None
+#|    row_subject: str = "self"
+#|    resolved: bool = True
+#|    sites: tuple = ()
+#|
+#|    def __post_init__(self):
+#|        if self.action not in PATH_ACTIONS:
+#|            raise IRError(f"path {self.id}.action: {self.action!r}")
+#|        if self.via not in PATH_VIA:
+#|            raise IRError(f"path {self.id}.via: {self.via!r}")
+#|        if self.current not in CURRENT_MODES:
+#|            raise IRError(f"path {self.id}.current: {self.current!r}")
+#|        if self.row_subject not in ROW_SUBJECTS:
+#|            raise IRError(f"path {self.id}.row_subject: {self.row_subject!r}")
+#|        if self.values is not None:
+#|            object.__setattr__(self, "values", tuple(_vals_in(self.values)))
+#|        if self.source_state is not None:
+#|            object.__setattr__(self, "source_state", tuple(_vals_in(self.source_state)))
+#|        if self.action == "write" and self.values is not None and not self.values:
+#|            raise IRError(f"path {self.id}: write의 values가 비었음(모르면 null)")
+#|        if self.current == "filter" and self.current_filter is None:
+#|            raise IRError(f"path {self.id}: current=filter에는 current_filter가 필요함")
+#|        keys = self.keys or {}
+#|        frozen = tuple(sorted((k, None if v is None else tuple(_vals_in(v))) for k, v in dict(keys).items()))
+#|        object.__setattr__(self, "keys", frozen)
+#|        ko = self.key_origins or {}
+#|        object.__setattr__(self, "key_origins", tuple(sorted(dict(ko).items(), key=lambda kv: kv[0])))
+#|        object.__setattr__(self, "sites", tuple(self.sites))
+#|
+#|    @property
+#|    def key_map(self) -> dict:
+#|        return dict(self.keys)
+#|
+#|    @classmethod
+#|    def from_dict(cls, d) -> "StatePath":
+#|        if not isinstance(d, dict) or "id" not in d or "column" not in d:
+#|            raise IRError("path: id·column이 필요함")
+#|        pid = d["id"]
+#|        vo = Origin.from_json(d["value_origin"], f"{pid}.value_origin") if d.get("value_origin") else None
+#|        ko = {k: Origin.from_json(v, f"{pid}.key_origins.{k}") for k, v in (d.get("key_origins") or {}).items()}
+#|        cf = cond_from_json(d["current_filter"], f"{pid}.current_filter") if d.get("current_filter") else None
+#|        return cls(pid, d["column"], d.get("action", "write"), d.get("values", []) if "values" in d else (),
+#|                   vo, d.get("via", "const"), _stamp_side(cond_from_json(d.get("cond"), f"{pid}.cond"), "code"),
+#|                   d.get("source_state"), d.get("keys"), ko, d.get("current", "none"), cf,
+#|                   d.get("row_subject", "self"), bool(d.get("resolved", True)), tuple(d.get("sites", [])))
+#|
+#|    def to_dict(self) -> dict:
+#|        d = {"id": self.id, "column": self.column, "action": self.action,
+#|             "values": None if self.values is None else _vals_out(self.values), "via": self.via,
+#|             "cond": cond_to_json(self.cond), "current": self.current, "row_subject": self.row_subject,
+#|             "resolved": self.resolved}
+#|        if self.value_origin is not None:
+#|            d["value_origin"] = self.value_origin.to_json()
+#|        if self.source_state is not None:
+#|            d["source_state"] = _vals_out(self.source_state)
+#|        if self.keys:
+#|            d["keys"] = {k: (None if v is None else _vals_out(v)) for k, v in self.keys}
+#|        if self.key_origins:
+#|            d["key_origins"] = {k: v.to_json() for k, v in self.key_origins}
+#|        if self.current_filter is not None:
+#|            d["current_filter"] = cond_to_json(self.current_filter)
+#|        if self.sites:
+#|            d["sites"] = list(self.sites)
+#|        return d
 #@FILE rulekit/engine/metrics.py e71a4c02a3de3b377d7852618d770b0a7f424127a1b3746c53adb1a7f4e3ef2d
 #|"""측정 틀(설계도 §10.4, §13.4, §13.5, §18 M0-c).
 #|
@@ -7906,6 +8632,546 @@ if __name__ == "__main__":
 #|        if r["verdict"] == MATCH and r.get("approximations") and not r.get("warnings"):
 #|            bad.append(r)
 #|    return bad
+#@FILE rulekit/engine/normal.py 28fa2d7c4bf50fc9b4e1937e1d5b37a64fa57542731f733217b57345b8fe7a12
+#|"""정규형(설계도 4.8판 §6 정규형 1~5·7)과 증명 동치 병합(§9.8).
+#|
+#|- 1 단위: `to_base_units`
+#|- 2 술어 정규화: `normalize_pred`(정수 `> k` → `>= k+1`, between → 두 술어, 코드 `!=` → `not_in`, 부정 밀어 넣기)
+#|- 3 값 표 펼치기: `expand_values`(열린 키는 상한까지, 넘는 구간은 표본 표시)
+#|- 4 파생 용어 펼치기: `expand_derived`(참거짓 정의만. 산식 정의는 펼치지 않음, §7.3)
+#|- 5 DNF: `dnf`(절 수 상한을 넘으면 표본 표시)
+#|- 7 정렬·해시: `canonical`, `rule_canonical`
+#|- 6(상자)은 `box`가 맡는다. 여기서의 해시는 글자 수준 정규형이고, 상자 동치는 `merge_equivalent`의 `equiv`로 넘긴다.
+#|
+#|부정은 ⊥을 허용하지 않는 용어에서만 비교어를 뒤집는다. ⊥을 허용하는 용어의 `¬(t > k)`는 ⊥을 포함하므로 `t <= k`가 아니다(§10.0.6).
+#|"""
+#|from __future__ import annotations
+#|
+#|import itertools
+#|from dataclasses import dataclass, field
+#|from decimal import Decimal
+#|from typing import Callable
+#|
+#|from .ir import (BOTTOM, And, Atom, Cond, Const, Count, IRError, Not, Or, Pred, Rule, TermDef, canon_json, cond_to_json,
+#|                 short_hash)
+#|
+#|# 기준 단위로 바꾸는 배수. 일반 단위만 둔다(사내 이름 아님). 설정으로 더하거나 바꾼다.
+#|DEFAULT_UNITS = {
+#|    "원": ("원", 1), "천원": ("원", 1000), "만원": ("원", 10000), "백만원": ("원", 1000000), "억원": ("원", 100000000),
+#|    "%": ("%", 1), "퍼센트": ("%", 1),
+#|    "일": ("일", 1), "주": ("일", 7),
+#|    "개월": ("개월", 1), "월": ("개월", 1), "년": ("개월", 12),
+#|    "세": ("세", 1),
+#|}
+#|
+#|NEGATE = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<", "in": "not_in", "not_in": "in",
+#|          "is_null": "not_null", "not_null": "is_null"}
+#|INT_DOMAINS = ("int", "money")  # 날짜는 표기(yyyymmdd 등)에 따라 다음 값이 +1이 아니므로 바꾸지 않는다
+#|
+#|
+#|class NormalError(IRError):
+#|    pass
+#|
+#|
+#|@dataclass
+#|class Limits:
+#|    max_clauses: int = 4096
+#|    open_key_cap: int = 10
+#|
+#|
+#|@dataclass
+#|class Notes:
+#|    """정규화 중 생긴 표시. `sampled`가 참이면 증명이 아니라 표본 비교다(§6 정규형 7)."""
+#|    sampled: bool = False
+#|    reasons: list = field(default_factory=list)
+#|
+#|    def mark(self, reason: str):
+#|        self.sampled = True
+#|        if reason not in self.reasons:
+#|            self.reasons.append(reason)
+#|
+#|
+#|# ---------------------------------------------------------------- 1 단위
+#|
+#|def _num(v):
+#|    if isinstance(v, bool) or v is None or v is BOTTOM:
+#|        return v
+#|    if isinstance(v, (int, Decimal)):
+#|        return v
+#|    if isinstance(v, float):
+#|        return Decimal(repr(v))
+#|    return v
+#|
+#|
+#|def _scale(v, factor):
+#|    v = _num(v)
+#|    if isinstance(v, (int, Decimal)) and not isinstance(v, bool):
+#|        r = v * factor
+#|        if isinstance(r, Decimal) and r == r.to_integral_value():
+#|            return int(r)
+#|        return r
+#|    return v
+#|
+#|
+#|def to_base_units(c: Cond, terms: dict, units: dict | None = None) -> Cond:
+#|    units = DEFAULT_UNITS if units is None else units
+#|
+#|    def conv(p: Pred) -> Pred:
+#|        t = terms.get(p.term)
+#|        src = p.unit or (t.unit if t else None)
+#|        if src is None:
+#|            return p
+#|        if src not in units:
+#|            raise NormalError(f"{p.term}: 모르는 단위 {src!r}(설정 units에 더함)")
+#|        base, factor = units[src]
+#|        if t is not None and t.unit is not None and t.unit in units and units[t.unit][0] != base:
+#|            raise NormalError(f"{p.term}: 단위 {src}와 용어 단위 {t.unit}의 기준이 다름")
+#|        if factor == 1 and p.unit is None:
+#|            return p
+#|        v = p.value
+#|        if isinstance(v, tuple):
+#|            v = tuple(_scale(x, factor) for x in v)
+#|        else:
+#|            v = _scale(v, factor)
+#|        return Pred(p.term, p.subject, p.op, v, p.ref, None)
+#|
+#|    return _map_preds(c, conv)
+#|
+#|
+#|def _map_preds(c: Cond, f: Callable[[Pred], Cond]) -> Cond:
+#|    if isinstance(c, Pred):
+#|        return f(c)
+#|    if isinstance(c, And):
+#|        return And(tuple(_map_preds(x, f) for x in c.items))
+#|    if isinstance(c, Or):
+#|        return Or(tuple(_map_preds(x, f) for x in c.items))
+#|    if isinstance(c, Not):
+#|        return Not(_map_preds(c.item, f))
+#|    if isinstance(c, Count) and c.where is not None:
+#|        w = f(c.where)
+#|        if not isinstance(w, Pred):
+#|            raise NormalError("count.where가 단일 술어가 아니게 됨")
+#|        return Count(c.op, c.value, c.rel, w)
+#|    return c
+#|
+#|
+#|# ---------------------------------------------------------------- 2 술어 정규화
+#|
+#|def _sorted_vals(vals):
+#|    uniq = []
+#|    for v in vals:
+#|        if v not in uniq:
+#|            uniq.append(v)
+#|    return tuple(sorted(uniq, key=lambda v: (v is BOTTOM, type(v).__name__, str(v))))
+#|
+#|
+#|def normalize_pred(p: Pred, t: TermDef | None) -> Cond:
+#|    """술어 하나를 정규화한다. 결과는 술어 또는 술어의 논리식이다."""
+#|    dom = t.domain if t else None
+#|    op, v = p.op, p.value
+#|    if p.ref is not None:
+#|        return p
+#|    if op == "between":
+#|        lo, hi = v
+#|        return And((normalize_pred(Pred(p.term, p.subject, ">=", lo), t),
+#|                    normalize_pred(Pred(p.term, p.subject, "<=", hi), t)))
+#|    if dom == "bool" and op in ("=", "!=") and isinstance(v, bool):
+#|        return Pred(p.term, p.subject, "=", v if op == "=" else (not v))
+#|    if dom == "code":
+#|        if op == "=":
+#|            return Pred(p.term, p.subject, "in", (v,))
+#|        if op == "!=":
+#|            return Pred(p.term, p.subject, "not_in", (v,))
+#|    if op in ("in", "not_in"):
+#|        vals = _sorted_vals(v)
+#|        if t is not None and t.codes is not None:
+#|            bad = [x for x in vals if x not in t.codes]
+#|            if bad:
+#|                raise NormalError(f"{p.term}: 코드 그룹에 없는 값 {bad}")
+#|        if dom == "code" and t is not None and t.codes is not None:
+#|            # 코드 그룹 전체를 덮으면 참·거짓으로 줄이지 않는다(⊥ 처리는 상자 단계). 값 순서만 맞춘다.
+#|            pass
+#|        return Pred(p.term, p.subject, op, vals)
+#|    if dom in INT_DOMAINS and isinstance(v, int) and not isinstance(v, bool):
+#|        if op == ">":
+#|            return Pred(p.term, p.subject, ">=", v + 1)
+#|        if op == "<":
+#|            return Pred(p.term, p.subject, "<=", v - 1)
+#|    if op in ("<", "<=", ">", ">=", "=", "!=") and isinstance(v, float):
+#|        return Pred(p.term, p.subject, op, _num(v))
+#|    return p
+#|
+#|
+#|def _negatable(p: Pred, t: TermDef | None) -> bool:
+#|    """⊥을 허용하지 않는다고 확인된 용어만 비교어를 뒤집을 수 있다. 용어 형식을 모르면 뒤집지 않는다."""
+#|    return t is not None and not t.nullable and p.op in NEGATE and p.ref is None
+#|
+#|
+#|def nnf(c: Cond, terms: dict, neg: bool = False) -> Cond:
+#|    """부정을 잎으로 밀어 넣는다. 뒤집을 수 없는 술어·원자·존재는 `Not(잎)`으로 남긴다."""
+#|    if isinstance(c, Const):
+#|        return Const(c.value != neg)
+#|    if isinstance(c, Not):
+#|        return nnf(c.item, terms, not neg)
+#|    if isinstance(c, And):
+#|        items = tuple(nnf(x, terms, neg) for x in c.items)
+#|        return Or(items) if neg else And(items)
+#|    if isinstance(c, Or):
+#|        items = tuple(nnf(x, terms, neg) for x in c.items)
+#|        return And(items) if neg else Or(items)
+#|    if isinstance(c, Pred):
+#|        t = terms.get(c.term)
+#|        q = normalize_pred(c, t)
+#|        if not isinstance(q, Pred):
+#|            return nnf(q, terms, neg)
+#|        if not neg:
+#|            return q
+#|        if _negatable(q, t):
+#|            return nnf(Pred(q.term, q.subject, NEGATE[q.op], q.value), terms, False)
+#|        return Not(q)
+#|    if isinstance(c, Count):
+#|        w = c.where
+#|        if w is not None:
+#|            wn = normalize_pred(w, terms.get(w.term))
+#|            if not isinstance(wn, Pred):
+#|                raise NormalError(f"count.where {w.term}: 정규화 뒤 단일 술어가 아님(묶음 opaque로 둘 것)")
+#|            w = wn
+#|        op, v = c.op, c.value
+#|        if neg:
+#|            op = NEGATE[op]
+#|        if op == ">":
+#|            op, v = ">=", v + 1
+#|        elif op == "<":
+#|            op, v = "<=", v - 1
+#|        return Count(op, v, c.rel, w)
+#|    return Not(c) if neg else c
+#|
+#|
+#|# ---------------------------------------------------------------- 3 값 표 펼치기
+#|
+#|def expand_values(c: Cond, values: dict, terms: dict, notes: Notes, limits: Limits | None = None,
+#|                  snapshot_max: dict | None = None) -> Cond:
+#|    """`ref` 술어를 키 행마다 (키 같음 ∧ 값 비교)의 OR로 펼친다.
+#|
+#|    값 표: {"keys": [용어...], "value": 용어, "rows": [[키..., 값]], "open_key": {"term", "from", "step"},
+#|    "key_subjects": {용어: 주체}}. 열린 키는 `from`부터 상한(설정, 기본은 DB 스냅샷 최대값과 10 중 큰 값)까지
+#|    마지막 행 값에 `step`씩 더해 펼친다. step이 수가 아니거나 상한 너머 구간은 표본 표시를 한다.
+#|    """
+#|    limits = limits or Limits()
+#|    snapshot_max = snapshot_max or {}
+#|
+#|    def exp(p: Pred) -> Cond:
+#|        if p.ref is None:
+#|            return p
+#|        tbl = values.get(p.ref)
+#|        if tbl is None:
+#|            raise NormalError(f"값 표 {p.ref} 없음")
+#|        keys = list(tbl.get("keys") or [])
+#|        rows = [list(r) for r in tbl.get("rows") or [] if isinstance(r, list)]
+#|        if any(len(r) != len(keys) + 1 for r in rows):
+#|            raise NormalError(f"값 표 {p.ref}: 행의 열 수가 키 수 + 1이 아님")
+#|        ok = tbl.get("open_key")
+#|        if ok:
+#|            rows = _open_rows(p.ref, keys, rows, ok, limits, snapshot_max, notes)
+#|        subj = tbl.get("key_subjects") or {}
+#|        alts = []
+#|        for r in rows:
+#|            parts = []
+#|            for k, kv in zip(keys, r[:-1]):
+#|                t = terms.get(k)
+#|                parts.append(Pred(k, subj.get(k) or (t.default_subject if t else "self"), "=", kv))
+#|            parts.append(Pred(p.term, p.subject, p.op, r[-1]))
+#|            alts.append(And(tuple(parts)))
+#|        if not alts:
+#|            raise NormalError(f"값 표 {p.ref}: 행이 없음")
+#|        return Or(tuple(alts))
+#|
+#|    return _map_preds(c, exp)
+#|
+#|
+#|def _open_rows(ref, keys, rows, ok, limits, snapshot_max, notes):
+#|    kt = ok.get("term")
+#|    if kt not in keys:
+#|        raise NormalError(f"값 표 {ref}: 열린 키 {kt}가 keys에 없음")
+#|    ki = keys.index(kt)
+#|    start = ok.get("from")
+#|    step = ok.get("step")
+#|    cap = max(limits.open_key_cap, int(snapshot_max.get(kt, 0) or 0))
+#|    if not isinstance(step, (int, float, Decimal)) or isinstance(step, bool) or not isinstance(start, int):
+#|        notes.mark(f"값 표 {ref}: 열린 키 산식은 표본 비교")
+#|        return rows
+#|    others = sorted({tuple(r[:ki] + r[ki + 1:-1]) for r in rows})
+#|    out = list(rows)
+#|    for other in others:
+#|        same = [r for r in rows if tuple(r[:ki] + r[ki + 1:-1]) == other]
+#|        base = [r for r in same if r[ki] == start - 1] or [r for r in same if r[ki] == start]
+#|        if not base:
+#|            notes.mark(f"값 표 {ref}: 열린 키 기준 행 없음")
+#|            continue
+#|        b = base[0]
+#|        have = {r[ki] for r in same}
+#|        for n in range(start, cap + 1):
+#|            if n in have:
+#|                continue
+#|            val = _num(b[-1]) + _num(step) * (n - b[ki])
+#|            row = list(b)
+#|            row[ki] = n
+#|            row[-1] = int(val) if isinstance(val, Decimal) and val == val.to_integral_value() else val
+#|            out.append(row)
+#|    notes.mark(f"값 표 {ref}: 열린 키 {cap} 초과 구간은 표본 비교")
+#|    return out
+#|
+#|
+#|# ---------------------------------------------------------------- 4 파생 용어
+#|
+#|def expand_derived(c: Cond, defs: dict, depth: int = 8) -> Cond:
+#|    """참거짓 파생 용어(`T:수급자 = true` → 정의식)를 펼친다. defs: 용어 ID → 정의 조건식(주체 self 기준).
+#|
+#|    정의식의 주체 self 술어는 펼치는 술어의 주체로 옮긴다. any·all 주체의 술어는 펼치지 않는다
+#|    (한 가구원에 대한 여러 술어의 양화는 묶음 opaque여야 하므로, §10.0.6).
+#|    """
+#|    if depth < 0:
+#|        raise NormalError("파생 용어 정의가 순환함")
+#|
+#|    def exp(p: Pred) -> Cond:
+#|        d = defs.get(p.term)
+#|        if d is None or p.op not in ("=", "!=") or not isinstance(p.value, bool):
+#|            return p
+#|        if p.subject.startswith(("any", "all")):
+#|            return p
+#|        body = _resubject(d, p.subject)
+#|        body = expand_derived(body, defs, depth - 1)
+#|        positive = (p.op == "=") == p.value
+#|        return body if positive else Not(body)
+#|
+#|    return _map_preds(c, exp)
+#|
+#|
+#|def _resubject(c: Cond, subject: str) -> Cond:
+#|    def f(p: Pred) -> Cond:
+#|        if p.subject == "self":
+#|            return Pred(p.term, subject, p.op, p.value, p.ref, p.unit)
+#|        return p
+#|    return _map_preds(c, f)
+#|
+#|
+#|# ---------------------------------------------------------------- 5 DNF
+#|
+#|class TooLarge(Exception):
+#|    pass
+#|
+#|
+#|def _lit_key(x: Cond) -> str:
+#|    return x.key()
+#|
+#|
+#|def _contradicts(a: Cond, b: Cond) -> bool:
+#|    return (isinstance(a, Not) and a.item == b) or (isinstance(b, Not) and b.item == a)
+#|
+#|
+#|def dnf(c: Cond, max_clauses: int = 4096) -> list:
+#|    """NNF 조건식을 절(리터럴 frozenset)의 목록으로 펼친다. 빈 목록 = 거짓, [frozenset()] = 참."""
+#|    def go(x):
+#|        if isinstance(x, Const):
+#|            return [frozenset()] if x.value else []
+#|        if isinstance(x, Or):
+#|            out = []
+#|            for it in x.items:
+#|                out.extend(go(it))
+#|                if len(out) > max_clauses:
+#|                    raise TooLarge
+#|            return out
+#|        if isinstance(x, And):
+#|            acc = [frozenset()]
+#|            for it in x.items:
+#|                sub = go(it)
+#|                if len(acc) * len(sub) > max_clauses * 4:
+#|                    raise TooLarge
+#|                acc = [a | s for a, s in itertools.product(acc, sub)]
+#|                acc = simplify(acc)
+#|                if len(acc) > max_clauses:
+#|                    raise TooLarge
+#|            return acc
+#|        return [frozenset((x,))]
+#|    return simplify(go(c))
+#|
+#|
+#|def simplify(clauses: list) -> list:
+#|    """같은 절·모순 절(x ∧ ¬x)을 지우고 흡수(작은 절이 큰 절을 덮음)한다. 글자 수준이고 의미 수준 간소화는 상자가 한다."""
+#|    uniq = []
+#|    seen = set()
+#|    for cl in clauses:
+#|        lits = list(cl)
+#|        if any(_contradicts(a, b) for a, b in itertools.combinations(lits, 2)):
+#|            continue
+#|        if any(isinstance(lt, Const) for lt in lits):
+#|            if any(isinstance(lt, Const) and not lt.value for lt in lits):
+#|                continue
+#|            cl = frozenset(lt for lt in lits if not isinstance(lt, Const))
+#|        if cl in seen:
+#|            continue
+#|        seen.add(cl)
+#|        uniq.append(cl)
+#|    uniq.sort(key=len)
+#|    kept = []
+#|    for cl in uniq:
+#|        if any(k <= cl for k in kept):
+#|            continue
+#|        kept.append(cl)
+#|    return kept
+#|
+#|
+#|# ---------------------------------------------------------------- 7 정렬·해시
+#|
+#|@dataclass
+#|class Canon:
+#|    clauses: list          # 정렬한 절 목록(각 절은 정렬한 리터럴 JSON 목록)
+#|    hash: str
+#|    proof: str             # exact | sampled
+#|    has_opaque: bool
+#|    site_atoms: bool       # 위치로 정한 원자가 있음(합치지 않음, §9.8)
+#|    notes: Notes
+#|
+#|
+#|def normalize(c: Cond, terms: dict, *, values: dict | None = None, defs: dict | None = None,
+#|              units: dict | None = None, limits: Limits | None = None, snapshot_max: dict | None = None,
+#|              notes: Notes | None = None) -> tuple:
+#|    """정규형 1~5를 차례로 적용한다. (절 목록 또는 None, Notes)를 돌려준다. None은 절 수 상한 초과."""
+#|    limits = limits or Limits()
+#|    notes = notes or Notes()
+#|    x = to_base_units(c, terms, units)
+#|    if values:
+#|        x = expand_values(x, values, terms, notes, limits, snapshot_max)
+#|        x = to_base_units(x, terms, units)
+#|    if defs:
+#|        x = expand_derived(x, defs)
+#|    x = nnf(x, terms)
+#|    try:
+#|        return dnf(x, limits.max_clauses), notes
+#|    except TooLarge:
+#|        notes.mark(f"DNF 절 수 상한 {limits.max_clauses} 초과")
+#|        return None, notes
+#|
+#|
+#|def canonical(c: Cond, terms: dict, **kw) -> Canon:
+#|    clauses, notes = normalize(c, terms, **kw)
+#|    lits = [] if clauses is None else [lt for cl in clauses for lt in cl]
+#|    has_op = any(isinstance(lt, Atom) or (isinstance(lt, Not) and isinstance(lt.item, Atom)) for lt in lits)
+#|    site = any((lt if isinstance(lt, Atom) else lt.item).by_site for lt in lits
+#|               if isinstance(lt, Atom) or (isinstance(lt, Not) and isinstance(lt.item, Atom)))
+#|    if clauses is None:
+#|        body = {"raw": cond_to_json(c)}
+#|    else:
+#|        body = sorted(sorted(_lit_key(lt) for lt in cl) for cl in clauses)
+#|    proof = "sampled" if notes.sampled else "exact"
+#|    return Canon(body if clauses is not None else [], short_hash(body, "H-"), proof, has_op, site, notes)
+#|
+#|
+#|def rule_canonical(r: Rule, terms: dict, **kw) -> Canon:
+#|    """규칙 전체의 정규형: 조건(when ∧ population)·효과·전제·쪽·종류·역할을 함께 해시한다."""
+#|    cond = r.when if r.population is None else And((r.population, r.when))
+#|    kw.setdefault("values", r.values)
+#|    cn = canonical(cond, terms, **kw)
+#|    effects = sorted(canon_json(e.to_dict()) for e in r.then)
+#|    premises = sorted(canon_json({k: v for k, v in p.items() if k != "confirmed_by"}) for p in r.premises)
+#|    extra = {k: (r.data or {}).get(k) for k in ("exception_of", "overrides", "specificity", "independent",
+#|                                                 "closed_group", "extends", "depends_on")}
+#|    ctx = (r.data or {}).get("context") or {}
+#|    extra["context"] = {k: ctx.get(k) for k in ("program", "program_level", "stage", "period")}
+#|    body = {"side": r.side, "kind": r.kind, "role": r.role, "cond": cn.hash, "then": effects, "premises": premises,
+#|            "extra": extra}
+#|    return Canon(cn.clauses, short_hash(body, "R-"), cn.proof, cn.has_opaque, cn.site_atoms, cn.notes)
+#|
+#|
+#|def effect_key(r: Rule) -> str:
+#|    """같은 효과·역할 묶음의 열쇠(동치 후보를 찾는 범위)."""
+#|    return canon_json({"side": r.side, "kind": r.kind, "role": r.role,
+#|                       "then": sorted(canon_json(e.to_dict()) for e in r.then)})
+#|
+#|
+#|# ---------------------------------------------------------------- 증명 동치 병합(§9.8)
+#|
+#|@dataclass
+#|class Merged:
+#|    rule: Rule                 # 대표 규칙(가장 작은 ID)
+#|    members: list              # 합친 규칙 ID 전부(대표 포함)
+#|    uses: list                 # 사용처(근거 경로·위치) 합집합
+#|    hash: str
+#|
+#|
+#|@dataclass
+#|class MergeResult:
+#|    merged: list               # Merged 목록
+#|    candidates: list           # 합치지 않은 "동치 후보" 군집(규칙 ID 목록)
+#|    canon: dict                # 규칙 ID → Canon
+#|
+#|
+#|def _uses(r: Rule) -> list:
+#|    ev = r.evidence
+#|    out = []
+#|    for k in ("guide", "code"):
+#|        for e in ev.get(k) or []:
+#|            out.append(canon_json(e))
+#|    return out or [canon_json({"rule": r.id})]
+#|
+#|
+#|def merge_equivalent(rules: list, terms: dict, equiv: Callable | None = None, **kw) -> MergeResult:
+#|    """논리적으로 같다고 증명되는 규칙만 합친다(§9.8).
+#|
+#|    합치는 조건: 둘 다 `proof: exact`, 위치로 정한 원자가 없음, 그리고 정규형 해시가 같거나 `equiv(a, b)`가
+#|    동치를 증명함(상자 대수, M1-b 이후). 나머지 같은 해시·같은 효과 묶음은 "동치 후보"로만 남긴다.
+#|    """
+#|    canon = {r.id: rule_canonical(r, terms, **kw) for r in rules}
+#|    by_id = {r.id: r for r in rules}
+#|    parent = {r.id: r.id for r in rules}
+#|
+#|    def find(a):
+#|        while parent[a] != a:
+#|            parent[a] = parent[parent[a]]
+#|            a = parent[a]
+#|        return a
+#|
+#|    def union(a, b):
+#|        ra, rb = find(a), find(b)
+#|        if ra != rb:
+#|            if rb < ra:
+#|                ra, rb = rb, ra
+#|            parent[rb] = ra
+#|
+#|    def mergeable(rid):
+#|        cn = canon[rid]
+#|        return cn.proof == "exact" and not cn.site_atoms
+#|
+#|    by_hash: dict = {}
+#|    for r in rules:
+#|        by_hash.setdefault(canon[r.id].hash, []).append(r.id)
+#|    for ids in by_hash.values():
+#|        ok = [i for i in ids if mergeable(i)]
+#|        for a, b in zip(ok, ok[1:]):
+#|            union(a, b)
+#|    if equiv is not None:
+#|        groups: dict = {}
+#|        for r in rules:
+#|            if mergeable(r.id):
+#|                groups.setdefault(effect_key(r), []).append(r.id)
+#|        for ids in groups.values():
+#|            for a, b in itertools.combinations(ids, 2):
+#|                if find(a) != find(b) and equiv(by_id[a], by_id[b]):
+#|                    union(a, b)
+#|    comps: dict = {}
+#|    for r in rules:
+#|        comps.setdefault(find(r.id), []).append(r.id)
+#|    merged = []
+#|    for root, ids in sorted(comps.items()):
+#|        ids = sorted(ids)
+#|        uses = sorted({u for i in ids for u in _uses(by_id[i])})
+#|        merged.append(Merged(by_id[ids[0]], ids, uses, canon[ids[0]].hash))
+#|    candidates = []
+#|    for h, ids in sorted(by_hash.items()):
+#|        roots = {find(i) for i in ids}
+#|        if len(roots) > 1:
+#|            candidates.append(sorted(ids))
+#|    return MergeResult(merged, candidates, canon)
 #@FILE rulekit/guideline.py 7f75c5d7659f7855aaec4330d3780076c2c8f616e35561ed353b6ddd2f1f27d7
 #|"""Stage 1 ledger: every piece of the guideline text, its markers, and whether it was closed.
 #|
@@ -13888,6 +15154,208 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
+#@FILE tests/test_engine_ir.py 9bf464d6ee69761b12665d48d8a63aabbee78c9a15e3c45b46c7ffb4cc366579
+#|"""M1-a: IR-1 형식(설계도 §6, §9.7) 왕복과 검사."""
+#|import json
+#|import unittest
+#|
+#|from rulekit.engine import ir
+#|from rulekit.engine.ir import (BOTTOM, And, Atom, Count, Exists, IRError, Not, Or, Origin, Pred, RowBinding, Rule,
+#|                               StatePath, TermDef, cond_from_json, cond_to_json)
+#|
+#|
+#|def sample_rule():
+#|    return {
+#|        "id": "G-000123", "side": "guide", "ir": 1, "kind": "ELIGIBILITY", "role": "GRANT",
+#|        "exception_of": [], "overrides": [], "specificity": "general", "independent": False,
+#|        "target": {"value": "SYSTEM", "reason": "r", "evidence": "c-1"},
+#|        "context": {"program": "T:PGM", "program_level": False, "stage": "DECIDE", "system": "online",
+#|                    "period": {"year": 2026, "param": False}, "derived_from": ["guide-outline"]},
+#|        "when": {"and": [
+#|            {"term": "T:AGE", "subject": "self", "op": ">=", "value": 65},
+#|            {"or": [{"term": "T:INCM", "subject": "household", "op": "<=", "ref": "V-12"},
+#|                    {"opaque": "", "kind": "unknown", "text": "param.get(\"gbn\") == \"1\"",
+#|                     "origin": {"source": "ui:scr#ds.col", "row": {"role": "self", "select": ["사업 = 'K'", "현재 행"]}}}]},
+#|            {"subject": "exists:rel:spouse"},
+#|            {"subject": "count:rel:child", "op": ">=", "value": 2,
+#|             "where": {"term": "T:AGE", "subject": "self", "op": "<", "value": 18}}]},
+#|        "then": [{"type": "decide", "term": "T:ELIG", "value": "Y"}],
+#|        "values": {"V-12": {"kind": "table", "keys": ["T:YEAR", "T:HH"], "value": "T:STD",
+#|                            "rows": [[2026, 1, 820556]], "source": {"doc": "D-02", "loc": "p77.t2"}}},
+#|        "evidence": {"guide": [{"doc": "D-01", "chunk": "c-p077-003", "page": 77}]},
+#|        "premises": [{"term": "T:PRCS", "op": "in", "value": ["A"], "category": "procedure", "confirmed_by": "person"}],
+#|        "status": "draft",
+#|    }
+#|
+#|
+#|class RoundTripTest(unittest.TestCase):
+#|    def test_rule_round_trip(self):
+#|        r = Rule.from_dict(sample_rule())
+#|        d = r.to_dict()
+#|        r2 = Rule.from_dict(json.loads(json.dumps(d, ensure_ascii=False)))
+#|        self.assertEqual(r, r2)
+#|        self.assertEqual(r2.to_dict(), d)
+#|        self.assertEqual(d["values"], sample_rule()["values"])
+#|
+#|    def test_cond_kinds(self):
+#|        r = Rule.from_dict(sample_rule())
+#|        items = r.when.items
+#|        self.assertIsInstance(items[0], Pred)
+#|        self.assertIsInstance(items[1], Or)
+#|        self.assertIsInstance(items[1].items[1], Atom)
+#|        self.assertEqual(items[1].items[1].side, "guide")
+#|        self.assertIsInstance(items[2], Exists)
+#|        self.assertIsInstance(items[3], Count)
+#|        self.assertEqual(items[3].rel, "rel:child")
+#|        self.assertEqual(items[3].where.op, "<")
+#|
+#|    def test_bottom_in_lists(self):
+#|        c = cond_from_json({"term": "T:S", "subject": "self", "op": "in", "value": ["Y", None]})
+#|        self.assertIn(BOTTOM, c.value)
+#|        self.assertEqual(cond_to_json(c)["value"], ["Y", None])
+#|
+#|    def test_state_path_round_trip(self):
+#|        d = {"id": "W-1", "column": "T:STAT", "action": "write", "values": ["Y"], "via": "const",
+#|             "cond": {"term": "T:AGE", "subject": "self", "op": ">=", "value": 65},
+#|             "source_state": ["N", None], "keys": {"T:BIZ": ["K"], "T:KIND": None},
+#|             "key_origins": {"T:KIND": {"source": "req:kind"}}, "current": "filter",
+#|             "current_filter": {"term": "T:SEQ", "subject": "self", "op": "<", "value": 3},
+#|             "row_subject": "member", "resolved": True, "sites": ["a.xml:3"]}
+#|        p = StatePath.from_dict(d)
+#|        self.assertEqual(p.key_map["T:KIND"], None)
+#|        self.assertEqual(p.source_state, ("N", BOTTOM))
+#|        p2 = StatePath.from_dict(p.to_dict())
+#|        self.assertEqual(p, p2)
+#|        self.assertIsNone(StatePath.from_dict({"id": "W-2", "column": "T:S", "values": None}).values)
+#|
+#|    def test_term_def_round_trip(self):
+#|        d = {"id": "T:INC", "domain": "money", "unit": "원", "eps": 1, "null": {"nullable": True, "default": 0},
+#|             "count": {"rels": ["rel:child"], "where": {"term": "T:AGE", "subject": "self", "op": "<", "value": 18}}}
+#|        t = TermDef.from_dict(d)
+#|        self.assertTrue(t.has_null_default)
+#|        self.assertEqual(TermDef.from_dict(t.to_dict()), t)
+#|        self.assertFalse(TermDef.from_dict({"id": "T:X", "domain": "int", "null": {"nullable": True}}).has_null_default)
+#|
+#|
+#|class AtomIdTest(unittest.TestCase):
+#|    def a(self, text, src="ui:s#ds.c", role="self", select=(), site=None, kind="unknown"):
+#|        o = Origin(src, RowBinding(role, tuple(select))) if src else None
+#|        return Atom(kind, text, o, site)
+#|
+#|    def test_whitespace_same(self):
+#|        self.assertEqual(self.a("x == '1'").id, self.a("x   ==  '1' ").id)
+#|
+#|    def test_quoted_space_differs(self):
+#|        self.assertNotEqual(self.a("x == 'a b'").id, self.a("x == 'a  b'").id)
+#|
+#|    def test_origin_differs(self):
+#|        self.assertNotEqual(self.a("flag = 'Y'", "tbl:A.FLAG").id, self.a("flag = 'Y'", "tbl:B.FLAG").id)
+#|
+#|    def test_row_role_differs(self):
+#|        self.assertNotEqual(self.a("FLAG='Y'", "tbl:T.FLAG", "self").id, self.a("FLAG='Y'", "tbl:T.FLAG", "any:rel:spouse").id)
+#|
+#|    def test_row_select_differs_and_order_free(self):
+#|        k = self.a("S='Y'", "tbl:T.S", "self", ["BIZ = 'K'", "LAST = 'Y'"])
+#|        k2 = self.a("S='Y'", "tbl:T.S", "self", ["LAST='Y'", "BIZ='K'"])
+#|        p2 = self.a("S='Y'", "tbl:T.S", "self", ["BIZ = 'P2'", "LAST = 'Y'"])
+#|        self.assertEqual(k.id, k2.id)
+#|        self.assertNotEqual(k.id, p2.id)
+#|
+#|    def test_site_atom(self):
+#|        x = self.a("a == b", src=None, site="A.java:10")
+#|        y = self.a("a == b", src=None, site="B.java:10")
+#|        self.assertTrue(x.by_site)
+#|        self.assertNotEqual(x.id, y.id)
+#|        self.assertFalse(self.a("a == b").by_site)
+#|
+#|    def test_kind_and_side_differ(self):
+#|        self.assertNotEqual(self.a("v", kind="choice").id, self.a("v", kind="unknown").id)
+#|        g = Rule.from_dict({"id": "G-1", "side": "guide", "kind": "ELIGIBILITY", "role": "GRANT",
+#|                            "when": {"opaque": "", "kind": "unknown", "text": "t", "site": "p1"}})
+#|        c = Rule.from_dict({"id": "C-1", "side": "code", "kind": "ELIGIBILITY", "role": "GRANT",
+#|                            "when": {"opaque": "", "kind": "unknown", "text": "t", "site": "p1"}})
+#|        self.assertNotEqual(g.when.id, c.when.id)
+#|
+#|    def test_given_id_checked(self):
+#|        with self.assertRaises(IRError):
+#|            cond_from_json({"opaque": "U-wrong", "kind": "unknown", "text": "t", "site": "x:1"})
+#|        a = cond_from_json({"opaque": "U-given", "kind": "unknown"})
+#|        self.assertEqual(a.id, "U-given")
+#|
+#|
+#|class ValidationTest(unittest.TestCase):
+#|    def bad(self, **change):
+#|        d = sample_rule()
+#|        d.update(change)
+#|        with self.assertRaises(IRError):
+#|            Rule.from_dict(d)
+#|
+#|    def test_enums(self):
+#|        self.bad(kind="X")
+#|        self.bad(role="MAYBE")
+#|        self.bad(side="both")
+#|        self.bad(ir=2)
+#|        self.bad(status="final")
+#|
+#|    def test_exception_needs_parent(self):
+#|        self.bad(role="EXCEPTION", exception_of=[])
+#|
+#|    def test_values_need_source(self):
+#|        d = sample_rule()
+#|        del d["values"]["V-12"]["source"]
+#|        with self.assertRaises(IRError):
+#|            Rule.from_dict(d)
+#|
+#|    def test_missing_ref(self):
+#|        self.bad(values={})
+#|
+#|    def test_premise_confirmed(self):
+#|        self.bad(premises=[{"term": "T:P", "op": "=", "value": 1}])
+#|
+#|    def test_pred_shapes(self):
+#|        for d in ({"term": "T:A", "subject": "who", "op": "=", "value": 1},
+#|                  {"term": "T:A", "subject": "self", "op": "~", "value": 1},
+#|                  {"term": "T:A", "subject": "self", "op": "in", "value": []},
+#|                  {"term": "T:A", "subject": "self", "op": "between", "value": [1]},
+#|                  {"term": "T:A", "subject": "self", "op": "is_null", "value": 1},
+#|                  {"term": "T:A", "subject": "self", "op": "="},
+#|                  {"subject": "count", "op": ">=", "value": 1.5},
+#|                  {"subject": "count:rel:c", "op": ">=", "value": 1,
+#|                   "where": {"term": "T:A", "subject": "any", "op": "=", "value": 1}},
+#|                  {"foo": 1}):
+#|            with self.assertRaises(IRError, msg=str(d)):
+#|                cond_from_json(d)
+#|
+#|    def test_subjects(self):
+#|        for s in ("self", "household", "any", "all", "any:rel:01", "all:rel:spouse"):
+#|            Pred("T:A", s, "=", 1)
+#|        for s in ("any:01", "rel:01", "self:x", "exists:rel:a"):
+#|            with self.assertRaises(IRError):
+#|                Pred("T:A", s, "=", 1)
+#|
+#|    def test_state_path_checks(self):
+#|        for d in ({"id": "W", "column": "T:S", "action": "move"},
+#|                  {"id": "W", "column": "T:S", "values": []},
+#|                  {"id": "W", "column": "T:S", "values": ["Y"], "current": "filter"},
+#|                  {"id": "W", "column": "T:S", "values": ["Y"], "row_subject": "spouse"}):
+#|            with self.assertRaises(IRError, msg=str(d)):
+#|                StatePath.from_dict(d)
+#|
+#|
+#|class HelpersTest(unittest.TestCase):
+#|    def test_walk_atoms_terms(self):
+#|        r = Rule.from_dict(sample_rule())
+#|        self.assertEqual(ir.terms(r.when), {"T:AGE", "T:INCM"})
+#|        self.assertEqual(len(ir.atoms(r.when)), 1)
+#|        c = And((Not(Pred("T:A", "self", "=", 1)), Pred("T:A", "self", "=", 1)))
+#|        self.assertEqual(ir.terms(c), {"T:A"})
+#|
+#|    def test_canon_json_stable(self):
+#|        self.assertEqual(ir.canon_json({"b": 1, "a": "가"}), '{"a":"가","b":1}')
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
 #@FILE tests/test_engine_metrics.py f513a5e1fed5d9aa5cd9aefad2b8e14c95e485ad79d1530e9fa5edd9686ca1b9
 #|"""측정 틀(§18 M0-c) 시험."""
 #|import unittest
@@ -13931,6 +15399,340 @@ if __name__ == "__main__":
 #|            {"verdict": "일치"},
 #|        ])
 #|        self.assertEqual(len(bad), 1)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_engine_normal.py a1680f8d0f369b9de7b9c2a7b7eeb004a92481cfcb2297b8afa18d29b5912c39
+#|"""M1-a: 정규형(설계도 §6 정규형 1~5·7)과 증명 동치 병합(§9.8)."""
+#|import itertools
+#|import random
+#|import unittest
+#|
+#|from rulekit.engine import normal
+#|from rulekit.engine.ir import (BOTTOM, FALSE, TRUE, And, Atom, Const, Count, Not, Or, Origin, Pred, RowBinding, Rule,
+#|                               TermDef)
+#|
+#|TERMS = {
+#|    "T:A": TermDef("T:A", "int"),
+#|    "T:B": TermDef("T:B", "int", nullable=True),
+#|    "T:C": TermDef("T:C", "code", codes=(1, 2, 3)),
+#|    "T:D": TermDef("T:D", "code", codes=(1, 2, 3), nullable=True),
+#|    "T:M": TermDef("T:M", "money", unit="원"),
+#|    "T:F": TermDef("T:F", "bool"),
+#|}
+#|U1 = Atom("unknown", "u1", Origin("ui:s#ds.u1", RowBinding("self")))
+#|U2 = Atom("choice", "u2", Origin("ui:s#ds.u2", RowBinding("self")))
+#|
+#|
+#|def P(t, op, v=None, s="self", **kw):
+#|    return Pred(t, s, op, v, **kw)
+#|
+#|
+#|def ev_pred(p, pt):
+#|    v = pt[p.term]
+#|    if p.op == "is_null":
+#|        return v is BOTTOM
+#|    if p.op == "not_null":
+#|        return v is not BOTTOM
+#|    if v is BOTTOM:
+#|        return False   # 지침 의미(기본값 없음): 값 없는 사람은 비교어 술어를 만족하지 않는다
+#|    k = p.value
+#|    return {"=": v == k, "!=": v != k, "<": v < k if not isinstance(k, tuple) else None,
+#|            "<=": v <= k if not isinstance(k, tuple) else None, ">": v > k if not isinstance(k, tuple) else None,
+#|            ">=": v >= k if not isinstance(k, tuple) else None,
+#|            "in": isinstance(k, tuple) and v in k, "not_in": isinstance(k, tuple) and v not in k,
+#|            "between": isinstance(k, tuple) and len(k) == 2 and k[0] <= v <= k[1]}[p.op]
+#|
+#|
+#|def ev(c, pt):
+#|    if isinstance(c, Const):
+#|        return c.value
+#|    if isinstance(c, And):
+#|        return all(ev(x, pt) for x in c.items)
+#|    if isinstance(c, Or):
+#|        return any(ev(x, pt) for x in c.items)
+#|    if isinstance(c, Not):
+#|        return not ev(c.item, pt)
+#|    if isinstance(c, Atom):
+#|        return pt[c.id]
+#|    if isinstance(c, Pred):
+#|        return ev_pred(c, pt)
+#|    raise TypeError(c)
+#|
+#|
+#|def ev_dnf(clauses, pt):
+#|    return any(all(ev(lt, pt) for lt in cl) for cl in clauses)
+#|
+#|
+#|def points():
+#|    for a, b, c, d, u1, u2 in itertools.product(range(5), [BOTTOM, *range(5)], (1, 2, 3), (BOTTOM, 1, 2, 3),
+#|                                                  (False, True), (False, True)):
+#|        yield {"T:A": a, "T:B": b, "T:C": c, "T:D": d, U1.id: u1, U2.id: u2}
+#|
+#|
+#|def rand_leaf(rng):
+#|    t = rng.choice(["T:A", "T:B", "T:C", "T:D", "atom"])
+#|    if t == "atom":
+#|        return rng.choice([U1, U2])
+#|    if t in ("T:A", "T:B"):
+#|        op = rng.choice(["=", "!=", "<", "<=", ">", ">=", "between", "is_null"])
+#|        if op == "between":
+#|            lo = rng.randint(0, 4)
+#|            return P(t, op, [lo, rng.randint(lo, 4)])
+#|        if op == "is_null":
+#|            return P(t, op)
+#|        return P(t, op, rng.randint(-1, 5))
+#|    op = rng.choice(["=", "!=", "in", "not_in", "is_null"])
+#|    if op in ("in", "not_in"):
+#|        return P(t, op, rng.sample([1, 2, 3], rng.randint(1, 3)))
+#|    if op == "is_null":
+#|        return P(t, op)
+#|    return P(t, op, rng.randint(1, 3))
+#|
+#|
+#|def rand_cond(rng, depth):
+#|    if depth == 0 or rng.random() < 0.3:
+#|        return rand_leaf(rng)
+#|    k = rng.choice(["and", "or", "not"])
+#|    if k == "not":
+#|        return Not(rand_cond(rng, depth - 1))
+#|    items = tuple(rand_cond(rng, depth - 1) for _ in range(rng.randint(2, 3)))
+#|    return And(items) if k == "and" else Or(items)
+#|
+#|
+#|class PredNormalTest(unittest.TestCase):
+#|    def n(self, p):
+#|        return normal.normalize_pred(p, TERMS.get(p.term))
+#|
+#|    def test_int_strict(self):
+#|        self.assertEqual(self.n(P("T:A", ">", 3)), P("T:A", ">=", 4))
+#|        self.assertEqual(self.n(P("T:A", "<", 3)), P("T:A", "<=", 2))
+#|        self.assertEqual(self.n(P("T:M", ">", 3)), P("T:M", ">=", 4))
+#|
+#|    def test_decimal_strict_kept(self):
+#|        t = TermDef("T:R", "decimal")
+#|        self.assertEqual(normal.normalize_pred(P("T:R", ">", 3), t).op, ">")
+#|
+#|    def test_date_not_shifted(self):
+#|        t = TermDef("T:DT", "date")
+#|        self.assertEqual(normal.normalize_pred(P("T:DT", ">", 20260131), t), P("T:DT", ">", 20260131))
+#|
+#|    def test_between(self):
+#|        self.assertEqual(self.n(P("T:A", "between", [1, 3])), And((P("T:A", ">=", 1), P("T:A", "<=", 3))))
+#|
+#|    def test_code(self):
+#|        self.assertEqual(self.n(P("T:C", "=", 2)), P("T:C", "in", [2]))
+#|        self.assertEqual(self.n(P("T:C", "!=", 2)), P("T:C", "not_in", [2]))
+#|        self.assertEqual(self.n(P("T:C", "in", [3, 1, 3])), P("T:C", "in", [1, 3]))
+#|        with self.assertRaises(normal.NormalError):
+#|            self.n(P("T:C", "in", [9]))
+#|
+#|    def test_bool(self):
+#|        self.assertEqual(self.n(P("T:F", "!=", True)), P("T:F", "=", False))
+#|
+#|
+#|class NnfTest(unittest.TestCase):
+#|    def test_negation_non_null(self):
+#|        self.assertEqual(normal.nnf(Not(P("T:A", ">", 2)), TERMS), P("T:A", "<=", 2))
+#|        self.assertEqual(normal.nnf(Not(P("T:C", "in", [1])), TERMS), P("T:C", "not_in", [1]))
+#|
+#|    def test_negation_nullable_kept(self):
+#|        self.assertEqual(normal.nnf(Not(P("T:B", ">", 2)), TERMS), Not(P("T:B", ">=", 3)))
+#|        self.assertEqual(normal.nnf(Not(P("T:Z", ">", 2)), TERMS), Not(P("T:Z", ">", 2)))
+#|
+#|    def test_de_morgan(self):
+#|        c = Not(And((P("T:A", ">=", 1), Or((U1, P("T:C", "=", 1))))))
+#|        self.assertEqual(normal.nnf(c, TERMS),
+#|                         Or((P("T:A", "<=", 0), And((Not(U1), P("T:C", "not_in", [1]))))))
+#|
+#|    def test_count(self):
+#|        self.assertEqual(normal.nnf(Not(Count(">", 1, "rel:c")), TERMS), Count("<=", 1, "rel:c"))
+#|        self.assertEqual(normal.nnf(Count("<", 3, None, P("T:A", ">", 64)), TERMS),
+#|                         Count("<=", 2, None, P("T:A", ">=", 65)))
+#|
+#|
+#|class UnitsTest(unittest.TestCase):
+#|    def test_convert(self):
+#|        c = normal.to_base_units(P("T:M", "<=", 82, unit="만원"), TERMS)
+#|        self.assertEqual(c, P("T:M", "<=", 820000))
+#|        c = normal.to_base_units(P("T:M", "<=", 1.5, unit="천원"), TERMS)
+#|        self.assertEqual(c, P("T:M", "<=", 1500))
+#|
+#|    def test_unknown_or_mismatch(self):
+#|        with self.assertRaises(normal.NormalError):
+#|            normal.to_base_units(P("T:M", "<=", 1, unit="달러"), TERMS)
+#|        with self.assertRaises(normal.NormalError):
+#|            normal.to_base_units(P("T:M", "<=", 1, unit="개월"), TERMS)
+#|
+#|    def test_custom_units(self):
+#|        u = dict(normal.DEFAULT_UNITS, 달러=("달러", 1))
+#|        t = {"T:X": TermDef("T:X", "money", unit="달러")}
+#|        self.assertEqual(normal.to_base_units(P("T:X", "<=", 3), t, u), P("T:X", "<=", 3))
+#|
+#|
+#|class DnfTest(unittest.TestCase):
+#|    def test_distribution(self):
+#|        c = And((Or((U1, U2)), P("T:A", ">=", 1)))
+#|        cl = normal.dnf(normal.nnf(c, TERMS))
+#|        self.assertEqual(len(cl), 2)
+#|
+#|    def test_contradiction_and_absorption(self):
+#|        c = Or((And((U1, Not(U1))), U2, And((U2, P("T:A", ">=", 1)))))
+#|        self.assertEqual(normal.dnf(c), [frozenset((U2,))])
+#|
+#|    def test_constants(self):
+#|        self.assertEqual(normal.dnf(TRUE), [frozenset()])
+#|        self.assertEqual(normal.dnf(FALSE), [])
+#|        self.assertEqual(normal.dnf(Or((FALSE, U1))), [frozenset((U1,))])
+#|
+#|    def test_limit(self):
+#|        c = And(tuple(Or((Atom("unknown", f"a{i}", site=f"s{i}"), Atom("unknown", f"b{i}", site=f"s{i}")))
+#|                      for i in range(8)))
+#|        with self.assertRaises(normal.TooLarge):
+#|            normal.dnf(c, max_clauses=100)
+#|        cn = normal.canonical(c, TERMS, limits=normal.Limits(max_clauses=100))
+#|        self.assertEqual(cn.proof, "sampled")
+#|
+#|    def test_random_equivalence(self):
+#|        """무작위 조건식(⊥ 허용 용어·원자 포함)에서 NNF·DNF가 의미를 바꾸지 않는다(시드 고정)."""
+#|        rng = random.Random(20261211)
+#|        pts = list(points())
+#|        for i in range(150):
+#|            c = rand_cond(rng, 3)
+#|            cl = normal.dnf(normal.nnf(c, TERMS))
+#|            for pt in pts:
+#|                self.assertEqual(ev(c, pt), ev_dnf(cl, pt), msg=f"#{i} {c} at {pt}")
+#|
+#|
+#|class ValuesTest(unittest.TestCase):
+#|    TBL = {"V-1": {"keys": ["T:Y", "T:H"], "value": "T:STD",
+#|                   "rows": [[2026, 1, 100], [2026, 2, 150], [2026, 7, 400]],
+#|                   "open_key": {"term": "T:H", "from": 8, "step": 50}, "key_subjects": {"T:H": "household"},
+#|                   "source": {"doc": "D"}}}
+#|    TT = {"T:Y": TermDef("T:Y", "int"), "T:H": TermDef("T:H", "int", default_subject="household")}
+#|
+#|    def test_expand(self):
+#|        notes = normal.Notes()
+#|        c = normal.expand_values(P("T:INC", "<=", s="household", ref="V-1"), self.TBL, self.TT, notes,
+#|                                 normal.Limits(open_key_cap=9))
+#|        self.assertIsInstance(c, Or)
+#|        rows = {(a.items[0].value, a.items[1].value, a.items[2].value) for a in c.items}
+#|        self.assertIn((2026, 8, 450), rows)
+#|        self.assertIn((2026, 9, 500), rows)
+#|        self.assertNotIn((2026, 10, 550), rows)
+#|        self.assertEqual(c.items[0].items[1].subject, "household")
+#|        self.assertTrue(notes.sampled)
+#|
+#|    def test_snapshot_cap(self):
+#|        notes = normal.Notes()
+#|        c = normal.expand_values(P("T:INC", "<=", ref="V-1"), self.TBL, self.TT, notes, normal.Limits(open_key_cap=8),
+#|                                 snapshot_max={"T:H": 12})
+#|        self.assertIn(12, {a.items[1].value for a in c.items})
+#|
+#|    def test_formula_step_is_sampled(self):
+#|        tbl = {"V-1": dict(self.TBL["V-1"], open_key={"term": "T:H", "from": 8, "step_expr": "x*0.1"})}
+#|        notes = normal.Notes()
+#|        normal.expand_values(P("T:INC", "<=", ref="V-1"), tbl, self.TT, notes)
+#|        self.assertTrue(notes.sampled)
+#|
+#|    def test_no_open_key_exact(self):
+#|        tbl = {"V-1": {k: v for k, v in self.TBL["V-1"].items() if k != "open_key"}}
+#|        cn = normal.canonical(P("T:INC", "<=", ref="V-1"), self.TT, values=tbl)
+#|        self.assertEqual(cn.proof, "exact")
+#|
+#|
+#|class DerivedTest(unittest.TestCase):
+#|    def test_bool_derived(self):
+#|        defs = {"T:RCPT": P("T:C", "in", [1, 2])}
+#|        c = normal.expand_derived(P("T:RCPT", "=", True, s="household"), defs)
+#|        self.assertEqual(c, P("T:C", "in", [1, 2], s="household"))
+#|        c = normal.expand_derived(P("T:RCPT", "=", False), defs)
+#|        self.assertEqual(c, Not(P("T:C", "in", [1, 2])))
+#|        self.assertEqual(normal.expand_derived(P("T:RCPT", "=", True, s="any"), defs), P("T:RCPT", "=", True, s="any"))
+#|
+#|    def test_cycle(self):
+#|        defs = {"T:X": P("T:Y", "=", True), "T:Y": P("T:X", "=", True)}
+#|        with self.assertRaises(normal.NormalError):
+#|            normal.expand_derived(P("T:X", "=", True), defs)
+#|
+#|
+#|def rule(rid, when, side="code", **extra):
+#|    d = {"id": rid, "side": side, "kind": "ELIGIBILITY", "role": "GRANT", "when": when,
+#|         "then": [{"type": "decide", "term": "T:E", "value": "Y"}],
+#|         "evidence": {"code": [{"path": [rid], "sites": [rid + ".java:1"]}]}}
+#|    d.update(extra)
+#|    return Rule.from_dict(d)
+#|
+#|
+#|A65 = {"term": "T:A", "subject": "self", "op": ">=", "value": 65}
+#|A64 = {"term": "T:A", "subject": "self", "op": ">", "value": 64}
+#|C1 = {"term": "T:C", "subject": "self", "op": "=", "value": 1}
+#|C1IN = {"term": "T:C", "subject": "self", "op": "in", "value": [1]}
+#|
+#|
+#|class CanonicalTest(unittest.TestCase):
+#|    def test_order_and_form_free(self):
+#|        h1 = normal.canonical(rule("C-1", {"and": [A65, C1]}).when, TERMS).hash
+#|        h2 = normal.canonical(rule("C-2", {"and": [C1IN, A64]}).when, TERMS).hash
+#|        self.assertEqual(h1, h2)
+#|
+#|    def test_subject_matters(self):
+#|        a = normal.canonical(P("T:A", ">=", 65), TERMS).hash
+#|        b = normal.canonical(P("T:A", ">=", 65, s="any"), TERMS).hash
+#|        self.assertNotEqual(a, b)
+#|
+#|    def test_rule_hash_includes_effect_and_role(self):
+#|        r1 = rule("C-1", A65)
+#|        r2 = rule("C-2", A65, then=[{"type": "decide", "term": "T:E", "value": "N"}])
+#|        r3 = rule("C-3", A65, role="REQUIRE")
+#|        h = {normal.rule_canonical(r, TERMS).hash for r in (r1, r2, r3)}
+#|        self.assertEqual(len(h), 3)
+#|
+#|
+#|class MergeTest(unittest.TestCase):
+#|    def test_merge_exact(self):
+#|        rs = [rule("C-2", {"and": [C1IN, A64]}), rule("C-1", {"and": [A65, C1]}), rule("C-3", C1)]
+#|        m = normal.merge_equivalent(rs, TERMS)
+#|        groups = sorted(g.members for g in m.merged)
+#|        self.assertEqual(groups, [["C-1", "C-2"], ["C-3"]])
+#|        g = [g for g in m.merged if len(g.members) == 2][0]
+#|        self.assertEqual(g.rule.id, "C-1")
+#|        self.assertEqual(len(g.uses), 2)
+#|        self.assertEqual(m.candidates, [])
+#|
+#|    def test_site_atoms_not_merged(self):
+#|        w = {"opaque": "", "kind": "unknown", "text": "x == 1", "site": "S.java:1"}
+#|        rs = [rule("C-1", w), rule("C-2", w)]
+#|        m = normal.merge_equivalent(rs, TERMS)
+#|        self.assertEqual(len(m.merged), 2)
+#|        self.assertEqual(m.candidates, [["C-1", "C-2"]])
+#|
+#|    def test_origin_atoms_merged(self):
+#|        w = {"opaque": "", "kind": "unknown", "text": "x == 1", "origin": {"source": "ui:s#ds.x", "row": {"role": "self"}}}
+#|        m = normal.merge_equivalent([rule("C-1", w), rule("C-2", w)], TERMS)
+#|        self.assertEqual([g.members for g in m.merged], [["C-1", "C-2"]])
+#|
+#|    def test_sampled_not_merged(self):
+#|        tbl = {"V-1": {"keys": ["T:H"], "value": "T:S", "rows": [[1, 10]],
+#|                       "open_key": {"term": "T:H", "from": 2, "step_expr": "?"}, "source": {"doc": "D"}}}
+#|        w = {"term": "T:M", "subject": "self", "op": "<=", "ref": "V-1"}
+#|        m = normal.merge_equivalent([rule("C-1", w, values=tbl), rule("C-2", w, values=tbl)], TERMS)
+#|        self.assertEqual(len(m.merged), 2)
+#|        self.assertEqual(m.candidates, [["C-1", "C-2"]])
+#|
+#|    def test_equiv_oracle(self):
+#|        r1 = rule("C-1", {"and": [A65, {"term": "T:A", "subject": "self", "op": ">=", "value": 60}]})
+#|        r2 = rule("C-2", A65)
+#|        self.assertEqual(len(normal.merge_equivalent([r1, r2], TERMS).merged), 2)
+#|        m = normal.merge_equivalent([r1, r2], TERMS, equiv=lambda a, b: True)
+#|        self.assertEqual([g.members for g in m.merged], [["C-1", "C-2"]])
+#|
+#|    def test_equiv_only_same_effect(self):
+#|        r1 = rule("C-1", A65)
+#|        r2 = rule("C-2", A65, role="REQUIRE")
+#|        m = normal.merge_equivalent([r1, r2], TERMS, equiv=lambda a, b: True)
+#|        self.assertEqual(len(m.merged), 2)
 #|
 #|
 #|if __name__ == "__main__":
