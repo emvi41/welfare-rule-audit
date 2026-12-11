@@ -29,7 +29,8 @@ from pathlib import Path
 from .. import codeatoms as ca
 from . import sql3
 from .e2e import Glossary, Guards, Unsupported, _find_fn, _split_commas, _Src, norm_name
-from .ir import FALSE, TRUE, And, Atom, Cond, IRError, Not, Or, Origin, Pred, RowBinding, canon_json, cond_to_json
+from .ir import (FALSE, TRUE, And, Atom, Cond, IRError, Not, Or, Origin, Pred, RowBinding, canon_json, cond_from_json,
+                 cond_to_json)
 from .substitute import conj
 
 FORMAT = "code-1"
@@ -220,6 +221,14 @@ class CodeSide:
         self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64}, **(cfg or {}))
         self.keys = {norm_name(k) for k in (profile.get("row_binding") or {}).get("applicant_keys", ())}
         self.premise_cats = set(profile.get("premise_categories") or ("procedure", "technical", "authority"))
+        self.tables = {}
+        for t in (self.db.get("tables") or ()):
+            cols = {c["name"].upper(): c for c in t.get("columns") or ()}
+            self.tables[t["table"].upper()] = {"keys": [k.upper() for k in t.get("keys") or ()], "columns": cols}
+        self.cur_terms = {r["term"] for r in profile.get("current_row") or ()}
+        self.biz_terms = set(profile.get("business_keys") or ())
+        self.pending_unresolved: list = []
+        self.extra_paths: list = []
         self._srcs, self._texts, self._fns, self._stmts = {}, {}, {}, {}
         self.ledger: list = []                     # 미해석·근사(장부, §9.10)
         self.stats = {"entries": 0, "trails": 0, "effects": 0, "variants": 0, "unresolved_writes": 0,
@@ -790,7 +799,7 @@ class CodeSide:
         return c if polarity else Not(c)
 
     def effects(self, trail: Trail):
-        """경로 하나 → [(조건, 행 선택 열, [(열, 용어, Val)], 종류, 테이블)] (변형마다)."""
+        """경로 하나 → 쓰기 목록(변형마다 하나). 쓰기: 조건 조각·행 선택(키·현재 행)·열 값·생략 열."""
         kind, variants = self.statement(trail.stmt)
         if kind not in ("update", "insert"):
             self.stats["reads_unmodeled"] += 1
@@ -803,33 +812,139 @@ class CodeSide:
             table, sets, where = _parse_write(kind, sql)
             if table is None:
                 raise Unsupported(f"{kind.upper()} 모양({trail.stmt})")
-            wc, rowsel = self._where(trail, where, site)
+            spec = self.tables.get(table) or {}
+            parts, keys, korig, cur, cfilter = self._where(trail, where, site, table)
             vals = []
             for col, val in sets:
-                tid = self.gloss.term_of(col)
+                c = col.split(".")[-1].upper()
+                tid = self.gloss.term_of(c)
                 if tid is None:
                     continue
-                vals.append((col.upper(), tid, self._sql_value(trail, val)))
-            out.append((conj(*trail.conds, *tc, wc), rowsel, vals, kind, table))
+                if tid in self.cur_terms:
+                    cur = self._cur_value(trail, val, kind)
+                    continue
+                if kind == "insert" and tid in self._key_terms(table):
+                    v = self._sql_value(trail, val, spec.get("columns", {}).get(c))
+                    keys[tid], o = self._key_vals(v, trail, val)
+                    if o:
+                        korig[tid] = o
+                    continue
+                vals.append((c, tid, self._sql_value(trail, val, spec.get("columns", {}).get(c)), "set"))
+            if kind == "insert":
+                named = {c.split(".")[-1].upper() for c, _ in sets}
+                for c, cs in sorted((spec.get("columns") or {}).items()):
+                    tid = self.gloss.term_of(c)
+                    if c in named or tid is None or tid in self.cur_terms or tid in self._key_terms(table):
+                        continue
+                    d = cs.get("default")
+                    if d is None:
+                        vals.append((c, tid, _lit(None), "omitted"))
+                    else:
+                        v, ok = _sql_lit(d)
+                        vals.append((c, tid, _lit(v) if ok else Val("unknown", reason=f"DEFAULT 식 {d}"), "default"))
+                if cur is None:
+                    cur = "unknown" if self._cur_col(table) else "none"
+            elif cur is None:
+                cur = "all_by_key" if self._cur_col(table) else "none"
+            out.append({"conds": list(trail.conds) + tc, "parts": parts, "keys": keys, "key_origins": korig,
+                        "current": cur, "current_filter": cfilter, "vals": vals, "kind": kind, "table": table})
         return out
 
-    def _where(self, trail, where, site):
-        conds, rowsel = [], []
-        res = self._resolver(trail, site, self.keys)
-        for part in _split_and(where):
-            m = re.fullmatch(r"([\w.]+)\s*=\s*([#$]\{[^}]*\}|:\w+)|([#$]\{[^}]*\}|:\w+)\s*=\s*([\w.]+)", part.strip())
-            col = (m.group(1) or m.group(4)) if m else None
-            if col and norm_name(col.split(".")[-1]) in self.keys:
-                rowsel.append(col.split(".")[-1].upper())
-                continue
-            conds.append(sql3.filter_cond(part, res))
-        return conj(*conds), rowsel
+    # ---------------------------------------------------------------- 행 선택(키·현재 행, §9.7)
+    def _key_terms(self, table):
+        """쓰는 행을 고르는 키 열의 용어: 테이블 명세의 키(신청자 결속 열 제외)와 프로필의 사업 키 용어."""
+        spec = self.tables.get(table) or {}
+        out = {self.gloss.term_of(k) for k in spec.get("keys") or () if norm_name(k) not in self.keys}
+        cols = set(spec.get("columns") or ())
+        for t in self.biz_terms:
+            if not cols or any(self.gloss.term_of(c) == t for c in cols):
+                out.add(t)
+        out.discard(None)
+        return out - self.cur_terms
 
-    def _sql_value(self, trail, text) -> Val:
+    def _cur_col(self, table):
+        spec = self.tables.get(table) or {}
+        return next((c for c in spec.get("columns") or () if self.gloss.term_of(c) in self.cur_terms), None)
+
+    def _key_vals(self, v: Val, trail=None, text=""):
+        if v.kind == "lit":
+            return [v.value], None
+        if v.kind == "choice":
+            return list(v.items), None
+        k = self._bind_key(text.strip()) if text else None
+        src = v.origin or (f"param:{trail.entry}#{k}" if trail is not None and k else f"param:{v.reason}")
+        return None, {"source": src, "row": {"role": "self", "select": []}, "text": text.strip()}
+
+    def _cur_rel(self, text):
+        """`(SELECT MAX(차수) …)`·`MAX(차수) + 1` 꼴 → ("max", 더하는 수) 또는 None."""
+        t = re.sub(r"\s+", " ", text.strip())
+        while t.startswith("(") and t.endswith(")"):
+            t = t[1:-1].strip()
+        m = re.fullmatch(r"(?:SELECT\s+)?(?:NVL\s*\(\s*)?MAX\s*\(\s*([\w.]+)\s*\)(?:\s*,\s*0\s*\))?\s*(?:\+\s*(\d+))?"
+                         r"(?:\s+FROM\s+.*)?", t, re.I | re.S)
+        if not m or self.gloss.term_of(m.group(1).split(".")[-1]) not in self.cur_terms:
+            return None
+        sub = re.search(r"\bWHERE\b(.*)$", t, re.I | re.S)
+        if re.search(r"\bFROM\b", t, re.I) and not (
+                sub and any(norm_name(x.split(".")[-1]) in self.keys for x in re.findall(r"[\w$#.]+", sub.group(1)))):
+            return None                       # 신청자 키로 묶지 않은 MAX는 그 사람의 최종 차수가 아니다
+        return int(m.group(2) or 0)
+
+    def _cur_value(self, trail, text, kind):
+        """INSERT·UPDATE가 현재 행 열에 넣는 값 → current 방식."""
+        r = self._cur_rel(text)
+        if r is not None and r > 0:
+            return "new_latest"
+        return "unknown"
+
+    def _where(self, trail, where, site, table=None):
+        """WHERE → (조각 [(열 용어 또는 None, 조건)], 키 {용어: 값 목록|None}, 키 출처, 현재 행 방식, 현재 행 조건)."""
+        parts, keys, korig, cur, cfilter = [], {}, {}, None, None
+        res = self._resolver(trail, site, self.keys)
+        kterms = self._key_terms(table) if table else set()
+        for part in _split_and(where):
+            m = re.fullmatch(r"([\w.]+)\s*(=|<>|!=|<=|>=|<|>)\s*(.+)", part.strip(), re.S)
+            col = m.group(1).split(".")[-1] if m else None
+            tid = self.gloss.term_of(col) if col else None
+            if m and m.group(2) == "=" and norm_name(col) in self.keys and self._bind_key(m.group(3).strip()) is not None:
+                continue                                            # 신청자 결속(같은 행)
+            if tid in self.cur_terms:
+                rel = self._cur_rel(m.group(3))
+                op = {"!=": "!=", "<>": "!="}.get(m.group(2), m.group(2))
+                if rel is None:
+                    cur = "unknown"
+                else:
+                    cfilter = conj(cfilter or TRUE, Pred(tid, "self", op, -rel))
+                    cur = "filter"
+                continue
+            if tid in kterms and m.group(2) == "=":
+                v = self._sql_value(trail, m.group(3))
+                keys[tid], o = self._key_vals(v, trail, m.group(3))
+                if o:
+                    korig[tid] = o
+                continue
+            c = sql3.filter_cond(part, res)
+            ts = {x.term for x in _walk_preds(c)}
+            parts.append((next(iter(ts)) if len(ts) == 1 else None, c))
+        return parts, keys, korig, cur, cfilter
+
+    def _sql_value(self, trail, text, colspec=None) -> Val:
         t = text.strip()
         k = self._bind_key(t)
         if k is not None:
             return self.value(trail, k)
+        if t.upper() == "NULL":
+            cs = colspec or {}
+            if cs.get("default_on_null") and cs.get("default") is not None:     # DEFAULT ON NULL(§9.7)
+                v, ok = _sql_lit(cs["default"])
+                return _lit(v) if ok else Val("unknown", reason=f"DEFAULT 식 {cs['default']}")
+            return _lit(None)
+        if t.upper() == "DEFAULT":
+            d = (colspec or {}).get("default")
+            if d is None:
+                return _lit(None)
+            v, ok = _sql_lit(d)
+            return _lit(v) if ok else Val("unknown", reason=f"DEFAULT 식 {d}")
         v, ok = _sql_lit(t)
         if ok:
             return _lit(v)
@@ -886,27 +1001,215 @@ class CodeSide:
                     self.stats["unresolved_writes"] += 1
                     self.ledger.append({"kind": "unresolved_statement", "entry": entry, "stmt": tr.stmt,
                                         "reason": str(x)})
+                    self._unresolved_paths(entry, ctx, tr)
                     continue
-                for cond, rowsel, vals, kind, table in effs:
-                    for col, tid, v in vals:
-                        raw.append({"entry": entry, "ctx": ctx, "cond": cond, "col": col, "term": tid, "val": v,
-                                    "rowsel": rowsel, "table": table, "stmt": tr.stmt, "approx": tr.approx})
-        rules, seen = [], set()
+                for w in effs:
+                    for col, tid, v, how in w["vals"]:
+                        raw.append(dict(w, entry=entry, ctx=ctx, col=col, term=tid, val=v, how=how, stmt=tr.stmt,
+                                        approx=tr.approx))
+        raw = self._contexts(raw)
+        self.raw = raw
+        state = self._state_terms(raw)
+        rules, seen, rule_of = [], {}, []
         for r in raw:
+            if r["how"] != "set" and r["term"] not in state:
+                continue                                     # 생략·DEFAULT 열은 상태 열일 때만 효과
+            ids = []
             for rule in self._rules(r):
                 k = canon_json({x: y for x, y in rule.items() if x != "id"})
-                if k in seen:
-                    continue
-                seen.add(k)
-                rule["id"] = f"code.{len(rules) + 1}"
-                rules.append(rule)
-        self.raw = raw
-        return rules, [], []
+                if k not in seen:
+                    rule["id"] = f"code.{len(rules) + 1}"
+                    seen[k] = rule["id"]
+                    rules.append(rule)
+                ids.append(seen[k])
+            rule_of.append((r, ids))
+        paths = self._paths(raw, state) + self.extra_paths
+        reads = self._reads(rule_of, rules, state, paths)
+        return rules, paths, reads
+
+    # ---------------------------------------------------------------- 맥락(§9.7)
+    def _contexts(self, raw) -> list:
+        """사업 맥락이 없는 쓰기: 사업 키 값이 프로필의 사업 코드 표에 있으면 그 사업, 아니면 같은 쓰기 대상(용어)을 쓰는
+        다른 사업마다 맥락 원자를 붙여 그 사업의 판정에 넣는다. 같은 대상이 없으면 맥락 미상으로 둔다."""
+        biz_prog = self.profile.get("business_programs") or {}
+        for r in raw:
+            if "program" in r["ctx"]:
+                continue
+            for t in self.biz_terms:
+                v = r["keys"].get(t)
+                if v and len(v) == 1 and str(v[0]) in biz_prog:
+                    r["ctx"] = dict(r["ctx"], program=biz_prog[str(v[0])])
+        progs: dict = {}
+        for r in raw:
+            if r["ctx"].get("program"):
+                progs.setdefault(r["term"], set()).add(r["ctx"]["program"])
+        out = []
+        for r in raw:
+            ps = progs.get(r["term"]) if "program" not in r["ctx"] else None
+            if not ps:
+                out.append(r)
+                continue
+            atom = self._ctx_atom(r)
+            self.ledger.append({"kind": "context_atom", "entry": r["entry"], "stmt": r["stmt"], "text": atom.text,
+                                "programs": sorted(ps)})
+            for prog in sorted(ps):
+                out.append(dict(r, ctx=dict(r["ctx"], program=prog), conds=list(r["conds"]) + [atom]))
+        return out
+
+    def _ctx_atom(self, r) -> Atom:
+        for t in sorted(self.biz_terms):
+            o = r["key_origins"].get(t)
+            if o:
+                return Atom("context", f"사업 = {o.get('text') or '?'}", Origin(o["source"], RowBinding("self")),
+                            side="code")
+        return Atom("context", f"맥락 미상: {r['entry']}", Origin(f"entry:{r['entry']}", RowBinding("self")),
+                    side="code")
+
+    # ---------------------------------------------------------------- 상태 열·쓰기 경로·읽기(§9.7)
+    def _state_terms(self, raw) -> set:
+        """상태 열: 어떤 경로가 쓰고, 다른 효과의 조건(또는 자기 쓰기의 원래 상태 조건)이 읽는 용어."""
+        written = {r["term"] for r in raw if self._domain(r["term"]) in DECIDE_DOMAINS}   # 상태 열은 코드·참거짓 열
+        out = set()
+        for r in raw:
+            for tid, c in r["parts"]:
+                for p in _walk_preds(c):
+                    if p.term in written:
+                        out.add(p.term)
+            for c in r["conds"]:
+                for p in _walk_preds(c):
+                    if p.term in written and p.term != r["term"]:
+                        out.add(p.term)
+        return out
+
+    def _unresolved_paths(self, entry, ctx, tr):
+        """해석하지 못한 쓰기 문장: 문장에 나오는 상태 후보 열마다 미해석 쓰기 경로(값 미상)로 남긴다."""
+        try:
+            kind, variants = self.statement(tr.stmt)
+            text = " ".join(v[0] for v in variants)
+        except Unsupported:
+            n = self.g.node(tr.stmt) or {}
+            kind, text = (n.get("data") or {}).get("kind"), ""
+        if kind not in ("update", "insert", "merge", "delete"):
+            return
+        for w in re.findall(r"[A-Za-z_][\w$#]*", text):
+            tid = self.gloss.term_of(w)
+            if tid:
+                self.pending_unresolved.append((tid, w.upper(), entry, ctx, tr.stmt))
+
+    def _src_state(self, tid, cond):
+        """자기 열에 대한 WHERE 술어 → 원래 상태 값 목록(None = 못 구함)."""
+        codes = (self.gloss.entries.get(tid) or {}).get("codes")
+        vals = None
+        for p in _walk_preds(cond):
+            if p.op == "=":
+                v = [p.value]
+            elif p.op == "in":
+                v = list(p.value)
+            elif p.op == "is_null":
+                v = [None]
+            elif p.op in ("!=", "not_in") and codes:
+                bad = [p.value] if p.op == "!=" else list(p.value)
+                v = [c for c in codes if c not in bad]
+            else:
+                return None
+            vals = v if vals is None else [x for x in vals if x in v]
+        return vals
+
+    def _paths(self, raw, state) -> list:
+        out = []
+        for r in raw:
+            tid = r["term"]
+            if tid not in state:
+                continue
+            v = r["val"]
+            pid = f"W{len(out) + 1}"
+            own = [c for t, c in r["parts"] if t == tid]
+            rest = [c for t, c in r["parts"] if t != tid]
+            cond, _ = self._split_premises(conj(*r["conds"], *rest))
+            d = {"id": pid, "column": r["col"], "cond": cond_to_json(cond), "context": dict(r["ctx"]),
+                 "resolved": not r["approx"]}
+            if v.kind == "lit":
+                d["values"], d["via"] = [v.value], ("default" if r["how"] == "default" else "const")
+            elif v.kind == "choice":
+                d["values"], d["via"] = list(v.items), "choice"
+                d["value_origin"] = {"source": v.origin, "row": {"role": "self", "select": []}}
+            else:
+                d["values"], d["via"] = None, "expr"
+            if own:
+                ss = self._src_state(tid, conj(*own))
+                if ss is None:
+                    d["resolved"] = False
+                    self.ledger.append({"kind": "unresolved_source_state", "path": pid, "stmt": r["stmt"]})
+                else:
+                    d["source_state"] = ss
+            if r["keys"]:
+                d["keys"] = r["keys"]
+            if r["key_origins"]:
+                d["key_origins"] = {k: {x: y for x, y in o.items() if x != "text"} for k, o in r["key_origins"].items()}
+            d["current"] = r["current"]
+            if r["current_filter"] is not None:
+                d["current_filter"] = cond_to_json(r["current_filter"])
+            if r["kind"] == "insert":
+                d["inserts"] = True
+            d["effect"] = {"term": tid, "values": d["values"]}
+            d["sites"] = [r["stmt"]]
+            r["path"] = pid
+            out.append(d)
+        for tid, col, entry, ctx, stmt in self.pending_unresolved:
+            if tid in state:
+                out.append({"id": f"W{len(out) + 1}", "column": col, "values": None, "via": "expr", "cond": True,
+                            "context": dict(ctx), "resolved": False, "current": "none", "sites": [stmt],
+                            "effect": {"term": tid, "values": None}})
+        return out
+
+    def _reads(self, rule_of, rules, state, paths) -> list:
+        """상태 술어를 조건에 둔 규칙 → 읽기(같은 술어·키·현재 행·자기 경로끼리 묶음)."""
+        by_id = {r["id"]: r for r in rules}
+        groups = {}
+        for r, ids in rule_of:
+            for rid in ids:
+                rule = by_id[rid]
+                for p in _walk_preds(cond_from_json(rule["when"])):
+                    if p.term not in state:
+                        continue
+                    of_path = r.get("path") if p.term == r["term"] else None
+                    keys = r["keys"] or None
+                    cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
+                    k = canon_json([cond_to_json(p), keys, cur, of_path])
+                    g = groups.setdefault(k, {"pred": p, "keys": keys, "current": cur, "of_path": of_path,
+                                              "column": self._col_of(p.term, r["table"]), "rules": []})
+                    if rid not in g["rules"]:
+                        g["rules"].append(rid)
+        out = []
+        for i, (_, g) in enumerate(sorted(groups.items()), 1):
+            p = g["pred"]
+            d = {"id": f"R{i}", "column": g["column"], "op": p.op, "term": p.term, "pred": cond_to_json(p),
+                 "rules": sorted(g["rules"])}
+            if p.value is not None:
+                d["value"] = list(p.value) if isinstance(p.value, tuple) else p.value
+            if g["keys"]:
+                d["keys"] = g["keys"]
+            if g["current"] is not None:
+                d["current"] = g["current"]
+            if g["of_path"]:
+                d["of_path"] = g["of_path"]
+            out.append(d)
+        return out
+
+    def _col_of(self, tid, table):
+        spec = self.tables.get(table) or {}
+        for c in spec.get("columns") or ():
+            if self.gloss.term_of(c) == tid:
+                return c
+        phys = (self.gloss.entries.get(tid) or {}).get("physical") or [tid]
+        return phys[0].upper()
 
     def _rules(self, r) -> list:
         v, tid = r["val"], r["term"]
         dom = self._domain(tid)
-        base_cond = r["cond"]
+        base_cond = conj(*r["conds"], *(c for _, c in r["parts"]))
+        if v.kind == "lit" and v.value is None:
+            return []                                        # NULL 쓰기는 결정 값이 아니다(상태 경로로만)
         if v.kind == "unknown":
             self.stats["unresolved_writes"] += 1
             self.ledger.append({"kind": "unresolved_value", "entry": r["entry"], "stmt": r["stmt"],
@@ -1096,7 +1399,13 @@ def build(data: dict) -> tuple[dict, dict]:
     grules = [dict(r, side="guide", id=r.get("id") or f"guide.{i}") for i, r in enumerate(data.get("guide") or (), 1)]
     pairs = []
     for a in data.get("alignment") or ():
-        pairs.append({"guide": a["guide"], "code": dict(a["code"], paths=[])})
+        # 짝 경로: 그 값을 상수·DEFAULT로 쓰는 경로. 선택·식 값이나 키 출처 미상(원자가 붙는 경로)은 짝에 넣지 않는다(§10.1)
+        ps = [p["id"] for p in paths if p["effect"]["term"] == a["code"]["term"]
+              and a["code"].get("value") in (p["effect"]["values"] or ()) and p.get("via") in ("const", "default")
+              and not p.get("key_origins")]
+        pairs.append({"guide": a["guide"], "code": dict(a["code"], paths=ps)})
+    for p in paths:
+        p.pop("effect", None)
     bundle = {"format": "ir-case-1", "terms": gloss.ir_terms(), "rules": grules + crules, "paths": paths,
               "reads": reads, "pairs": pairs}
     for k in ("align", "config", "checks"):

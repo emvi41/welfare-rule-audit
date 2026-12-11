@@ -24,9 +24,16 @@ GLOSSARY = [
      "meanings": {"Y": "지급", "N": "미지급", "H": "보류"}},
     {"id": "T:AMT", "domain": "money", "physical": ["PAY_AMT"]},
     {"id": "T:BASE", "domain": "money", "physical": ["BASE_AMT"]},
-    {"id": "T:INC", "domain": "money", "physical": ["INCOME"]},
+    {"id": "T:INC", "domain": "money", "null": {"nullable": True}, "physical": ["INCOME"]},
     {"id": "T:STOP", "domain": "code", "codes": ["Y", "N"], "physical": ["STOP_YN"]},
     {"id": "T:PRCS", "domain": "code", "codes": ["NEW", "CHG"], "category": "procedure", "physical": ["PRCS_CD"]},
+    {"id": "T:STAT", "domain": "code", "codes": ["01", "03", "09", "Y", "N"], "null": {"nullable": True},
+     "physical": ["STAT_CD"]},
+    {"id": "T:STATX", "domain": "code", "null": {"nullable": True}, "physical": ["STATX_CD"]},
+    {"id": "T:INV", "domain": "code", "codes": ["Y", "N"]},
+    {"id": "T:BIZ", "domain": "code", "codes": ["K", "P2"], "physical": ["BIZ_CD"]},
+    {"id": "T:KIND", "domain": "code", "codes": ["1", "2"], "physical": ["KIND_CD"]},
+    {"id": "T:SEQ", "domain": "int", "physical": ["SEQ"]},
 ]
 
 PROFILE = {
@@ -341,7 +348,334 @@ def c80():
         rename(exp, {"E1": e1}) + extra
 
 
-CASE_FNS = {1: c1, 4: c4, 11: c11, 18: c18, 20: c20, 24: c24, 79: c79, 80: c80}
+# ---------------------------------------------------------------- 2단계: 상태(§9.7)
+
+APPL_COLS = ("APPL_ID", "AGE", "INCOME", "STAT_CD", "PAY_YN")
+
+
+def table(name="ELDER_APPL", cols=APPL_COLS, keys=("APPL_ID",), defaults=None):
+    """테이블 명세(오라클 ALL_TAB_COLUMNS·키 스냅샷 모양, §9.9)."""
+    defaults = defaults or {}
+    return {"table": name, "keys": list(keys),
+            "columns": [dict({"name": c}, **({"default": defaults[c]} if c in defaults else {})) for c in cols]}
+
+
+def guarded(cond, stmt, kind="update", var="param", indent=8):
+    """`if (cond) { commonDao.kind(stmt) }`. cond가 None이면 조건 없이."""
+    if cond is None:
+        return jcall(stmt, kind, var, indent)
+    pad = " " * indent
+    return f"{pad}if ({cond}) {{\n" + jcall(stmt, kind, var, indent + 4) + f"\n{pad}}}"
+
+
+def screen_app(app, url, method, body, stage, sql_ns, stmts, columns=("applId", "age"), controls="", program=PRG):
+    """화면 하나(이벤트 → 컨트롤러 → 서비스) + 매퍼. 돌려주는 것: (파일, 메뉴, 진입점)."""
+    files, e = online(app, url, method, AGE_LOCAL + body, controls=controls, columns=columns)
+    files[f"mappers/{sql_ns}.xml"] = mapper(sql_ns, stmts)
+    return files, {f"ui/{app}.clx": ctx(stage, program)}, e
+
+
+def merge(*parts):
+    files, menu, names = {}, {}, []
+    for f, m, e in parts:
+        files.update(f)
+        menu.update(m)
+        names.append(e)
+    return files, menu, names
+
+
+INVPAIR = {"guide": {"term": "T:INV", "value": "Y"}, "code": {"term": "T:STAT", "value": "Y"}}
+
+
+def inv_pair(st):
+    return {"guide": {"term": "T:INV", "value": "Y"}, "code": {"term": "T:STAT", "value": st}}
+
+
+def inv_screen(st="Y", age=65, app="ElderInv"):
+    return screen_app(app, "/elder/inv.do", "inv", guarded(f"age >= {age}", "Inv.mark"), "INVESTIGATE", "Inv",
+                      [("update", "mark", f"UPDATE ELDER_APPL SET STAT_CD = '{st}' WHERE APPL_ID = #{{applId}}")])
+
+
+def pay_screen(where, stage="DECIDE", app="ElderPay"):
+    return screen_app(app, "/elder/decide.do", "decide", jcall("Pay.decide"), stage, "Pay",
+                      [("update", "decide", f"UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{{applId}} AND {where}")])
+
+
+def two_stage(st="Y", age=65, extra=(), db=None, terms=("T:AGE", "T:PAY", "T:STAT", "T:INV"), guide=None,
+              inv=True):
+    """조사 화면(나이 조건이면 상태 st) + 결정 화면(상태 = st면 지급) + 추가 조각."""
+    parts = ([inv_screen(st, age)] if inv else []) + [pay_screen(f"STAT_CD = '{st}'")] + list(extra)
+    files, menu, names = merge(*parts)
+    d = case(list(terms), guide, files, menu, [PAYPAIR, inv_pair(st)],
+             {"db": {"tables": [db or table()]}})
+    return d, names
+
+
+def c32():
+    """다단계 상태 전이: 조사 화면은 65세(변형 70세) 이상이면 STAT_CD = 'Y', 결정 화면은 `STAT_CD = 'Y'`인 행에 지급."""
+    irs, exps = irc.c32()
+    out = []
+    for ir, age in zip(irs, (65, 70)):
+        d, names = two_stage(age=age, guide=guide_of(ir))
+        out.append(d)
+    return out, rename(exps, {"E0": names[0], "E1": names[1]})
+
+
+def loop_batch(job, cls, stmt):
+    """목록을 돌며 문장을 부르는 배치(반복문 안 호출: 지배 조건을 구하지 못함)."""
+    body = ("        java.util.List<Object> rows = new java.util.ArrayList<>();\n"
+            "        for (Object row : rows) {\n" + jcall(stmt, var="p", indent=12) + "\n        }")
+    return batch(job, cls, body)
+
+
+def c33():
+    """상태 쓰기 경로 중 하나가 미해석: 조사 배치가 목록을 돌며 STAT_CD = 'Y'를 쓴다(반복문 안 호출이라 지배 조건 미상).
+    소스에서는 그 배치의 쓰기도 조사 효과(STAT = 'Y')의 코드 규칙이 되므로, IR층과 달리 조사 함수도 위치 원자에 기대
+    판단 불가(미분류 조건 의존)다. 결정 함수는 IR층과 같이 단계 간 미해석."""
+    ir, _ = irc.c33()
+    bf, bt = loop_batch("invJob", "InvTasklet", "InvBatch.mark")
+    bf["mappers/InvBatch.xml"] = mapper("InvBatch", [("update", "mark",
+                                                      "UPDATE ELDER_APPL SET STAT_CD = 'Y' WHERE APPL_ID = #{applId}")])
+    d, names = two_stage(guide=guide_of(ir), extra=[(bf, {"batch/invJob.xml#invJob": ctx("INVESTIGATE")}, bt)])
+    return d, [irc.E(FI, "판단 불가", sub=[irc.OPAQUE]), irc.E(irc.F, "판단 불가", sub=["단계 간 미해석"])]
+
+
+FI = "T:INV=Y@INVESTIGATE"
+
+
+def c46():
+    """상태 열 DEFAULT 'Y'와 상태 열을 생략한 INSERT(65세 이상만 등록)가 유일한 작성자 → DEFAULT 경로가 불변식에 들어 일치."""
+    ir, exp = irc.c46()
+    ins = screen_app("ElderReg", "/elder/reg.do", "reg", guarded("age >= 65", "Reg.ins", "insert"), "INVESTIGATE",
+                     "Reg", [("insert", "ins", "INSERT INTO ELDER_APPL (APPL_ID, AGE) VALUES (#{applId}, #{age})")])
+    d, names = two_stage(guide=guide_of(ir), inv=False, extra=[ins], db=table(defaults={"STAT_CD": "'Y'"}))
+    return d, rename(exp, {"E0": names[1], "E1": names[0]})
+
+
+def stat_combo(items):
+    its = "".join(f'    <cl:item label="{v}" value="{v}"/>\n' for v in items)
+    return f"""  <cl:comboBox id="cmbStat">
+    <cl:datamapbind property="value" datacontrolid="dmAppl" columnname="statCd"/>
+{its}  </cl:comboBox>
+"""
+
+
+def manual_inv(items):
+    """담당자가 화면 콤보에서 고른 상태를 쓰는 조사 화면(`SET STAT_CD = #{statCd}`)."""
+    return screen_app("ElderInvM", "/elder/invm.do", "invm", jcall("InvM.set"), "INVESTIGATE", "InvM",
+                      [("update", "set", "UPDATE ELDER_APPL SET STAT_CD = #{statCd} WHERE APPL_ID = #{applId}")],
+                      columns=("applId", "age", "statCd"), controls=stat_combo(items))
+
+
+def c60():
+    """60: 조사 화면(65세 이상이면 '03') + 담당자 콤보 조사 화면(01·03·09 중 고름), 결정은 '03'만 봄 → 결정 함수 수동 결정.
+    소스에서는 콤보 쓰기도 조사 효과(STAT = '03' 선택)의 규칙이라 조사 함수도 수동 결정이고(사람이 '03'을 고를 수 있음),
+    '01'·'09' 선택은 지침 짝 없는 코드 단독 효과다."""
+    ir, exp = irc.c60()
+    d, names = two_stage(st="03", guide=guide_of(ir), extra=[manual_inv(["01", "03", "09"])])
+    exp = rename(exp, {"E0": names[0], "E1": names[1]})
+    exp[0] = irc.E(FI, "수동 결정", sub=["수동 결정 의존(하한을 사람 선택에 맡김)"])
+    return d, exp + [irc.E("code:T:STAT=01@INVESTIGATE", "코드 단독"), irc.E("code:T:STAT=09@INVESTIGATE", "코드 단독")]
+
+
+def c61():
+    """61: 60과 같지만 콤보 항목이 화면에 없고(서버에서 채움) 값 집합을 구할 수 없음 → 결정 함수 단계 간 미해석."""
+    ir, exp = irc.c61()
+    d, names = two_stage(st="03", guide=guide_of(ir), extra=[manual_inv([])])
+    return d, rename(exp, {"E0": names[0], "E1": names[1]})
+
+
+def c67():
+    """DEFAULT '01'인 상태 열에 다른 등록 화면이 NULL을 명시해 INSERT(ON NULL 아님) → 그 경로는 '01'의 작성자가 아니라 일치."""
+    ir, exp = irc.c67()
+    ins = screen_app("ElderReg", "/elder/reg.do", "reg", jcall("Reg.ins", "insert"), "INVESTIGATE", "Reg",
+                     [("insert", "ins", "INSERT INTO ELDER_APPL (APPL_ID, STAT_CD) VALUES (#{applId}, NULL)")])
+    d, names = two_stage(st="01", guide=guide_of(ir), extra=[ins], db=table(defaults={"STAT_CD": "'01'"}))
+    return d, rename(exp, {"E0": names[0], "E1": names[1]})
+
+
+def c89():
+    """코드 그룹 없는 상태 열(STATX_CD): 조사 화면은 65세 이상이면 'Y', 다른 화면은 입력 칸 값(`#{statx}`)을 씀(값 집합 미상)
+    → 결정 함수 단계 간 미해석."""
+    ir, exp = irc.c89()
+    inv = screen_app("ElderInv", "/elder/inv.do", "inv", guarded("age >= 65", "Inv.mark"), "INVESTIGATE", "Inv",
+                     [("update", "mark", "UPDATE ELDER_APPL SET STATX_CD = 'Y' WHERE APPL_ID = #{applId}")])
+    free = screen_app("ElderInvM", "/elder/invm.do", "invm", jcall("InvM.set"), "INVESTIGATE", "InvM",
+                      [("update", "set", "UPDATE ELDER_APPL SET STATX_CD = #{statx} WHERE APPL_ID = #{applId}")],
+                      columns=("applId", "age", "statx"))
+    pay = pay_screen("STATX_CD = 'Y'")
+    files, menu, names = merge(inv, free, pay)
+    d = case(["T:AGE", "T:PAY", "T:STATX", "T:INV"], guide_of(ir), files, menu,
+             [PAYPAIR, {"guide": {"term": "T:INV", "value": "Y"}, "code": {"term": "T:STATX", "value": "Y"}}],
+             {"db": {"tables": [table(cols=("APPL_ID", "AGE", "STATX_CD", "PAY_YN"))]}})
+    return d, rename(exp, {"E0": names[0], "E1": names[2]})
+
+
+def suspend_batch(job, cls, sql, stage="SUSPEND"):
+    bf, bt = batch(job, cls, jcall(f"{cls}.run", var="p"))
+    bf[f"mappers/{cls}.xml"] = mapper(cls, [("update", "run", sql)])
+    return bf, {f"batch/{job}.xml#{job}": ctx(stage)}, bt
+
+
+def c118():
+    """결정 화면은 65세 이상이면 STAT_CD = 'Y', 중지 배치는 원래 상태를 보지 않고 소득 > 100이면 '09', 지급 화면은 'Y' 행에 지급
+    → 순서 미정 이탈. 결정·중지 쓰기는 지침에 짝이 없는 코드 단독 효과로 함께 드러난다."""
+    ir, exp = irc.c118()
+    w = screen_app("ElderDec", "/elder/dec.do", "dec", guarded("age >= 65", "Dec.mark"), "DECIDE", "Dec",
+                   [("update", "mark", "UPDATE ELDER_APPL SET STAT_CD = 'Y' WHERE APPL_ID = #{applId}")])
+    z = suspend_batch("stopJob", "StopTasklet", "UPDATE ELDER_APPL SET STAT_CD = '09' WHERE INCOME &gt; 100")
+    p = pay_screen("STAT_CD = 'Y'", stage="PAY")
+    files, menu, names = merge(w, z, p)
+    d = case(["T:AGE", "T:PAY", "T:STAT", "T:INC"], guide_of(ir), files, menu, [PAYPAIR],
+             {"db": {"tables": [table()]}})
+    return d, rename(exp, {"E1": names[2]}) + [irc.E("code:T:STAT=09@SUSPEND", "코드 단독"),
+                                                irc.E("code:T:STAT=Y@DECIDE", "코드 단독")]
+
+
+def manual_stop(st="09"):
+    """담당자 중지 화면: 고른 신청자 행에 상태 st(업무 조건 없음)."""
+    return screen_app("ElderStop", "/elder/stop.do", "stop", jcall("Stop.set"), "SUSPEND", "Stop",
+                      [("update", "set", f"UPDATE ELDER_APPL SET STAT_CD = '{st}' WHERE APPL_ID = #{{applId}}")])
+
+
+def c128():
+    """신청 INSERT는 STAT_CD 생략(DEFAULT 없음 → ⊥), 조사 65세 이상 '03', 담당자 중지 화면 '09', 지급은 `STAT_CD <> '09'` → 일치
+    (경고: 수동 상태 변경 경로). 중지 쓰기는 코드 단독 효과."""
+    ir, exp = irc.c128()
+    reg = screen_app("ElderReg", "/elder/reg.do", "reg", jcall("Reg.ins", "insert"), "APPLY", "Reg",
+                     [("insert", "ins", "INSERT INTO ELDER_APPL (APPL_ID, AGE) VALUES (#{applId}, #{age})")])
+    d, names = two_stage(st="03", guide=guide_of(ir), extra=[reg, manual_stop()])
+    files = d["code"]["files"]
+    files["mappers/Pay.xml"] = mapper("Pay", [("update", "decide", "UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE "
+                                               "APPL_ID = #{applId} AND STAT_CD &lt;&gt; '09'")])
+    return d, rename(exp, {"E0": names[0], "E1": names[1]}) + [irc.E("code:T:STAT=09@SUSPEND", "코드 단독")]
+
+
+def c130():
+    """조사(결정 단계 화면)는 55세 이상이면 'Y', 아니면 'N', 담당자 중지 화면 '09', 지급은 `STAT_CD NOT IN ('N', '09')`,
+    지침 60세 이상 → 넓음(반례 57세, 경고: 수동 상태 변경 경로). 상태 쓰기 셋은 코드 단독 효과."""
+    ir, exp = irc.c130()
+    body = ("        if (age >= 55) {\n" + jcall("Dec.yes", indent=12) + "\n        } else {\n"
+            + jcall("Dec.no", indent=12) + "\n        }")
+    w = screen_app("ElderDec", "/elder/dec.do", "dec", body, "DECIDE", "Dec",
+                   [("update", "yes", "UPDATE ELDER_APPL SET STAT_CD = 'Y' WHERE APPL_ID = #{applId}"),
+                    ("update", "no", "UPDATE ELDER_APPL SET STAT_CD = 'N' WHERE APPL_ID = #{applId}")])
+    p = pay_screen("STAT_CD NOT IN ('N', '09')")
+    files, menu, names = merge(w, manual_stop(), p)
+    d = case(["T:AGE", "T:PAY", "T:STAT"], guide_of(ir), files, menu, [PAYPAIR], {"db": {"tables": [table()]}})
+    return d, rename(exp, {"E1": names[2]}) + [irc.E("code:T:STAT=09@SUSPEND", "코드 단독"),
+                                                irc.E("code:T:STAT=N@DECIDE", "코드 단독"),
+                                                irc.E("code:T:STAT=Y@DECIDE", "코드 단독")]
+
+
+def c94():
+    """여러 사업이 쓰는 지급 열: 화면 A(사업 P 메뉴)는 65세 이상 ∧ 소득 ≤ 100이면 지급, 배치 B는 사업 코드를 잡 매개변수로
+    받아(`BIZ_CD = #{bizCd}`) 메뉴 표에 사업이 없고 65세 이상이면 같은 열에 지급 → B는 맥락 원자를 달고 P 함수에 들어가
+    판단 불가(맥락 미상 경로 의존)."""
+    ir, exp = irc.c94()
+    body = ('        long income = Long.parseLong(String.valueOf(param.get("income")));\n'
+            + guarded("age >= 65 && income <= 100", "PayA.decide"))
+    a = screen_app("ElderPay", "/elder/decide.do", "decide", body, "DECIDE", "PayA",
+                   [("update", "decide", PAY_Y)], columns=("applId", "age", "income"))
+    bf, bt = batch("payJob", "PayTasklet", jcall("PayB.run", var="p"))
+    bf["mappers/PayB.xml"] = mapper("PayB", [("update", "run", "UPDATE ELDER_APPL SET PAY_YN = 'Y' "
+                                              "WHERE BIZ_CD = #{bizCd} AND AGE &gt;= 65")])
+    files, menu, names = merge(a, (bf, {"batch/payJob.xml#payJob": {"stage": "DECIDE"}}, bt))
+    prof = {"business_keys": ["T:BIZ"]}
+    d = case(["T:AGE", "T:PAY", "T:INC", "T:BIZ"], guide_of(ir), files, menu, [PAYPAIR],
+             {"db": {"tables": [table(cols=APPL_COLS + ("BIZ_CD",))]}})
+    d["profile"].update(prof)
+    return d, rename(exp, {"A": names[0], "B": names[1]})
+
+
+STAT_TBL = ("APPL_ID", "BIZ_CD", "AGE", "STAT_CD", "PAY_YN")
+
+
+def c105():
+    """공유 상태 테이블(사업 코드, 신청자, STAT_CD): 사업 K 조사 화면은 65세 이상이면 (K, '03'), 사업 P2 조사 배치는 18세 이상이면
+    사업 코드를 잡 매개변수로 받아 '03', K 결정 화면은 `BIZ_CD = 'K' AND STAT_CD = '03'` 행에 지급 → P2 경로가 맥락 원자로
+    상한 쪽에만 들어가 판단 불가(맥락 미상 경로 의존). 두 조사 쓰기는 지침 짝이 없는 코드 단독 효과이고,
+    이름이 같아 사업을 붙여 구별한다."""
+    ir, exp = irc.c105()
+    k = screen_app("ElderInv", "/elder/inv.do", "inv", guarded("age >= 65", "InvK.mark"), "INVESTIGATE", "InvK",
+                   [("update", "mark", "UPDATE ELDER_STAT SET STAT_CD = '03' WHERE APPL_ID = #{applId} AND BIZ_CD = 'K'")])
+    bf, bt = batch("p2Job", "P2Tasklet", jcall("InvP2.run", var="p"))
+    bf["mappers/InvP2.xml"] = mapper("InvP2", [("update", "run", "UPDATE ELDER_STAT SET STAT_CD = '03' "
+                                                "WHERE BIZ_CD = #{bizCd} AND AGE &gt;= 18")])
+    pay = screen_app("ElderPay", "/elder/decide.do", "decide", jcall("Pay.decide"), "DECIDE", "Pay",
+                     [("update", "decide", "UPDATE ELDER_STAT SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} "
+                                           "AND BIZ_CD = 'K' AND STAT_CD = '03'")])
+    files, menu, names = merge(k, (bf, {"batch/p2Job.xml#p2Job": ctx("INVESTIGATE", "T:PRG2")}, bt), pay)
+    d = case(["T:AGE", "T:PAY", "T:STAT", "T:INV", "T:BIZ"], guide_of(ir), files, menu, [PAYPAIR],
+             {"db": {"tables": [table("ELDER_STAT", STAT_TBL, keys=("APPL_ID", "BIZ_CD"))]},
+              "align": ir["align"], "config": ir["config"]})
+    d["profile"]["business_keys"] = ["T:BIZ"]
+    stat = [irc.E(f"code:T:STAT=03@INVESTIGATE#{p}", "코드 단독") for p in ("T:PRG", "T:PRG2")]
+    return d, rename(exp, {"E1": names[2]}) + stat
+
+
+HIST = ("APPL_ID", "BIZ_CD", "KIND_CD", "SEQ", "AGE", "STAT_CD", "PAY_YN")
+LATEST = "SEQ = (SELECT MAX(SEQ) FROM ELDER_HIST H2 WHERE H2.APPL_ID = #{applId})"
+NEXT = "(SELECT NVL(MAX(SEQ), 0) + 1 FROM ELDER_HIST H2 WHERE H2.APPL_ID = #{applId})"
+
+
+def hist_case(terms, guide, parts, extra=None, keys=("APPL_ID", "SEQ"), cols=HIST):
+    files, menu, names = merge(*parts)
+    d = case(terms, guide, files, menu, [PAYPAIR], dict({"db": {"tables": [table("ELDER_HIST", cols, keys=keys)]}},
+                                                         **(extra or {})))
+    d["profile"]["current_row"] = [{"term": "T:SEQ", "kind": "max"}]
+    return d, names
+
+
+def c124():
+    """이력·급여 종류 키: K 조사는 65세 이상이면 새 차수(`MAX(SEQ) + 1`) 행을 넣고 급여 종류는 입력 칸 값(`#{kindCd}`),
+    P2 조사(사업 P2)는 18세 이상이면 (P2, 종류 1) 행에 '03', K 결정은 (K, 종류 1)의 최종 차수 행의 STAT_CD = '03'에 지급
+    → 급여 종류 키 값 미상 때문에 행 원자가 붙어 판단 불가(행 선택 미상 경로 의존). 두 조사 쓰기는 사업을 붙인 코드 단독."""
+    ir, exp = irc.c124()
+    k = screen_app("ElderInv", "/elder/inv.do", "inv", guarded("age >= 65", "InvK.ins", "insert"), "INVESTIGATE", "InvK",
+                   [("insert", "ins", "INSERT INTO ELDER_HIST (APPL_ID, BIZ_CD, KIND_CD, SEQ, STAT_CD) VALUES "
+                                      f"(#{{applId}}, 'K', #{{kindCd}}, {NEXT}, '03')")],
+                   columns=("applId", "age", "kindCd"))
+    p2 = screen_app("ElderInvP2", "/elder/invp2.do", "invp2", guarded("age >= 18", "InvP2.mark"), "INVESTIGATE",
+                    "InvP2", [("update", "mark", "UPDATE ELDER_HIST SET STAT_CD = '03' WHERE APPL_ID = #{applId} "
+                                                 "AND BIZ_CD = 'P2' AND KIND_CD = '1'")], program="T:PRG2")
+    pay = screen_app("ElderPay", "/elder/decide.do", "decide", jcall("Pay.decide"), "DECIDE", "Pay",
+                     [("update", "decide", "UPDATE ELDER_HIST SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND "
+                                           f"BIZ_CD = 'K' AND KIND_CD = '1' AND {LATEST} AND STAT_CD = '03'")])
+    d, names = hist_case(["T:AGE", "T:PAY", "T:STAT", "T:INV", "T:BIZ", "T:KIND", "T:SEQ"], guide_of(ir),
+                         [k, p2, pay], {"align": ir["align"], "config": ir["config"]},
+                         keys=("APPL_ID", "BIZ_CD", "KIND_CD", "SEQ"))
+    d["profile"]["business_keys"] = ["T:BIZ"]
+    stat = [irc.E(f"code:T:STAT=03@INVESTIGATE#{p}", "코드 단독") for p in ("T:PRG", "T:PRG2")]
+    return d, rename(exp, {"E1": names[2]}) + stat
+
+
+def c132():
+    """이력 테이블: 조사는 70세 이상이면 새 차수 행에 '03', 정정 배치는 `SEQ < 최종 차수`인 과거 행에 65세 이상이면 '03',
+    결정은 최종 차수 행의 STAT_CD = '03'에 지급, 지침 65세 이상 → 정정 배치는 현재 행 조건과 모순이라 빠지고 좁음(반례 67세).
+    변형: 정정 배치의 차수가 잡 매개변수(`SEQ = #{seq}`)면 행 원자가 붙어 판단 불가(행 선택 미상 경로 의존)."""
+    irs, exps = irc.c132()
+    out, names = [], []
+    for ir, where in zip(irs, ("SEQ &lt; (SELECT MAX(SEQ) FROM ELDER_HIST H2 WHERE H2.APPL_ID = ELDER_HIST.APPL_ID)",
+                              "SEQ = #{seq}")):
+        i = screen_app("ElderInv", "/elder/inv.do", "inv", guarded("age >= 70", "Inv.ins", "insert"), "INVESTIGATE",
+                       "Inv", [("insert", "ins", f"INSERT INTO ELDER_HIST (APPL_ID, SEQ, AGE, STAT_CD) VALUES "
+                                                 f"(#{{applId}}, {NEXT}, #{{age}}, '03')")])
+        b = suspend_batch("fixJob", "FixTasklet", f"UPDATE ELDER_HIST SET STAT_CD = '03' WHERE AGE &gt;= 65 AND {where}",
+                          stage="INVESTIGATE")
+        pay = screen_app("ElderPay", "/elder/decide.do", "decide", jcall("Pay.decide"), "DECIDE", "Pay",
+                         [("update", "decide", "UPDATE ELDER_HIST SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND "
+                                               f"{LATEST} AND STAT_CD = '03'")])
+        d, names = hist_case(["T:AGE", "T:PAY", "T:STAT", "T:SEQ"], guide_of(ir), [i, b, pay],
+                             cols=("APPL_ID", "SEQ", "AGE", "STAT_CD", "PAY_YN"))
+        out.append(d)
+    exps = rename(exps, {"E1": names[2]})
+    return out, [e + [irc.E("code:T:STAT=03@INVESTIGATE", "코드 단독")] for e in exps]
+
+
+CASE_FNS = {1: c1, 4: c4, 11: c11, 18: c18, 20: c20, 24: c24, 79: c79, 80: c80,
+            32: c32, 33: c33, 46: c46, 60: c60, 61: c61, 67: c67, 89: c89, 118: c118, 128: c128, 130: c130,
+            94: c94, 105: c105, 124: c124, 132: c132}
 
 
 def build(n):

@@ -261,8 +261,285 @@
   },
   "code": {
    "stage": "M4",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "code-1",
+    "glossary": [
+     {
+      "id": "T:AGE",
+      "domain": "int",
+      "physical": [
+       "AGE"
+      ]
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ],
+      "physical": [
+       "PAY_YN"
+      ],
+      "meanings": {
+       "Y": "지급",
+       "N": "미지급",
+       "H": "보류"
+      }
+     },
+     {
+      "id": "T:STAT",
+      "domain": "code",
+      "codes": [
+       "01",
+       "03",
+       "09",
+       "Y",
+       "N"
+      ],
+      "null": {
+       "nullable": true
+      },
+      "physical": [
+       "STAT_CD"
+      ]
+     },
+     {
+      "id": "T:INV",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     }
+    ],
+    "profile": {
+     "map_getters": [
+      "get",
+      "getString",
+      "getInt",
+      "getValue"
+     ],
+     "value_preserving_calls": [
+      "Integer.parseInt",
+      "String.valueOf",
+      "Double.parseDouble"
+     ],
+     "row_binding": {
+      "applicant_keys": [
+       "APPL_ID"
+      ]
+     },
+     "menu": {
+      "ui/ElderPay.clx": {
+       "stage": "DECIDE",
+       "program": "T:PRG"
+      },
+      "ui/ElderReg.clx": {
+       "stage": "INVESTIGATE",
+       "program": "T:PRG"
+      }
+     },
+     "mybatis": {
+      "dao_methods": [
+       {
+        "type": "CommonDao",
+        "method": "selectOne",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "selectList",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "insert",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "update",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "delete",
+        "arg": 0
+       }
+      ]
+     }
+    },
+    "code": {
+     "files": {
+      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND STAT_CD = 'Y'\n  </update>\n</mapper>\n",
+      "ui/ElderReg.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/reg.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+      "ui/ElderReg.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+      "server/ElderRegCtr.java": "public class ElderRegCtr {\n    private final ElderRegService service;\n\n    public ElderRegCtr(ElderRegService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/reg.do\")\n    public void reg(Map<String, Object> param) {\n        service.reg(param);\n    }\n}\n",
+      "server/ElderRegService.java": "public class ElderRegService {\n    private final CommonDao commonDao;\n\n    public ElderRegService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void reg(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        if (age >= 65) {\n            commonDao.insert(\"Reg.ins\", param);\n        }\n    }\n}\n",
+      "mappers/Reg.xml": "<mapper namespace=\"Reg\">\n  <insert id=\"ins\">\n    INSERT INTO ELDER_APPL (APPL_ID, AGE) VALUES (#{applId}, #{age})\n  </insert>\n</mapper>\n"
+     }
+    },
+    "guide": [
+     {
+      "id": "gi",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:INV",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      }
+     },
+     {
+      "id": "gi_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:INV",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      }
+     },
+     {
+      "id": "gd",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:INV",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "gd_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:INV",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     }
+    ],
+    "alignment": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y"
+      }
+     },
+     {
+      "guide": {
+       "term": "T:INV",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:STAT",
+       "value": "Y"
+      }
+     }
+    ],
+    "db": {
+     "tables": [
+      {
+       "table": "ELDER_APPL",
+       "keys": [
+        "APPL_ID"
+       ],
+       "columns": [
+        {
+         "name": "APPL_ID"
+        },
+        {
+         "name": "AGE"
+        },
+        {
+         "name": "INCOME"
+        },
+        {
+         "name": "STAT_CD",
+         "default": "'Y'"
+        },
+        {
+         "name": "PAY_YN"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "function": "T:INV=Y@INVESTIGATE",
+     "verdict": "일치"
+    },
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "일치"
+    }
+   ]
   }
  }
 }

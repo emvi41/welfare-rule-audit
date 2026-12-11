@@ -538,15 +538,23 @@ class Pipeline:
                 continue
             subs = [S_UNALIGNED] if st is not None and st not in dc.CLOSED_STATES else []
             out.append({"function": _label(gkey), "verdict": V_UNIMPL, "subtypes": subs, "warnings": []})
+        left = [ckey for kind, ckey in unpaired_code if (kind, ckey) not in used_c]
+        seen = {}
+        for ckey in left:
+            seen.setdefault(_label(ckey, "code"), set()).add(ckey)
         for kind, ckey in unpaired_code:
             if (kind, ckey) in used_c:
                 continue
+            lab = _label(ckey, "code")
+            if len(seen[lab]) > 1 and ckey[3] is not None:
+                # 같은 이름의 코드 효과가 여러 사업·기간에 있으면 사업(·기간)을 붙여 구별한다
+                lab += f"#{ckey[3]}" + (f"~{ckey[5]}" if ckey[5] is not None else "")
             if ckey[3] is None:
                 # 사업을 정하지 못한 코드 효과(§12.2): 같은 쓰기 대상의 다른 맥락이 없으면 맥락 미상 목록
                 out.append({"function": _label(ckey, "code"), "verdict": vd.V_UNKNOWN,
                             "subtypes": [R_CONTEXT_UNKNOWN], "warnings": []})
                 continue
-            out.append({"function": _label(ckey, "code"), "verdict": V_CODE_ONLY, "subtypes": [], "warnings": []})
+            out.append({"function": lab, "verdict": V_CODE_ONLY, "subtypes": [], "warnings": []})
         for rid, tgt in self.gg.not_compared:
             out.append({"function": f"rule:{rid}", "verdict": V_NOT_COMPARED, "subtypes": [tgt], "warnings": []})
         return out

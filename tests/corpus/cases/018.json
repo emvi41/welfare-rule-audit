@@ -34,6 +34,9 @@
      {
       "id": "T:INC",
       "domain": "money",
+      "null": {
+       "nullable": true
+      },
       "physical": [
        "INCOME"
       ]
