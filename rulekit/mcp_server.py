@@ -61,9 +61,12 @@ TOOLS = [
           {"rewrite": B}, [], lambda w, a: api.terms_check(w, a.get("rewrite", False))),
     _tool("guideline_ingest", "1단계 시작: local-ocr의 pages.json(권장: 쪽마다 글자 수·OCR 품질 관문이 같이 옴), 다른 JSON 또는 "
           "txt/md 폴더로 조각 장부를 만든다. doc: 둘째 지침부터 이름을 준다(그 문서만 바뀜). 결과의 held_pages·missing_source_pages·"
-          "unmeasured_pages는 사람이 쪽을 확인해야(confirm-page, 사람 명령) 닫힌다. 너는 확인을 대신 기록하지 않는다.",
-          {"pages": S, "previous_work": S, "doc": S}, ["pages"],
-          lambda w, a: api.guideline_ingest(w, a["pages"], a.get("previous_work"), a.get("doc", ""))),
+          "unmeasured_pages·blank_pages는 사람이 쪽을 확인해야(confirm-page, 사람 명령) 닫힌다. 너는 확인을 대신 기록하지 않는다. "
+          "page_count: pages.json이 아닌 입력(폴더·다른 JSON)의 문서 전체 쪽 수(PDF에서 확인한 값). "
+          "page_range: 사용자가 정한 감사 범위만 다룰 때(예: 1-150). 범위는 보고서에 그대로 표시된다.",
+          {"pages": S, "previous_work": S, "doc": S, "page_count": {"type": "integer"}, "page_range": S}, ["pages"],
+          lambda w, a: api.guideline_ingest(w, a["pages"], a.get("previous_work"), a.get("doc", ""), a.get("page_count"),
+                                            a.get("page_range"))),
     _tool("guideline_next", "아직 배정하지 않은 지침 조각과 그 표지(수량·비교어·예외·양태·참조).",
           {"limit": I, "page": I, "doc": S}, [],
           lambda w, a: api.guideline_next(w, a.get("limit", 20), a.get("page"), a.get("doc"))),
@@ -113,7 +116,9 @@ _CLI = {
     "compare_run": lambda a: ["compare", "run"] + (["--allow-incomplete"] if a.get("allow_incomplete") else []),
     "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]
     + (["--previous-work", a["previous_work"]] if a.get("previous_work") else [])
-    + (["--doc", a["doc"]] if a.get("doc") else []),
+    + (["--doc", a["doc"]] if a.get("doc") else [])
+    + (["--page-count", str(a["page_count"])] if a.get("page_count") else [])
+    + (["--page-range", a["page_range"]] if a.get("page_range") else []),
     "code_scope": lambda a: ["code", "scope"] + sum((["--entry", x] for x in a.get("entries") or []), [])
     + (["--entries-file", a["entries_file"]] if a.get("entries_file") else [])
     + sum((["--term", x] for x in a.get("terms") or []), []) + sum((["--column", x] for x in a.get("columns") or []), [])

@@ -1,0 +1,138 @@
+{
+ "schema": "local-ocr/pages-1",
+ "doc_id": "70d091ab97da",
+ "source": {
+  "path": "s.pdf",
+  "name": "s.pdf",
+  "sha256": "70d091ab97da52c30dded9c0b92e2417afe95f6069cc0e019fc9a697710aa9ba",
+  "pages": 4
+ },
+ "engines": [
+  "fake",
+  "fake2"
+ ],
+ "coordinates": "pt, 쪽 CropBox 왼쪽 위 원점",
+ "pages": [
+  {
+   "page": 1,
+   "text": "Rule one: income below 1,500,000 won\nSecond line of text here",
+   "source": "text_layer",
+   "plan": "text_layer",
+   "chars": 51,
+   "measured_chars": 51,
+   "ocr_chars": 0,
+   "quality": {
+    "gate": "pass",
+    "reasons": []
+   },
+   "warnings": [],
+   "spans": [
+    {
+     "source": "text_layer",
+     "bbox": [
+      30.0,
+      42.48,
+      240.11,
+      54.48
+     ],
+     "chars": 31
+    },
+    {
+     "source": "text_layer",
+     "bbox": [
+      30.0,
+      72.48,
+      156.07,
+      84.48
+     ],
+     "chars": 20
+    }
+   ]
+  },
+  {
+   "page": 2,
+   "text": "기준액 1,500,000원",
+   "source": "ocr",
+   "plan": "ocr",
+   "chars": 13,
+   "measured_chars": 0,
+   "ocr_chars": 13,
+   "quality": {
+    "gate": "pass",
+    "reasons": []
+   },
+   "warnings": [
+    "쪽 전체를 그리지 못해 그림 원본만 OCR함: 그림 위에 그린 글자·도형은 빠질 수 있음"
+   ],
+   "spans": [
+    {
+     "source": "ocr",
+     "engine": "fake",
+     "bbox": [
+      54.0,
+      54.0,
+      230.0,
+      70.0
+     ],
+     "conf": 0.965,
+     "chars": 13
+    }
+   ]
+  },
+  {
+   "page": 3,
+   "text": "",
+   "source": "empty",
+   "plan": "empty",
+   "chars": 0,
+   "measured_chars": 0,
+   "ocr_chars": 0,
+   "quality": {
+    "gate": "pass",
+    "reasons": []
+   },
+   "warnings": [],
+   "spans": []
+  },
+  {
+   "page": 4,
+   "text": "Header text of the mixed page is long\n기준액 1,500,000원",
+   "source": "mixed",
+   "plan": "mixed",
+   "chars": 43,
+   "measured_chars": 30,
+   "ocr_chars": 13,
+   "quality": {
+    "gate": "pass",
+    "reasons": []
+   },
+   "warnings": [
+    "쪽 전체를 그리지 못해 그림 원본만 OCR함: 그림 위에 그린 글자·도형은 빠질 수 있음"
+   ],
+   "spans": [
+    {
+     "source": "text_layer",
+     "bbox": [
+      30.0,
+      22.48,
+      228.77,
+      34.48
+     ],
+     "chars": 30
+    },
+    {
+     "source": "ocr",
+     "engine": "fake",
+     "bbox": [
+      54.0,
+      104.0,
+      230.0,
+      120.0
+     ],
+     "conf": 0.965,
+     "chars": 13
+    }
+   ]
+  }
+ ]
+}

@@ -52,11 +52,18 @@ class Work(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def ingest(self, pages, name="pages.json", doc="", schema="local-ocr/pages-1"):
+    def ingest(self, pages, name="pages.json", doc="", schema="local-ocr/pages-1", page_count=None, page_range="auto"):
+        """page_range 'auto': the span of the pages given is the declared audit range (these tests are about
+        one or two pages, not a whole document)."""
         p = self.tmp / name
         body = {"schema": schema, "doc_id": "t", "pages": pages} if schema else pages
+        if schema and page_count:
+            body["source"] = {"name": "t.pdf", "sha256": "0" * 64, "pages": page_count}
         p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
-        return api.guideline_ingest(self.work, p, doc=doc)
+        if page_range == "auto":
+            nums = [x["page"] for x in pages]
+            page_range = f"{min(nums)}-{max(nums)}" if nums and not page_count else None
+        return api.guideline_ingest(self.work, p, doc=doc, page_range=page_range)
 
     def close_fragments(self):
         led = store.read_json(store.path(self.work, "guideline_ledger"))
@@ -123,7 +130,7 @@ class PageStateTest(Work):
 
 class MarkerTest(unittest.TestCase):
     def ledger(self, text):
-        return G.build_ledger([measured(1, text)])
+        return G.build_ledger([measured(1, text)], page_count=1)
 
     def rule(self, op, value=3044848):
         return {"rule_id": "G-1", "modality": "OBLIGATION",
@@ -179,7 +186,7 @@ class MarkerTest(unittest.TestCase):
 
 class ReferenceTest(unittest.TestCase):
     def test_reference_resolves_or_explains(self):
-        led = G.build_ledger([measured(1, "1. 개요\n세부 기준은 별표 2 참조"), measured(2, "별표 2\n기준표")])
+        led = G.build_ledger([measured(1, "1. 개요\n세부 기준은 별표 2 참조"), measured(2, "별표 2\n기준표")], page_count=2)
         f = frag_with(led, "세부 기준")
         refs = [m["id"] for m in f["markers"] if m["type"] == "reference"]
         self.assertEqual(len(refs), 2)
@@ -244,3 +251,87 @@ class IdentityTest(Work):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtractorContractTest(Work):
+    """Review of 1a42ca3, K1: the local-ocr pages-1 contract, end pages, the gate allowlist, blank pages, counts
+    taken only from the contract, and numbers without a unit. The fixture is local-ocr 1547f27's own pages.json
+    from its test engines (tests/fixtures/local-ocr-pages-1.json): it shows the two tools agree on the format,
+    not OCR accuracy."""
+    FIX = KIT / "tests" / "fixtures" / "local-ocr-pages-1.json"
+
+    def load_fixture(self):
+        return json.loads(self.FIX.read_text(encoding="utf-8"))
+
+    def write(self, body, name="lo.json"):
+        p = self.tmp / name
+        p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        return p
+
+    def test_local_ocr_output_is_read_as_the_contract(self):
+        body = self.load_fixture()
+        doc = G.load_document(self.FIX)
+        self.assertEqual(doc["page_count"], body["source"]["pages"])
+        self.assertEqual(doc["source_sha256"], body["source"]["sha256"])
+        for row, src in zip(doc["pages"], body["pages"]):
+            self.assertEqual(row["declared_chars"], src["chars"])
+            self.assertEqual(row["measured_chars"] + row["ocr_chars"], src["chars"])
+            self.assertEqual(row["quality"]["gate"], src["quality"]["gate"])
+        out = api.guideline_ingest(self.work, self.FIX)
+        self.assertEqual(out["page_count"], 4)
+        self.assertEqual(out["page_gaps"], [])
+        self.assertEqual(out["char_accounting_mismatch_pages"], [])
+        self.assertEqual(out["blank_pages"], [3])  # source 'empty', gate 'pass': still not looked at
+        self.close_fragments()
+        self.assertFalse(api.guideline_coverage(self.work)["complete"])
+        api.guideline_confirm_page(self.work, 3, "no_text", "빈 쪽(그림 없음) 확인", "박")
+        self.assertTrue(api.guideline_coverage(self.work)["complete"])
+
+    def test_end_pages_missing_from_the_input_are_found(self):
+        body = self.load_fixture()
+        body["pages"] = body["pages"][:2]  # the extraction stopped after page 2 of 4
+        out = api.guideline_ingest(self.work, self.write(body))
+        self.assertEqual(out["page_gaps"], [3, 4])
+        self.assertEqual(sorted(out["missing_source_pages"]), [3, 4])
+        # a declared range keeps the audit partial on purpose, and the ledger says so
+        out = api.guideline_ingest(self.work, self.write(body), page_range="1-2")
+        self.assertEqual((out["page_range"], out["page_gaps"]), ("1-2", []))
+        with self.assertRaises(ValueError):
+            api.guideline_ingest(self.work, self.write(body), page_count=9)  # the PDF says 4
+
+    def test_only_pass_closes_the_gate(self):
+        for gate in ("fail", "low_confidence", None, "hold"):
+            with self.subTest(gate=gate):
+                p = measured(1)
+                p["quality"] = {"gate": gate, "reasons": []} if gate else {}
+                out = self.ingest([p])
+                self.assertEqual(out["held_pages"], [1])
+
+    def test_counts_are_taken_only_from_the_contract(self):
+        p = measured(1)
+        out = self.ingest([p], schema="something-else/1")
+        self.assertEqual(out["unmeasured_pages"], [1])  # a JSON that only claims to have measured
+        q_ = measured(1)
+        q_["chars"] = q_["measured_chars"] + 5  # local-ocr counted text this file no longer carries
+        out = self.ingest([q_])
+        self.assertEqual(out["char_accounting_mismatch_pages"], [1])
+
+    def test_unknown_page_count_keeps_the_stage_open(self):
+        out = self.ingest([measured(1)], page_range=None)
+        self.assertEqual(out["page_count_unknown_docs"], [""])
+        out = self.ingest([measured(1)], page_range=None, page_count=1)
+        self.assertEqual(out["page_count_unknown_docs"], [])
+
+    def test_an_edited_ledger_does_not_keep_its_page_totals(self):
+        self.ingest([measured(1)])
+        path = store.path(self.work, "guideline_ledger")
+        led = store.read_json(path)
+        led["fragments"][0]["text"] = led["fragments"][0]["text"][:10]  # a fragment cut short by hand
+        store.write_json(path, led)
+        self.assertEqual(api.guideline_coverage(self.work)["char_accounting_mismatch_pages"], [1])
+
+    def test_numbers_without_a_unit_are_markers(self):
+        led = G.build_ledger([measured(1, "생계급여 선정기준액\n1인 가구 820,556 2인 가구 1,343,773\n2026년 기준")],
+                             page_count=1)
+        nums = [m["text"] for f in led["fragments"] for m in f["markers"] if m.get("kind") == "bare_number"]
+        self.assertEqual(nums, ["820,556", "1,343,773"])  # the year is not an amount

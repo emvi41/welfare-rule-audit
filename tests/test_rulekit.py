@@ -122,7 +122,7 @@ class Base(unittest.TestCase):
         cfg = json.loads(json.dumps(boundary.load_config(w)))
         cfg["external_systems"] = [{"name": "금융정보시스템", "aliases": []}]
         store.write_json(store.path(w, "boundary"), cfg)
-        api.guideline_ingest(w, self.tmp / "pages.json")
+        api.guideline_ingest(w, self.tmp / "pages.json", page_range="77")
         q = api.terms_add(w, "금융재산 조회 결과")["id"]
         a = api.terms_add(w, "금융재산")["id"]
         per = api.terms_add(w, "기준 적용기간", physical=["VALID_FROM"])["id"]
@@ -219,7 +219,7 @@ class TermsTest(Base):
 class GuidelineTest(Base):
     def test_ledger_markers_and_hints(self):
         api.terms_import(self.work, self.tmp / "terms.json")
-        out = api.guideline_ingest(self.work, self.tmp / "pages.json")
+        out = api.guideline_ingest(self.work, self.tmp / "pages.json", page_range="77")
         self.assertEqual(out["fragments"], 4)
         frags = {f["id"]: f for f in api.guideline_next(self.work, 10)["fragments"]}
         vals = [m["value"] for m in frags[F[1]]["markers"] if m["type"] == "quantity"]

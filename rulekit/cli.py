@@ -63,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--pages", required=True)
     x.add_argument("--previous-work", help="이전 판 작업 폴더: 같은 문장의 배정·규칙 재사용")
     x.add_argument("--doc", default="", help="문서 이름(둘째 지침부터). 같은 이름의 문서만 바꾸고 다른 문서는 그대로 둠")
+    x.add_argument("--page-count", type=int, help="문서 전체 쪽 수(local-ocr pages.json은 PDF에서 읽어 옴; 폴더·다른 JSON만 필요)")
+    x.add_argument("--page-range", help="이번 감사가 다루는 쪽(예: 77 또는 1-150,160-170). 보고서에 범위로 표시됨")
     x = g.add_parser("next", help="아직 배정되지 않은 조각")
     x.add_argument("--limit", type=int, default=20)
     x.add_argument("--page", type=int)
@@ -141,7 +143,7 @@ def dispatch(ns) -> dict:
                 "list": lambda: api.terms_list(w, ns.status, ns.limit),
                 "check": lambda: api.terms_check(w, ns.rewrite)}[c]()
     if g == "guideline":
-        return {"ingest": lambda: api.guideline_ingest(w, ns.pages, ns.previous_work, ns.doc),
+        return {"ingest": lambda: api.guideline_ingest(w, ns.pages, ns.previous_work, ns.doc, ns.page_count, ns.page_range),
                 "next": lambda: api.guideline_next(w, ns.limit, ns.page, ns.doc),
                 "confirm-page": lambda: api.guideline_confirm_page(w, ns.page, ns.kind, ns.reason, ns.by, ns.doc),
                 "assign": lambda: api.guideline_assign(w, _load_rows(ns.src)),

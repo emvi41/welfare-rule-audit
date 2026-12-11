@@ -87,15 +87,28 @@ def terms_check(work, rewrite=False):
 
 
 # ----- stage 1
-def guideline_ingest(work, pages, previous_work=None, doc=""):
+def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, page_range=None):
     """Build (or rebuild) one document's fragment ledger. Other documents in the same work folder are kept.
     Assignments whose fragment no longer exists (its text changed) move to assignments.stale.jsonl and are
-    reported, with the rules that cite those fragments, so nothing silently points at different text."""
+    reported, with the rules that cite those fragments, so nothing silently points at different text.
+
+    page_count: the document's page count, for input that does not carry it (a folder of transcriptions,
+    another JSON). local-ocr's pages.json carries the PDF's own count; a different number given here is an error."""
     cfg = B.load_config(work)
     src = G.load_document(pages)
     doc = doc or ""
-    new = G.build_ledger(src["pages"], hint_fn=lambda t: B.hints(t, cfg), doc=doc)
-    new["docs"][doc].update({"source_file": str(pages), "schema": src["schema"], "extractor_doc_id": src["doc_id"]})
+    if page_count is not None:
+        page_count = int(page_count)
+        if page_count < 1:
+            raise ValueError("page_count는 1 이상입니다")
+        if src.get("page_count") and src["page_count"] != page_count:
+            raise ValueError(f"page_count {page_count}이(가) PDF 쪽 수 {src['page_count']}와 다릅니다")
+    count = src.get("page_count") or page_count
+    new = G.build_ledger(src["pages"], hint_fn=lambda t: B.hints(t, cfg), doc=doc, page_count=count,
+                         page_range=G.parse_page_range(page_range))
+    new["docs"][doc].update({"source_file": str(pages), "schema": src["schema"], "extractor_doc_id": src["doc_id"],
+                             "page_count_from": "pdf" if src.get("page_count") else ("argument" if count else None),
+                             "source_sha256": src.get("source_sha256")})
     old = store.read_json(store.path(work, "guideline_ledger"))
     ledger = G.merge_ledger(old, new, doc)
     store.write_json(store.path(work, "guideline_ledger"), ledger)
@@ -113,6 +126,8 @@ def guideline_ingest(work, pages, previous_work=None, doc=""):
     out = {"doc": doc, "pages": len(new["pages"]), "fragments": len(new["fragments"]),
            "markers": sum(len(f["markers"]) for f in new["fragments"]),
            "empty_pages": [p["page"] for p in new["pages"] if p["empty"]],
+           "page_count": count, "page_range": new["docs"][doc]["page_range"],
+           "pages_outside_range": new["docs"][doc]["pages_outside_range"][:100],
            "page_gaps": new["docs"][doc]["page_gaps"],
            "other_docs_kept": sorted(k for k in ledger.get("docs", {}) if k != doc),
            "stale_assignments": sorted(stale_ids)[:100], "stale_assignments_count": len(stale_ids),

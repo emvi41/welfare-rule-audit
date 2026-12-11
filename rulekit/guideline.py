@@ -13,8 +13,13 @@ class is rule | definition | reference | non_rule. The stage is complete only wh
     resolved; a non_rule fragment that carries quantities, comparison or exception words explains each one;
   - every page's text is accounted for: the fragments hold exactly the page's characters, and the page's
     characters equal what the extractor measured independently (local-ocr: measured_chars + ocr_chars);
-  - no page is missing, unmeasured, or held by the OCR quality gate unless a person confirmed that page
-    (confirm_page), for the page text as it is now.
+  - no page is missing, blank, unmeasured, or anything but 'pass' at the OCR quality gate unless a person
+    confirmed that page (confirm_page), for the page text as it is now;
+  - the document's page count is known (local-ocr pages-1 carries the PDF page tree's count; other input
+    needs --page-count) and every page from 1 to that count is in the ledger.
+
+The extractor's counts (measured_chars, ocr_chars, chars, quality) are read only from local-ocr's pages-1
+contract: any other JSON is a transcription, unmeasured until a person confirms it.
 
 Fragment IDs are p<page>.<6 hex of the fragment text> (doc/ in front for a second document): a corrected
 or re-extracted page keeps the IDs of the fragments whose text did not change, and assignments to text
@@ -34,11 +39,15 @@ _COMPARE_WORDS = re.compile(r"이상|이하|초과|미만|이내|미달")
 COMPARE_OP = {"이상": ">=", "이하": "<=", "초과": ">", "미만": "<", "이내": "<=", "미달": "<"}
 _EXCEPTION_WORDS = re.compile(r"다만|단,|단서|제외|예외|불구하고|한하여|한정")
 _REFERENCE = re.compile(r"제\s*\d+\s*장|제\s*\d+\s*절|별표\s*\d*|붙임\s*\d*|참조|참고|「[^」]{1,60}」|\d+\s*쪽|p\.?\s*\d+")
+_BARE_NUMBER = re.compile(r"(?<![A-Za-z0-9_.,])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{3,})(?![\d,]|\.\d)")
 CLASSES = ("rule", "definition", "reference", "non_rule")
 PAGE_SCHEMA = "local-ocr/pages-1"
 # what a person may confirm about a page (confirm_page): the page is read correctly / has no text /
 # its source is a transcription that nothing can measure
 CONFIRM_KINDS = ("checked", "no_text", "unmeasured_ok")
+# page_states keys that keep the stage open (confirmed_pages is information)
+OPEN_PAGE_STATES = ("missing_source_pages", "blank_pages", "held_pages", "unmeasured_pages",
+                    "char_accounting_mismatch_pages", "page_count_unknown_docs", "pages_beyond_count")
 
 
 def _nonspace(text: str) -> int:
@@ -46,11 +55,13 @@ def _nonspace(text: str) -> int:
 
 
 def load_document(src: str | Path) -> dict:
-    """{"doc_id", "schema", "pages": [{page, text, source, measured_chars?, ocr_chars?, quality?, warnings?}]}.
+    """{"doc_id", "schema", "page_count", "pages": [{page, text, source, measured_chars?, ocr_chars?,
+    declared_chars?, quality?, warnings?}]}.
 
-    Accepts local-ocr's pages.json (schema local-ocr/pages-1: the extractor's own glyph count and OCR
-    quality gate come with each page), any JSON ([{page,text}] or {"pages": [...]}), or a folder of .txt/.md
-    files whose names hold the page number (p0077.txt, 77.md; 'manual' in the name marks a transcription)."""
+    Accepts local-ocr's pages.json (schema local-ocr/pages-1: the PDF's page count, the extractor's own glyph
+    count, its character total and the OCR quality gate come with it), any other JSON ([{page,text}] or
+    {"pages": [...]}: text only, its counts are not taken), or a folder of .txt/.md files whose names hold
+    the page number (p0077.txt, 77.md; 'manual' in the name marks a transcription)."""
     src = Path(src)
     if src.is_dir():
         pages = []
@@ -59,22 +70,31 @@ def load_document(src: str | Path) -> dict:
             if f.suffix.lower() in (".txt", ".md") and m:
                 pages.append({"page": int(m.group(1)), "text": f.read_text(encoding="utf-8-sig"),
                               "source": "manual" if "manual" in f.stem else "text_layer"})
-        return {"doc_id": "", "schema": "folder", "pages": sorted(pages, key=lambda p: p["page"])}
+        return {"doc_id": "", "schema": "folder", "page_count": None, "pages": sorted(pages, key=lambda p: p["page"])}
     data = store.read_json(src)
     meta = data if isinstance(data, dict) else {}
     rows = meta.get("pages", []) if isinstance(data, dict) else data
+    contract = meta.get("schema") == PAGE_SCHEMA
     pages = []
     for i, p in enumerate(rows, 1):
         row = {"page": int(p.get("page", i)), "text": p.get("text") or "", "source": p.get("source", "text_layer")}
-        for k in ("measured_chars", "ocr_chars"):
-            if isinstance(p.get(k), int):
-                row[k] = p[k]
-        if isinstance(p.get("quality"), dict):
-            row["quality"] = {"gate": p["quality"].get("gate"), "reasons": p["quality"].get("reasons", [])}
+        if contract:
+            # local-ocr's own counts: measured_chars = glyphs the PDF text layer draws (0 when the layer was
+            # not used), ocr_chars = characters OCR added, chars = their total in this page's text
+            for k in ("measured_chars", "ocr_chars"):
+                if isinstance(p.get(k), int) and not isinstance(p.get(k), bool):
+                    row[k] = p[k]
+            if isinstance(p.get("chars"), int) and not isinstance(p.get("chars"), bool):
+                row["declared_chars"] = p["chars"]
+            q_ = p.get("quality") if isinstance(p.get("quality"), dict) else {}
+            row["quality"] = {"gate": q_.get("gate"), "reasons": q_.get("reasons", []) or []}
         if p.get("warnings"):
             row["warnings"] = p["warnings"]
         pages.append(row)
-    return {"doc_id": meta.get("doc_id", ""), "schema": meta.get("schema", "json"), "pages": pages}
+    n = (meta.get("source") or {}).get("pages") if contract and isinstance(meta.get("source"), dict) else None
+    page_count = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+    return {"doc_id": meta.get("doc_id", ""), "schema": meta.get("schema", "json"), "page_count": page_count,
+            "source_sha256": (meta.get("source") or {}).get("sha256") if contract else None, "pages": pages}
 
 
 def load_pages(src: str | Path) -> list[dict]:
@@ -114,6 +134,18 @@ def find_markers(text: str) -> list[dict]:
             item["op"] = x["op"]
         out.append(item)
         taken.append((x["start"], x["end"] + len(x.get("comparator", "")) + 2))
+    # numbers without a unit (a table read line by line: '선정기준액 820,556 1,343,773') are amounts too until
+    # someone says what they are: grouped digits, decimals, and three or more digits
+    refs = [(m.start(), m.end()) for m in _REFERENCE.finditer(text)]
+    for m in _BARE_NUMBER.finditer(text):
+        if any(a < m.end() and m.start() < b for a, b in taken + refs):
+            continue
+        if re.fullmatch(r"(?:19|20)\d\d", m.group(0)) and re.match(r"\s*(?:년|\.\s*\d)", text[m.end():]):
+            continue  # a year (2026년, 2026. 1. 1.), not an amount
+        out.append({"type": "quantity", "kind": "bare_number", "text": m.group(0),
+                    "value": float(m.group(0).replace(",", "")) if "." in m.group(0) else int(m.group(0).replace(",", "")),
+                    "unit": ""})
+        taken.append((m.start(), m.end()))
     for m in _COMPARE_WORDS.finditer(text):
         if not any(a <= m.start() < b for a, b in taken):
             out.append({"type": "comparison", "text": m.group(0), "op": COMPARE_OP[m.group(0)]})
@@ -134,7 +166,25 @@ def fragment_id(doc: str, page: int, text: str, seen: dict) -> str:
     return base if seen[base] == 1 else f"{base}~{seen[base]}"
 
 
-def build_ledger(pages: list[dict], hint_fn=None, doc: str = "") -> dict:
+def parse_page_range(text: str | None) -> list[int] | None:
+    """'77' / '1-150,160-170' -> sorted page numbers; None for no range."""
+    if text is None or not str(text).strip():
+        return None
+    out = set()
+    for part in str(text).split(","):
+        m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", part)
+        if not m or int(m.group(1)) < 1 or (m.group(2) and int(m.group(2)) < int(m.group(1))):
+            raise ValueError(f"쪽 범위 형식: 77 또는 1-150,160-170 ({part!r})")
+        out.update(range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    return sorted(out)
+
+
+def build_ledger(pages: list[dict], hint_fn=None, doc: str = "", page_count: int | None = None,
+                 page_range: list[int] | None = None) -> dict:
+    """page_count: the document's number of pages (the PDF page tree, or --page-count). Every page from 1 to
+    it that the input lacks is a gap; without it the stage cannot show the end pages are there.
+    page_range: the pages this audit covers, declared (--page-range): gaps are counted inside it, and the
+    range is kept in the ledger and printed on the report so a partial audit never reads as a whole one."""
     fragments, page_rows = [], []
     for p in pages:
         frags = split_fragments(p["text"])
@@ -156,14 +206,36 @@ def build_ledger(pages: list[dict], hint_fn=None, doc: str = "") -> dict:
         row = {"doc": doc, "page": p["page"], "source": p.get("source", "text_layer"), "chars": page_chars,
                "fragment_chars": frag_chars, "fragments": len(frags), "empty": page_chars == 0,
                "measured": measured, "expected_chars": expected, "fingerprint": store.fingerprint(p["text"])}
-        for k in ("measured_chars", "ocr_chars", "quality", "warnings"):
+        for k in ("measured_chars", "ocr_chars", "declared_chars", "quality", "warnings"):
             if k in p:
                 row[k] = p[k]
         page_rows.append(row)
     nums = sorted(p["page"] for p in pages)
-    gaps = [n for n in range(nums[0], nums[-1] + 1) if n not in set(nums)] if nums else []
-    return {"version": 2, "docs": {doc: {"pages": len(pages), "page_gaps": gaps}},
+    have = set(nums)
+    last = page_count if page_count else (nums[-1] if nums else 0)
+    expected = [n for n in page_range if not page_count or n <= page_count] if page_range else range(1, last + 1)
+    gaps = [n for n in expected if n not in have]
+    beyond = [n for n in nums if page_count and (n > page_count or n < 1)]
+    if page_range and page_count:
+        beyond += [n for n in page_range if n > page_count]
+    return {"version": 2, "docs": {doc: {"pages": len(pages), "page_count": page_count, "page_gaps": gaps,
+                                         "pages_beyond_count": sorted(set(beyond)),
+                                         "page_range": _range_text(page_range) if page_range else None,
+                                         "pages_outside_range": [n for n in nums if page_range and n not in set(page_range)]}},
             "pages": page_rows, "fragments": fragments}
+
+
+def _range_text(nums: list[int]) -> str:
+    out, start, prev = [], None, None
+    for n in nums + [None]:
+        if start is None:
+            start = prev = n
+        elif n is not None and n == prev + 1:
+            prev = n
+        else:
+            out.append(f"{start}" if start == prev else f"{start}-{prev}")
+            start = prev = n
+    return ",".join(out)
 
 
 def merge_ledger(old: dict | None, new: dict, doc: str) -> dict:
@@ -179,8 +251,12 @@ def merge_ledger(old: dict | None, new: dict, doc: str) -> dict:
 # ----- page confirmations
 def page_states(ledger: dict, confirmations: list[dict]) -> dict:
     """Pages that cannot close the stage as they are, each unless a person confirmed it for its current text:
-    missing (the extractor got no text where there is some / a page number absent from the file),
-    held (OCR quality gate hold), unmeasured (no independent character count), and character mismatches."""
+    missing (the extractor got no text where there is some / a page number absent from the file / a page
+    between 1 and the page count), blank (no character at all, whatever the gate says), held (any quality
+    gate value but 'pass': hold, fail, low_confidence, none ...), unmeasured (no extractor count: anything
+    but local-ocr pages-1), character mismatches (the page's characters against the extractor's own total and
+    against measured + OCR, and the ledger's fragments against the page), and documents whose page count is
+    unknown."""
     conf = {}
     for c in confirmations:
         conf[(c.get("doc", ""), c.get("page"))] = c
@@ -189,25 +265,42 @@ def page_states(ledger: dict, confirmations: list[dict]) -> dict:
         c = conf.get((p.get("doc", ""), p["page"]))
         return bool(c and c.get("fingerprint") == p.get("fingerprint") and c.get("kind") in kinds)
 
-    out = {"missing_source_pages": [], "held_pages": [], "unmeasured_pages": [],
-           "char_accounting_mismatch_pages": [], "confirmed_pages": []}
+    out = {"missing_source_pages": [], "blank_pages": [], "held_pages": [], "unmeasured_pages": [],
+           "char_accounting_mismatch_pages": [], "page_count_unknown_docs": [], "pages_beyond_count": [],
+           "confirmed_pages": []}
+    # the ledger's own fragments, counted again: an edited or truncated ledger does not keep its page totals
+    frag_chars: dict = {}
+    for f in ledger.get("fragments", []):
+        k = (f.get("doc", ""), f["page"])
+        frag_chars[k] = frag_chars.get(k, 0) + _nonspace(f.get("text", ""))
     for p in ledger.get("pages", []):
         key = f"{p['doc']}/{p['page']}" if p.get("doc") else p["page"]
         gate = (p.get("quality") or {}).get("gate")
-        if p.get("chars") != p.get("fragment_chars"):
-            out["char_accounting_mismatch_pages"].append(key)  # the split lost or doubled text: a tool bug
+        if frag_chars.get((p.get("doc", ""), p["page"]), 0) != p.get("chars"):
+            out["char_accounting_mismatch_pages"].append(key)  # the fragments do not hold the page's text
             continue
-        if p.get("measured") and p.get("expected_chars") != p.get("chars") and not ok(p, ("checked",)):
-            out["char_accounting_mismatch_pages"].append(key)
-        if (p.get("source") == "missing" or gate == "missing") and not ok(p, ("checked", "no_text")):
-            out["missing_source_pages"].append(key)
-        elif gate == "hold" and not ok(p, ("checked",)):
-            out["held_pages"].append(key)
+        if not ok(p, ("checked",)):
+            if "declared_chars" in p and p["declared_chars"] != p.get("chars"):
+                out["char_accounting_mismatch_pages"].append(key)  # text lost or added between extractor and here
+            elif p.get("measured") and p.get("expected_chars") != p.get("chars"):
+                out["char_accounting_mismatch_pages"].append(key)
+        if p.get("source") == "missing" or gate == "missing":
+            if not ok(p, ("checked", "no_text")):
+                out["missing_source_pages"].append(key)
+        elif not p.get("chars"):
+            if not ok(p, ("checked", "no_text")):
+                out["blank_pages"].append(key)  # 'empty' with gate pass is still a page nobody has looked at
+        elif p.get("measured") and gate != "pass" and not ok(p, ("checked",)):
+            out["held_pages"].append(key)  # only 'pass' closes: hold, fail, low_confidence, no gate ...
         if not p.get("measured") and not ok(p, ("checked", "unmeasured_ok", "no_text")):
             out["unmeasured_pages"].append(key)
         if (p.get("doc", ""), p["page"]) in conf:
             out["confirmed_pages"].append(key)
     for doc, d in (ledger.get("docs") or {}).items():
+        if not d.get("page_count") and not d.get("page_range"):
+            out["page_count_unknown_docs"].append(doc)  # nothing shows where the document ends
+        for n in d.get("pages_beyond_count", []) or []:
+            out["pages_beyond_count"].append(f"{doc}/{n}" if doc else n)
         for n in d.get("page_gaps", []):
             fake = {"doc": doc, "page": n, "fingerprint": store.fingerprint("")}
             if not ok(fake, ("no_text", "checked")):
@@ -381,8 +474,7 @@ def coverage(ledger: dict, assignments: list[dict], rules: list[dict], confirmat
     states = page_states(ledger, confirmations or [])
     errors = [p for p in problems if p.get("severity") != "warning"]
     total = len(ledger["fragments"])
-    page_open = any(states[k] for k in ("missing_source_pages", "held_pages", "unmeasured_pages",
-                                        "char_accounting_mismatch_pages"))
+    page_open = any(states[k] for k in OPEN_PAGE_STATES)
     return {
         "complete": not open_frags and not markers_open and not refs_open and not errors and not page_open,
         "fragments": total, "closed": total - len(open_frags), "by_class": counts,
