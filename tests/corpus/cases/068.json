@@ -1,0 +1,11 @@
+{
+ "id": 68,
+ "spec": "확인된 `closed_group` {기초, 차상위} + 다른 장 \"한부모도 포함한다\"(`extends`)(지침 충돌 아님, 한부모 포함 상한이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

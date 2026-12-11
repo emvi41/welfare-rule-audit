@@ -1,0 +1,11 @@
+{
+ "id": 6,
+ "spec": "조건 추가",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

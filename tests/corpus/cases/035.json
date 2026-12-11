@@ -1,0 +1,16 @@
+{
+ "id": 35,
+ "spec": "필요 조건과 함께 적용되는 허용 조건(결합 해석, 모순 아님이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

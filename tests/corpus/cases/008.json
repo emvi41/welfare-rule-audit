@@ -1,0 +1,16 @@
+{
+ "id": 8,
+ "spec": "코드 값 의미 다름",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "align": {
+   "stage": "M5",
+   "input": null,
+   "expect": null
+  }
+ }
+}

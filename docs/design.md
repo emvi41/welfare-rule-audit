@@ -1276,7 +1276,7 @@
 | 단계 | 산출물 | 시험 | 끝 |
 |---|---|---|---|
 | M0-a | `.github/workflows/ci.yml`: compileall, pyflakes, `-W error` unittest | 기존 128건 | CI 통과 |
-| M0-b | `tests/corpus/cases/NNN.json` 133개와 형식 설명 `tests/corpus/README.md`. 사례마다 번호, 제목, 층(`ir`·`code`·`guideline`·`db`·`report`), 통과 단계, 입력(층에 맞는 IR, 소스 조각, 지침 문장, 스냅샷), 정답(판정, 하위 유형, 경고, 반례), 실패 조건 | `tests/test_corpus.py`: 형식 검사, 번호 1~133 연속, 사례별 실행. 통과 단계 전의 사례는 `unittest.expectedFailure`(예상 밖 통과는 실패) | 133종 모두 있음 |
+| M0-b | `tests/corpus/cases/NNN.json` 133개와 형식 설명 `tests/corpus/README.md`. 사례마다 번호, 제목, 층(`ir`·`code`·`guideline`·`align`·`db`·`e2e`·`report`), 통과 단계, §13.2 사례 문장 원문. 입력(층에 맞는 IR, 소스 조각, 지침 문장, 스냅샷)과 정답(판정, 하위 유형, 경고, 반례, 값)은 그 층의 단계에서 채운다(합성 소스 생성기는 코드 층 M3/M4와 함께) | `tests/test_corpus.py`: 형식 검사, 번호 1~133 연속, 사례별 실행. 통과 단계 전의 사례는 `unittest.expectedFailure`(예상 밖 통과는 실패) | 133종 모두 있음 |
 | M0-c | `rulekit/engine/metrics.py`: 판정 유형·하위 유형·경고별 집계, 경고 붙은 일치 따로 세기, 차등 불일치 집계 | 집계 단위 시험 | — |
 | M0-d | `docs/p0-procedure.md`: 사내 PC 수작업 사전 시험(§13.0) 순서와 기록 서식 `p0/record.md` | — | 사용자에게 전달 |
 | M1-a | `engine/ir.py`(IR-1: 용어 ID, 주체, 술어, 원자 종류 5개, 규칙, 효과, 쓰기·이탈 경로, 행 결속), `engine/normal.py`(정규형, 증명 동치 병합) | IR 왕복, 정규형 성질 시험 | — |

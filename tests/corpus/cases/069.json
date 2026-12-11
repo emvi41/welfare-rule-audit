@@ -1,0 +1,11 @@
+{
+ "id": 69,
+ "spec": "일반 GRANT g에 예외 e가 있고, 그 예외 영역 일부에서 특칙 s가 g를 대체(Den은 g가 선택된 영역에서만, 거짓 지침 충돌 없음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

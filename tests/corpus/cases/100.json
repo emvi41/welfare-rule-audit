@@ -1,0 +1,16 @@
+{
+ "id": 100,
+ "spec": "지침 \"18세 미만 자녀가 있는 가구에 한하여 지급\", 코드 EXISTS(관계 = 자녀 ∧ 나이 < 18)(관계 부분집합 양화로 일치가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

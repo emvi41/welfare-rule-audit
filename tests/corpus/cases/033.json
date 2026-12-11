@@ -1,0 +1,16 @@
+{
+ "id": 33,
+ "spec": "상태 쓰기 경로 중 하나가 미해석(단계 간 미해석이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

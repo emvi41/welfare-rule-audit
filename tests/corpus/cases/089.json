@@ -1,0 +1,16 @@
+{
+ "id": 89,
+ "spec": "코드 그룹이 없는 상태 열, 한 경로의 쓰기 값 집합을 구하지 못함(관측된 상태 값마다 미해석 계상, 단계 간 미해석이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

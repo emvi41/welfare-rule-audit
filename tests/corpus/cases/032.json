@@ -1,0 +1,21 @@
+{
+ "id": 32,
+ "spec": "다단계 상태 전이: 지침은 조사 장(조건)과 결정 장(조사 적합자)으로 2장, 코드는 앞 단계 검사·뒤 단계 상태만(상태 수준 비교로 일치가 정답, 조사 조건을 바꾼 변형은 조사 단계 불일치가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  },
+  "e2e": {
+   "stage": "M3.5",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,16 @@
+{
+ "id": 14,
+ "spec": "수작업 규칙(미구현이 아닌 것이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

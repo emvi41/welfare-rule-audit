@@ -1,0 +1,11 @@
+{
+ "id": 16,
+ "spec": "공통 메서드 재사용",
+ "layers": {
+  "code": {
+   "stage": "M3",
+   "input": null,
+   "expect": null
+  }
+ }
+}

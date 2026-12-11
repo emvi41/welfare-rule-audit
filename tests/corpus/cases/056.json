@@ -1,0 +1,11 @@
+{
+ "id": 56,
+ "spec": "지침 1인 820,556, 코드 `if (flag == \"Y\") amt = 820556`이고 flag 미정렬(판단 불가가 정답, 좁음 확정이면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

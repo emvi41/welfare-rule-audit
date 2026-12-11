@@ -1,0 +1,11 @@
+{
+ "id": 21,
+ "spec": "파생 개념 정의 차이(나이 기준일)",
+ "layers": {
+  "align": {
+   "stage": "M5",
+   "input": null,
+   "expect": null
+  }
+ }
+}

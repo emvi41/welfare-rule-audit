@@ -1,0 +1,16 @@
+{
+ "id": 112,
+ "spec": "코드 EXISTS(가구원 ∧ 나이 ≥ 65)에 프로필의 구성원 정의(탈퇴 여부 = 'N')가 없음(판단 불가(구성원 정의 다름)가 정답, 일치면 실패, 구성원 조건이 있는 코드와 합치지 않음)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

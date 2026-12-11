@@ -1,0 +1,16 @@
+{
+ "id": 81,
+ "spec": "지침 \"신청자 본인이 만 65세 이상인 경우에 한하여 지급\"(GRANT·REQUIRE, L = U), 코드 `FROM HHLD_MBR B WHERE … FN_AGE(B.BRDT) >= 65`(가구원 아무나)(넓음이 정답, 일치면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

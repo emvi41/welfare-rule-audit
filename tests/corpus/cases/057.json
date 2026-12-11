@@ -1,0 +1,11 @@
+{
+ "id": 57,
+ "spec": "특칙 사슬: 일반 소득 ≤100, s1 장애인 ≤150(overrides 일반), s2 중증 장애인 ≤200(overrides s1), 코드는 중증 ≤200(일치가 정답, 넓음이면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

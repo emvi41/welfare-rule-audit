@@ -1,0 +1,16 @@
+{
+ "id": 101,
+ "spec": "100의 지침, 코드는 자녀 관계 행 중 첫 행만 읽어 나이 < 18을 검사(그 술어는 opaque, 판단 불가가 정답, 일치면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

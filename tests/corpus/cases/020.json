@@ -1,0 +1,16 @@
+{
+ "id": 20,
+ "spec": "범위 밖 전제가 경로마다 다름(신규·변경)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "id": 29,
+ "spec": "사업 수준 제외 상속",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "id": 44,
+ "spec": "무조건 산식 문장과 자격자만 계산하는 코드(`depends_on`으로 일치가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

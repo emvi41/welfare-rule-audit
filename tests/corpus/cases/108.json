@@ -1,0 +1,16 @@
+{
+ "id": 108,
+ "spec": "지침 \"65세 이상 배우자가 없는 가구에 한하여 지급\", 코드 A `JOIN 가구원 S ON S.관계 = 배우자 WHERE 나이(S) < 65`, 코드 B `NOT EXISTS(배우자 ∧ 나이 ≥ 65)`(A는 배우자 없는 가구를 빠뜨려 좁음, B는 일치, A·B는 합치지 않음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

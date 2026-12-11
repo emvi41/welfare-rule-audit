@@ -1,0 +1,16 @@
+{
+ "id": 46,
+ "spec": "상태 컬럼 DEFAULT + 컬럼 생략 INSERT(불변식에 DEFAULT 경로 포함, 일치가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

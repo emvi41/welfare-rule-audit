@@ -1,0 +1,16 @@
+{
+ "id": 19,
+ "spec": "흩어진 지침 조건",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

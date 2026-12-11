@@ -57,7 +57,7 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 
-#@FILE README.md 1eadcdf2c6b13bed348f93f4781df3866513859a6060fd284ff2f2a64596f8e4
+#@FILE README.md d385d1ae1e73cbe941db654e6d49a9b58f2032a07e7119fb906087de9cb400ff
 #|# welfare-rule-audit: 지침·소스 규칙 대조 도구(rulekit)
 #|
 #|사업안내(지침)와 업무 시스템 소스를 **같은 용어 ID·같은 규칙 형식**으로 만들어 대조하고, 미구현·오구현 **후보**를 찾는 도구와 Qwen Code 스킬이다.
@@ -84,9 +84,11 @@ if __name__ == "__main__":
 #|| `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 30개) |
 #|| `skills/rule-audit/SKILL.md` | Qwen Code 스킬: 단계별 도구 호출법 |
 #|| `make_bundle.py` | 텍스트 한 파일 반입본(`dist/rulekit-bundle.txt`) 만들기 |
-#|| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험 128건 |
+#|| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험, 코퍼스 133종(`tests/corpus/`, 단계 전 사례는 엄격한 예상 실패) |
 #|| `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 #|| `docs/design.md` | 설계(현재 판) |
+#|| `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
+#|| `rulekit/engine/` | 판정 엔진(구현 중). 지금은 측정 틀 `metrics.py` |
 #|
 #|## 2. 설치
 #|
@@ -170,7 +172,7 @@ if __name__ == "__main__":
 #|| MCP 왕복 | 시험의 `InterfaceTest`가 initialize·tools/list·tools/call을 확인 | 위 시험에 포함 |
 #|
 #|시험 결과(개발 환경, Linux):
-#|- Python 3.14.6, 3.13, 3.12, 3.11에서 128건 통과(`-W error::ResourceWarning` 포함, 2026-12-11).
+#|- GitHub Actions: Linux Python 3.11~3.14, Windows Python 3.14에서 컴파일·pyflakes·`-W error` 시험·묶음 최신 확인(`.github/workflows/ci.yml`).
 #|- Windows·cmd·Qwen Code 0.21.4에서의 실행(분리 실행, MCP 등록)은 시험하지 않았다.
 #|- 가상 예제 결과는 도구가 설계대로 움직인다는 뜻일 뿐, 실제 지침·소스에서의 정확도가 아니다.
 #|
@@ -7833,6 +7835,77 @@ if __name__ == "__main__":
 #|                              "atoms_out_of_scope": (scope.get("atoms") or {}).get("business_out_of_scope")},
 #|        "worst": worst([v["verdict"] for v in verdicts]) if verdicts else "미조사",
 #|    }
+#@FILE rulekit/engine/__init__.py 133943eca52024397eaeafcd184278ac6e202ea984d3440b84a8876f8431f72c
+#|"""판정 엔진(설계도 4.8판 §10, §18.1). 표준 라이브러리만 쓴다.
+#|
+#|단계별로 채운다: M0 측정 틀(`metrics`), M1 IR·정규형·상자 대수·SQL 참·거짓 쌍·주체·상태 치환·판정·기준 구현.
+#|코퍼스 시험은 `corpus_runner.run(layer, input)`을 부른다(M1에서 생김). 그 전에는 코퍼스 사례가 예상 실패다.
+#|"""
+#@FILE rulekit/engine/metrics.py e71a4c02a3de3b377d7852618d770b0a7f424127a1b3746c53adb1a7f4e3ef2d
+#|"""측정 틀(설계도 §10.4, §13.4, §13.5, §18 M0-c).
+#|
+#|판정 결과를 판정 유형·하위 유형·경고별로 센다. 경고가 붙은 일치는 경고 없는 일치와 따로 센다(§10.4).
+#|차등 시험(§13.5)은 엔진과 기준 구현의 판정 쌍을 세고, 확정 판정이 다르면 불일치로 남긴다.
+#|"""
+#|from collections import Counter
+#|
+#|# 판정표(§10.0.7)의 확정 판정. 판단 불가·수동 결정·대조 밖 판정은 확정이 아니다.
+#|CONFIRMED = frozenset({"코드 효과 없음", "겹침", "넓음", "좁음", "진입점 좁음", "일치", "상한 준수", "하한 준수",
+#|                       "지침 조건 미정", "값 일치", "값 불일치"})
+#|UNDECIDED = "판단 불가"
+#|MATCH = "일치"
+#|
+#|
+#|def summarize(results):
+#|    """results: {"verdict", "subtype"(선택), "warnings"(선택)} 목록. 반환: 유형·하위 유형·경고별 수와 일치 구분."""
+#|    by_verdict, by_subtype, by_warning = Counter(), Counter(), Counter()
+#|    clean = warned = 0
+#|    total = 0
+#|    for r in results:
+#|        total += 1
+#|        v = r["verdict"]
+#|        by_verdict[v] += 1
+#|        if r.get("subtype"):
+#|            by_subtype[(v, r["subtype"])] += 1
+#|        warnings = sorted(set(r.get("warnings") or ()))
+#|        for w in warnings:
+#|            by_warning[w] += 1
+#|        if v == MATCH:
+#|            if warnings:
+#|                warned += 1
+#|            else:
+#|                clean += 1
+#|    return {"total": total, "by_verdict": dict(by_verdict), "by_subtype": {f"{v}/{s}": n for (v, s), n in by_subtype.items()},
+#|            "by_warning": dict(by_warning), "match_clean": clean, "match_warned": warned}
+#|
+#|
+#|def differential(pairs, allowed_subtypes=frozenset()):
+#|    """pairs: (case_id, engine, reference) 목록. engine·reference는 {"verdict", "subtype"} 사전.
+#|
+#|    - 같은 판정: agree
+#|    - 엔진이 판단 불가이고 기준 구현이 확정이며 하위 유형이 허용된 근사: precision_loss
+#|    - 그 밖(확정 판정이 다르거나, 허용되지 않은 판단 불가): mismatch
+#|    """
+#|    out = {"total": 0, "agree": 0, "precision_loss": 0, "mismatch": 0, "mismatches": []}
+#|    for cid, eng, ref in pairs:
+#|        out["total"] += 1
+#|        if eng["verdict"] == ref["verdict"] and eng.get("subtype") == ref.get("subtype"):
+#|            out["agree"] += 1
+#|        elif eng["verdict"] == UNDECIDED and ref["verdict"] in CONFIRMED and eng.get("subtype") in allowed_subtypes:
+#|            out["precision_loss"] += 1
+#|        else:
+#|            out["mismatch"] += 1
+#|            out["mismatches"].append({"case": cid, "engine": eng, "reference": ref})
+#|    return out
+#|
+#|
+#|def unwarned_approximate_matches(results):
+#|    """착수 조건 1(§0) 점검: 근사를 쓴 판정(`approximations`가 비지 않음)이 경고 없는 일치면 그 결과를 돌려준다."""
+#|    bad = []
+#|    for r in results:
+#|        if r["verdict"] == MATCH and r.get("approximations") and not r.get("warnings"):
+#|            bad.append(r)
+#|    return bad
 #@FILE rulekit/guideline.py 7f75c5d7659f7855aaec4330d3780076c2c8f616e35561ed353b6ddd2f1f27d7
 #|"""Stage 1 ledger: every piece of the guideline text, its markers, and whether it was closed.
 #|
@@ -11073,6 +11146,1907 @@ if __name__ == "__main__":
 #|- DB에 쓰지 않는다(SELECT만).
 #|- 원문·소스 파일을 고치지 않는다. 작업 폴더에만 쓴다.
 #|- 검사를 통과시키려고 인용·사유·값을 지어내지 않는다.
+#@FILE tests/corpus/README.md 60f7a43c262121f42222361f7f914c6ce1d2d3fea02b964359aef46ab5a341a2
+#|# 코퍼스 사례(설계도 §13.2)
+#|
+#|- `cases/NNN.json` 하나가 §13.2의 사례 하나다. `spec`은 §13.2의 문장 그대로이고, 시험이 설계도와 같은지 대조한다(설계도가 없는 반입 설치에서는 그 대조를 건너뛴다).
+#|- `layers`: 이 사례를 시험하는 층과 그 층이 통과해야 하는 단계(§18). 한 사례가 여러 층을 가질 수 있다.
+#|  - `ir`: IR을 입력으로 받아 의미론·판정을 시험(M1)
+#|  - `code`: 합성 소스 조각 → IR(M3 연결, M4 경로 조건·상태 쓰기)
+#|  - `guideline`: 지침 문장 → IR(M6)
+#|  - `align`: 용어·효과 정렬(M5)
+#|  - `db`: 스냅샷·중계(M2)
+#|  - `e2e`: 지침 → 코드 → 판정 끝까지(M3.5 수직 조각)
+#|  - `report`: 보고서 표시(M7)
+#|- 층마다 `input`(그 층의 입력)과 `expect`(정답: 판정, 하위 유형, 경고, 반례)를 그 층의 단계에서 채운다. 비어 있는 층은 그 단계가 오기 전까지 예상 실패이고, 단계가 끝났는데 비어 있으면 시험 실패다.
+#|- `../progress.json`의 `done`이 끝난 단계다. 끝난 단계의 층은 통과해야 하고, 끝나지 않은 단계의 층은 엄격한 예상 실패다(예상 밖 통과도 실패).
+#|- 사례를 더하면 §13.2에도 같은 번호로 더한다. 검토가 찾은 반례는 사례로 고정한다(§18).
+#@FILE tests/corpus/cases/001.json 4f7e0b3f28fa97e090427350b0b79e95725e98cbf6a198298a0d516a29efacf1
+#|{
+#| "id": 1,
+#| "spec": "경계(이상 ↔ 초과)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "e2e": {
+#|   "stage": "M3.5",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/002.json d26beb255a46765d1e198152b36f1a09efe30fc84e572cdace6ec39e7fb961aa
+#|{
+#| "id": 2,
+#| "spec": "금액·비율 값",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/003.json 47e5a079425910cc9b5f7090c84e67f4badb8b96dfb36b33acd773d5687e00fc
+#|{
+#| "id": 3,
+#| "spec": "연도 행 누락",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/004.json ebf45f386e4e367226deffd6d87422471d29100c46b48e6613934b07247d4ea3
+#|{
+#| "id": 4,
+#| "spec": "산식(순서·반올림)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/005.json 2b042b62176a0e06a4ac0c9a2f590a7d2c87d3f18b4e553bf4cc24cea479e48d
+#|{
+#| "id": 5,
+#| "spec": "조건 누락",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/006.json fda0d5e092037e88243e037b1efbe3a278e88e0451e8f014a1b6cd8b14d0ef3a
+#|{
+#| "id": 6,
+#| "spec": "조건 추가",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/007.json 3ec636e8dac130b3a9699bbf7d617cd552461bab8dcd20c1a246f1eb0da31e93
+#|{
+#| "id": 7,
+#| "spec": "효과 다름",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/008.json 91ee0f6e142ca54ba7f5f81798b8c2c0ac07d4b21278baf9e979d770e3d1c3fc
+#|{
+#| "id": 8,
+#| "spec": "코드 값 의미 다름",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/009.json 0cdaa5c997fd46a5c1d6cae672ced19fd85d064f76e9fbfd86497e5a635bf16f
+#|{
+#| "id": 9,
+#| "spec": "미구현",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/010.json 6bad28d48357ea6bf3c32b55be0689042b6c30cd2c1bc1a2a3eaef7cf0bd71a4
+#|{
+#| "id": 10,
+#| "spec": "일부 경로만 구현",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/011.json 3fcd513fa691bea6506a165c08f206997e6bc5067065504395004ea4d0b96cb7
+#|{
+#| "id": 11,
+#| "spec": "배치만 다름(정답: 불리언 효과는 배치가 좁으면 진입점 좁음, 넓으면 배치의 넓음(59), 값 효과는 배치 값만 다르면 배치의 값 불일치·온라인 일치(78))",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/012.json 7cbb81072611cb66f6eaf512eb826be58f03f0d8f37a1a14089598dfeb684cba
+#|{
+#| "id": 12,
+#| "spec": "지침 내부 중복",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/013.json e607cbf4a8e6affdd0f6a14f71137c07e608f9b38989beb5bbb585771cb4fcc0
+#|{
+#| "id": 13,
+#| "spec": "지침 모순",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/014.json 5d470dcb9b42dabbba2951614004b0b041591ff310c0e33a7362aee30a33c5cd
+#|{
+#| "id": 14,
+#| "spec": "수작업 규칙(미구현이 아닌 것이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/015.json 5ed2fe7d3aabc58b0a2cb9e1b50dae1281450ff7dbad73ebe189a0bbc645114a
+#|{
+#| "id": 15,
+#| "spec": "연계 규칙",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/016.json 4603b2e7356994551ef114b9aa64c37649771565a565c4786ebb9910a464e69b
+#|{
+#| "id": 16,
+#| "spec": "공통 메서드 재사용",
+#| "layers": {
+#|  "code": {
+#|   "stage": "M3",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/017.json b7a738c7ce31d83b01a7e2a95d63af2d00288fae03189eca2b203556bbf79272
+#|{
+#| "id": 17,
+#| "spec": "framework에만 있는 로직",
+#| "layers": {
+#|  "code": {
+#|   "stage": "M3",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/018.json 1e22f7cdcb5fc47dab855d6152f59733540e013a69e253e055d6654acc3d6b2b
+#|{
+#| "id": 18,
+#| "spec": "동적 SQL(판단 불가가 정답)",
+#| "layers": {
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/019.json 32b7e05b75a98c9fc2355274604132d8a6ababc94b2f49e5635e1ae2f972dee1
+#|{
+#| "id": 19,
+#| "spec": "흩어진 지침 조건",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/020.json 3ff7481302807faa0682a2fc5bc380b86ddd1a0a2807d6ab625f123a70df03ca
+#|{
+#| "id": 20,
+#| "spec": "범위 밖 전제가 경로마다 다름(신규·변경)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/021.json 2defaf8be6d9d52f3bd3f17462cd1871d156db9ee92c61f1b9ced49efb2bd7c4
+#|{
+#| "id": 21,
+#| "spec": "파생 개념 정의 차이(나이 기준일)",
+#| "layers": {
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/022.json cc5c53840ed27db6350bfca2d2d1bc9a84598fe92edb060c8a6689ac81e93a1b
+#|{
+#| "id": 22,
+#| "spec": "극성 반대 표현",
+#| "layers": {
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/023.json 454685f4d7c36cc9a42d635791e57383871e220a3986fec44dd30a4a52921066
+#|{
+#| "id": 23,
+#| "spec": "고시 값 대체",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/024.json 16a8b9f8565c8e98387938d268b0dc652afdfe2403ea608622f27edee4c417ad
+#|{
+#| "id": 24,
+#| "spec": "맥락 미상 코드(정답: 다른 맥락 효과와 쓰기 대상이 같으면 맥락 원자로 그 맥락 판정의 상한 쪽에 들어감(94~96), 같은 대상이 없으면 맥락 미상 목록)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/025.json 791b38f680786cb55640e038d3d55315c4c32106dd29d7ba8eec7368f089347c
+#|{
+#| "id": 25,
+#| "spec": "저신뢰 숫자",
+#| "layers": {
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/026.json 38b2396bb92f013d95456e8201c139c4e2c8ea1fb86f50a63a2f5168427e8a5a
+#|{
+#| "id": 26,
+#| "spec": "정렬 실패 업무 조건이 코드에 추가됨(판단 불가가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/027.json f09eb7d3acaab19f5304c4534ab7304969a74fd7acc0682ee09d320f9586c5ff
+#|{
+#| "id": 27,
+#| "spec": "적용 대상이 좁은 특칙의 문턱 대체",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/028.json 0e924f687f9bb72faa4bf8d1a0e10be8423da3cde2315672feced78bb54092ad
+#|{
+#| "id": 28,
+#| "spec": "예외의 예외",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/029.json 3cc460a336fb9b9315837e14b36043622f0ae71d19ad3f1ead15e36dff857930
+#|{
+#| "id": 29,
+#| "spec": "사업 수준 제외 상속",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/030.json 26e24d8421b8edbb0c25b31196a8b753b8ade413ccf4e118e0a50d7b2c884d61
+#|{
+#| "id": 30,
+#| "spec": "비불리언 효과의 구간 값 충돌",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/031.json 2a25e28095ce7c0faff9236d6e09eb524ad4e25102deb6cdf36c5ab7d41d29d1
+#|{
+#| "id": 31,
+#| "spec": "REQUIRE만 있는 지침(상한 준수가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/032.json 07f5d3983aa77782d4e5c2144f58aaac6e4b365ee710450cd1ee4c7aeb2c1ab8
+#|{
+#| "id": 32,
+#| "spec": "다단계 상태 전이: 지침은 조사 장(조건)과 결정 장(조사 적합자)으로 2장, 코드는 앞 단계 검사·뒤 단계 상태만(상태 수준 비교로 일치가 정답, 조사 조건을 바꾼 변형은 조사 단계 불일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "e2e": {
+#|   "stage": "M3.5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/033.json 2553a30b9a5fa782871c9362225e0daa1155dda553676f11a2623edd5eedba83
+#|{
+#| "id": 33,
+#| "spec": "상태 쓰기 경로 중 하나가 미해석(단계 간 미해석이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/034.json dbd4c7e3b5f5f47bbd802d0863c12b70c52fd6c5812e774277230a282f7def15
+#|{
+#| "id": 34,
+#| "spec": "DB 행 값 뒤바뀜(행 해시가 잡아야 함)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/035.json e182df87109e73566d6e895b11722f731f3314a052dfe5b1b84e982d14c1627a
+#|{
+#| "id": 35,
+#| "spec": "필요 조건과 함께 적용되는 허용 조건(결합 해석, 모순 아님이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/036.json 53ccb4b8a4eca7372a75b2672ddc9d8616ba2d2c64a58722756ae60c5803f31d
+#|{
+#| "id": 36,
+#| "spec": "\"다른 요건과 관계없이\" 허용(독립 허용 확인 후보, 그 영역을 허용하는 코드는 일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/037.json b9c1202dc2f341c23276768f2eca98a6c9a8a3f61e04950e765d7fff5cd57e4c
+#|{
+#| "id": 37,
+#| "spec": "미정렬 flag가 실제로 입력의 함수(flag면 나이 ≥ 70, 아니면 65 ≤ 나이 < 70; 판단 불가가 정답, 좁음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/038.json 6cbc15e51f97c0e39b847432e3eb93e9153c8011b373f634322a5c835d1f1336
+#|{
+#| "id": 38,
+#| "spec": "GRANT만 있는 지침(\"기초수급자에게 지급\")과 차상위도 지급하는 코드(하한 준수(상한 미정)가 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/039.json dcda2824d38b1f55ce43133aec7b03537ec3f7085651db0da62950e0d25496da
+#|{
+#| "id": 39,
+#| "spec": "38과 같지만 \"다음 각 호의 어느 하나에 해당하는 자\" 열거(확인된 `closed_group`, 넓음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/040.json 040d6cccc1e39dd05e21e22fc45e94badab514842aee486dfb903034639b4dc9
+#|{
+#| "id": 40,
+#| "spec": "특칙 두 개가 겹치고 우선 관계 없음(특칙 충돌 영역 제외가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "report": {
+#|   "stage": "M7",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/041.json 0625eeef8cdd0cb4d3c0e225247f74647d08d8f819fd43152c1ab29ad385c5a0
+#|{
+#| "id": 41,
+#| "spec": "40에 명시 우선 관계 추가(겹침 영역에서 우선 특칙 값으로 판정)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/042.json e406b22d43ef3b78c5dabb7fceffd500619a9285bcee78d8dc6e1998cd7ebbb5
+#|{
+#| "id": 42,
+#| "spec": "\"65세 이상 지급. 다만 시설 입소자는 그러하지 아니하다\"와 시설 입소자도 지급하는 코드(넓음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/043.json 3eb309a597e1773df003201d88fcdd4acbefcbf06930bc0d408d33a5e59228aa
+#|{
+#| "id": 43,
+#| "spec": "1인 기준액 820,556 ↔ 코드 820,000(값 불일치가 정답, 미구현 + 코드 단독이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/044.json d7bb4f21a52b9ca823b133012f769fe3a70fb7b2fe72842b0c2d1d467963a9f7
+#|{
+#| "id": 44,
+#| "spec": "무조건 산식 문장과 자격자만 계산하는 코드(`depends_on`으로 일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/045.json db5605f2dfe823317f2cd0f0326ee2d7289b6090bcd165f3cd2fbfb008dadeb5
+#|{
+#| "id": 45,
+#| "spec": "대상별로 나뉜 두 화면(시설 아동·재가 아동, 각 화면이 시설 여부를 검사), 시설 여부가 지침 `population`의 대상 구분 용어, 합하면 지침과 같음(일치가 정답. 시설 여부가 `population`에 없는 변형은 88)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/046.json 0fec56a910eba619d5868eff8f420f2ab7921829276cf03a6d60a95f0de951bb
+#|{
+#| "id": 46,
+#| "spec": "상태 컬럼 DEFAULT + 컬럼 생략 INSERT(불변식에 DEFAULT 경로 포함, 일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/047.json 30eac79b2ffea569829586df1c6ceecf4f42d62b016d1de774725fdfe1831aa7
+#|{
+#| "id": 47,
+#| "spec": "두 화면의 같은 글자 opaque 조건, 출처가 다름(합치지 않음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/048.json 2cbeedf915b4602f159ed174072b3dbf6525a38bc4ede191523bf11a79846e8d
+#|{
+#| "id": 48,
+#| "spec": "효과가 결정 구분 코드 값(`GBN_CD = '01'`)으로만 표현됨(효과 정렬 뒤 짝 성공이 정답)",
+#| "layers": {
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/049.json b12dfede9c366d9db808f79c89292ead6a061e6928d39069c81c38dde1117c22
+#|{
+#| "id": 49,
+#| "spec": "수량 없는 금지 문장(\"의료급여 수급자는 지원하지 아니한다\")(채우기 대상, EXCLUDE 규칙이 정답)",
+#| "layers": {
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/050.json f6d6c1ddb45c52b576fc35a0696e9039482cbae79d9481908968935917df6bf7
+#|{
+#| "id": 50,
+#| "spec": "DB 중계에서 한 행이 두 번, 다른 행이 빠짐(스냅샷 거부가 정답)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/051.json 1bdf6d3dddafcfa06807851895d14bb9c7921bfe26ed17cafcf4cd30527dca50
+#|{
+#| "id": 51,
+#| "spec": "값에 구분자 문자가 든 행(`'a|b'`)(직렬화 충돌 없음이 정답)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/052.json 6608b26fb5a332f948785f7dd5c4d4e126012662e6e1fa07f5303ff024ac06f2
+#|{
+#| "id": 52,
+#| "spec": "GitLab 중계에서 두 파일의 경로·SHA가 뒤바뀜(거부가 정답)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/053.json 1adf6441675b48379c111544a31fb4079148997da384aadfc3d3bf694d0f827c
+#|{
+#| "id": 53,
+#| "spec": "짝은 있으나 코드가 효과를 한 번도 내지 않고 지침에 GRANT 없음(코드 효과 없음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/054.json d7e7713aed12b23ee01e1d6da63a637919ce5856839722c65258b635e4872a4f
+#|{
+#| "id": 54,
+#| "spec": "GRANT \"기초수급자에게 지급\" + EXCLUDE \"시설 입소자 제외\", 코드 (기초 ∨ 차상위) ∧ ¬시설(하한 준수(상한 미정)가 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/055.json d62e2844a0cbed219a5ba16b5786aeb51521fefb992e4f7b2cafca6bfa6e7fee
+#|{
+#| "id": 55,
+#| "spec": "54와 같은 지침, 코드가 시설 입소 기초수급자에게도 지급(넓음이 정답, 상한 열림이라고 넓음을 놓치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/056.json 55121d1846ec1bda343ddc59fd85304c8b9c3d42dac507e7236fad1038b0a3a7
+#|{
+#| "id": 56,
+#| "spec": "지침 1인 820,556, 코드 `if (flag == \"Y\") amt = 820556`이고 flag 미정렬(판단 불가가 정답, 좁음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/057.json 1c5500858ec66e4a2cfd6bf6859a02de06de8166b7a7299a1b181b49abfec415
+#|{
+#| "id": 57,
+#| "spec": "특칙 사슬: 일반 소득 ≤100, s1 장애인 ≤150(overrides 일반), s2 중증 장애인 ≤200(overrides s1), 코드는 중증 ≤200(일치가 정답, 넓음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/058.json ff39d5ba7d45b60d03779be04b2085f3294e67f51a1ee33a22373dddfab48113
+#|{
+#| "id": 58,
+#| "spec": "같은 대상을 읍면동 개별 처리(65세 이상)와 시군구 일괄 처리(70세 이상)가 지급(진입점 좁음(합으로는 충족)이 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/059.json f6175f93aa1bc5fffb9ac209ac68ebf938ea85666e9fd0af1d8f7b528e2dc014
+#|{
+#| "id": 59,
+#| "spec": "온라인 판정 65세 이상, 배치 재판정 70세 이상(진입점 좁음이 정답, 11번 \"배치만 다름\"의 변형)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/060.json c0791fc537d1dabd36b8bccff785f701c11f9e22cd6972f524f1c7e0ecc493df
+#|{
+#| "id": 60,
+#| "spec": "상태를 `UPDATE … SET STAT_CD = #{statCd}`로 쓰고 값은 화면 콤보(공통코드)에서 고름, 결정 단계는 상태만 봄(수동 '03' 경로가 선택 원자로 불변식에 들어가 \"수동 결정 경로(지침 상한 밖 부여 가능)\"가 정답, 일치·확정 넓음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/061.json d408b81ec1c200d62d0ccaef12cfeba02e2c12305efa8062e38b3dcab16479b9
+#|{
+#| "id": 61,
+#| "spec": "60과 같지만 값 집합을 구할 수 없음(단계 간 미해석이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/062.json bb0b97ab98475c382ee835755ded33606af7b35956a5405ef9f98722d4fd198b
+#|{
+#| "id": 62,
+#| "spec": "1,200행 기준 테이블을 500행씩 3쪽으로 받음(스냅샷 통과가 정답, 거부·무한 재수신이면 실패)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/063.json 0e5d1281f60a78941eb08cece832f7bcc01b37c76983fbc724fe32f787f09d83
+#|{
+#| "id": 63,
+#| "spec": "쪽을 받는 사이에 한 행이 바뀜(다시 받기, 상한 초과면 스냅샷 실패 보고가 정답)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/064.json 1cf87fdb61112586a2fabcdbbaba98da5979de3d12e5dfb9f9fad722bcc958ac
+#|{
+#| "id": 64,
+#| "spec": "A장 \"근로소득이 있으면 지급\"(효과 임시 용어 t_A), B장 \"소득인정액이 기준 이하여야 지급\"(효과 임시 용어 t_B), 둘 다 같은 코드 효과로 정렬, 코드 근로소득 ∧ 소득인정액 ≤ 기준(한 함수로 다시 묶여 일치가 정답, 좁음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/065.json 07516de8daf96b303ec45665d3867fd7cf62fc9f8cc6723bc9054ae045c87757
+#|{
+#| "id": 65,
+#| "spec": "64와 같지만 두 장의 효과 임시 용어 글자가 같고 아직 통합 확인 전(통합 대기가 정답, 확정 판정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/066.json d846cad1151a0d806513385cabc5dffca01389491cb5df124b4780c66db1470b
+#|{
+#| "id": 66,
+#| "spec": "`depends_on` 없음, 지침 \"기준액 − 소득인정액\", 코드 `max(0, 기준액 − 소득인정액)`(값 불일치(정의역 미상)가 정답, 확정 값 불일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/067.json 39a2c2554d7479d646f5a126441b1d945cd05e1f22cf4e57f9da9b06ed11b301
+#|{
+#| "id": 67,
+#| "spec": "DEFAULT가 '01'인 상태 열에 INSERT가 NULL을 명시(ON NULL 아님)(그 경로는 `Inv(S = '01')`에 들지 않음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/068.json d00239406524bac2be885a9b5cda808390044603c0979e524c62496a8650bfe4
+#|{
+#| "id": 68,
+#| "spec": "확인된 `closed_group` {기초, 차상위} + 다른 장 \"한부모도 포함한다\"(`extends`)(지침 충돌 아님, 한부모 포함 상한이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/069.json f88037ab108a8d6e7ba23d75baad8b9a3fa9d5b7c00a8cbff667c199a424a5a0
+#|{
+#| "id": 69,
+#| "spec": "일반 GRANT g에 예외 e가 있고, 그 예외 영역 일부에서 특칙 s가 g를 대체(Den은 g가 선택된 영역에서만, 거짓 지침 충돌 없음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/070.json 506f4bb1c323c33a283ef711aa386725ea302193755ad7fc3556460abc7472c0
+#|{
+#| "id": 70,
+#| "spec": "두 진입점이 같은 출처 컬럼의 미정렬 flag로 같은 조건을 검사(같은 원자 ID, 병합이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/071.json 19da366528a092d19ade570114c48dc2cdbcb42795222d2a14d54ada5e45d720
+#|{
+#| "id": 71,
+#| "spec": "DB 문자 집합 KO16MSWIN949, 한글 값이 든 행(해시 검사 통과가 정답, 전 행 거부면 실패)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/072.json eeda983e7ff1892f5e1407b9ecf53f32ddeedbf0fdefc5ce01f49121713f789d
+#|{
+#| "id": 72,
+#| "spec": "열이 많아 직렬화 최대 길이가 4,000바이트를 넘는 테이블(묶음 해시로 통과가 정답, 조회 오류면 실패)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/073.json 013984a7c2de640283cb36d7a430bf22a7276e031a67263c3eb56d21bee9ea7b
+#|{
+#| "id": 73,
+#| "spec": "금지 양태 문장 \"의료급여 수급자는 지원하지 아니한다\"(2회차 대상, 두 회차 EXCLUDE 일치가 정답)",
+#| "layers": {
+#|  "guideline": {
+#|   "stage": "M6",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/074.json 2cb261193d36ffa7d5d6ad005df11b79c714f9727ef2132aeb56f8f14dfc3a03
+#|{
+#| "id": 74,
+#| "spec": "A장 \"근로소득이 있는 가구에 지급\"(효과 임시 용어 t_A, 코드 효과 X로 확정), B장 \"소득인정액이 기준 이하인 경우 급여를 지원\"(t_B, 효과 정렬 대기), 코드 근로소득 ∧ 소득인정액 ≤ 기준(통합 대기(효과 정렬 미완)가 정답, 좁음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/075.json 74ace8a048bb73b27fb09d64e836284d3d19e0aa7bc6e3f36f456de3b9c24834
+#|{
+#| "id": 75,
+#| "spec": "지침 효과는 모두 정렬됐으나 같은 맥락에 정렬되지 않은 코드 효과 지점(같은 효과를 다른 열에 씀)이 남음(통합 대기(효과 정렬 미완)가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/076.json b499afdc24e55c9869a6c65e91e94106e9de6f121d91610a9e2ad509c3a242e6
+#|{
+#| "id": 76,
+#| "spec": "지침 아동(18세 미만) 지급 + 시설 아동 특칙, 통합 화면 B는 대상 술어 없이 18세 미만 전체 지급, 시설 화면 A는 시설 ∧ 나이 < 12만 지급(B에 근거가 없어 모두 P = D, A의 진입점 좁음이 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/077.json 7dc7d2e79e78dcb660e2a02ba2c4e2cc747522b0d4d858e02c049915c1e3817e
+#|{
+#| "id": 77,
+#| "spec": "76의 지침, 시설 화면 A는 시설 ∧ 나이 < 12, 재가 화면 B는 ¬시설 ∧ 나이 < 18(둘 다 경로 조건 근거, 합의 좁음(시설 12~17세)이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/078.json de489c3077741fcbeac001ee077bcd77a943aa60b8e8ebeba0542fc7330909cf
+#|{
+#| "id": 78,
+#| "spec": "1인 기준액 지침 820,556, 온라인 계산 820,556, 배치 재계산 820,000(온라인 일치·배치 값 불일치가 정답, 판단 불가면 실패. 11번 값 효과판)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/079.json 3fcfaa2cc2f81d3e5e271b8b69879ff94a030ce147fc90935aef4ccdef886934
+#|{
+#| "id": 79,
+#| "spec": "한 진입점에서 호출 순서가 동적인 두 매퍼 쿼리가 겹치는 행에 다른 금액을 씀(코드 내부 값 충돌이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/080.json f2253d02ce6f12cf3e8afdcffccbb5853eb76a1a0702e6204d9f9d7c42c05ef4
+#|{
+#| "id": 80,
+#| "spec": "지침 \"65세 이상 지급\", 코드는 담당자가 화면에서 \"지급\"을 골라야만 지급하고 다른 조건 없음(수동 결정 의존이 정답, 좁음·일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/081.json 48170423fa3cf8134aeda744dd606f953c413f1fc5137ce999fa78d8250a6792
+#|{
+#| "id": 81,
+#| "spec": "지침 \"신청자 본인이 만 65세 이상인 경우에 한하여 지급\"(GRANT·REQUIRE, L = U), 코드 `FROM HHLD_MBR B WHERE … FN_AGE(B.BRDT) >= 65`(가구원 아무나)(넓음이 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/082.json 22775fcaeeeb219401af41a320e1ffe8c978ba4110d2bd9a260995fbf63cebbd
+#|{
+#| "id": 82,
+#| "spec": "81의 지침, 코드 본인 ≥ 65 ∧ EXISTS(가구원 ≥ 65)(좁음 반례로 가구를 만들 수 없어 일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/083.json 76f19717c6f630f6dcab1891ebd71205a7a658a00549bbab33d5966cf9f1d397
+#|{
+#| "id": 83,
+#| "spec": "지침 \"가구원 중 만 65세 이상인 사람이 있는 가구에 한하여 지급\", 코드 EXISTS(가구원 나이 ≥ 65)(일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/084.json ec9cfb41a009c0903e38f46f8d3dad55766656c07afe8b47967c4fde0dac9a15
+#|{
+#| "id": 84,
+#| "spec": "81의 지침, 코드 `if (A.FLAG = 'Y') 나이 ≥ 65 → 지급; else if (B.FLAG <> 'Y') 나이 ≥ 65 → 지급`(A는 본인 행, B는 배우자 행)(서로 다른 원자, 판단 불가가 정답, 일치 증명이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/085.json 91d958c349dc7233ae9999cf5c41f74bedc2bc6891af9ea7ead85116bd3af8df
+#|{
+#| "id": 85,
+#| "spec": "두 진입점이 같은 테이블 열을 읽되 한쪽은 본인 행, 다른 쪽은 배우자 행(합치지 않음이 정답, 70과 대비)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/086.json 397c22085d3f5102d3f9caff1885d292b4c7f439887a5599cea27422ba16fa3a
+#|{
+#| "id": 86,
+#| "spec": "DB 문자 집합 KO16MSWIN949, 한글 키 1,200행 테이블을 쪽으로 받음(스냅샷 통과가 정답, 순서 오류로 거부하면 실패)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/087.json cb3769f2f893cf55c85114c055cebfd767ccc0ad605593be7d9eddab69149bea
+#|{
+#| "id": 87,
+#| "spec": "키 열에 NULL이 있는 테이블(스냅샷 통과가 정답)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/088.json 9622d566fa615a3da11d0118052999df65c6eac1ccde0fb398142dc6d4be0270
+#|{
+#| "id": 88,
+#| "spec": "45와 같지만 시설 여부가 지침 `population`에 없고 메뉴 근거도 없음(진입점 좁음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/089.json 9e78a089ba5f89c0f198996fa04faf7fcdd4639c76808a3ba0d9bbe96fe4edd9
+#|{
+#| "id": 89,
+#| "spec": "코드 그룹이 없는 상태 열, 한 경로의 쓰기 값 집합을 구하지 못함(관측된 상태 값마다 미해석 계상, 단계 간 미해석이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/090.json a09b0a5112e01006bfc2a82cec21f2b437095f7ecb807f5a4064cf2d6a6e2282
+#|{
+#| "id": 90,
+#| "spec": "지침 \"소득인정액이 기준 이하인 경우에 한하여 지급\"(주체 표지 없음, 용어 기본 주체 가구, 소득인정액은 값 없음 불허), 코드 가구 소득인정액 열 비교(일치가 정답. ⊥ 허용으로 바꾼 변형은 111)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/091.json a104e19a698fcb3dc77290816ca50c2a06fe2be51fdc6082d457e4c8cb677eda
+#|{
+#| "id": 91,
+#| "spec": "같은 사업·결정 단계에서 화면 A가 65세 이상에게 자격을 결정해 상태를 쓰고, 산정 배치 B는 자격 상태인 사람에게 1인 820,000을 계산, 지침 1인 820,556, `depends_on` = 자격(B의 값 불일치가 정답, S ≠ s 영역의 \"지침만 정함\"(거짓 좁음)·판정 없음·일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/092.json 901b68cc98fa0e965a1b78a2a18fdfee76a75c99f37f58d15e7fff118cedc269
+#|{
+#| "id": 92,
+#| "spec": "값 효과의 짝이 있으나 코드 값 진입점의 guard가 자격 영역과 전혀 겹치지 않음(비교 영역 없음이 정답, 일치로 세면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/093.json d3e4df52d3b82f924bb2688d8388c937e26cc7b1d90eea002dedb026d1b20279
+#|{
+#| "id": 93,
+#| "spec": "조사 단계 A장 \"근로소득이 있으면 조사 적합\"(코드에 적합 상태 없음, \"없음\"으로 닫힘), B장 \"소득인정액이 기준을 넘으면 부적합\"(효과 정렬 대기), 결정 단계 \"조사 적합자에게 지급\"(정렬 완료), 코드 근로소득 ∧ 소득인정액 ≤ 기준(펼침으로 의존한 조사 맥락이 미완이라 결정 맥락도 통합 대기가 정답, 좁음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/094.json a61a4d7eae9424904239ea4be7984a3c7daf3f03157dbce28dd6580b508b47e2
+#|{
+#| "id": 94,
+#| "spec": "여러 사업이 쓰는 지급 결정 테이블, 화면 A(사업 P 메뉴)는 65세 이상 ∧ 소득 ≤ 기준이면 지급, 배치 B는 사업 코드를 잡 매개변수로 받아 맥락 미상이고 같은 열에 소득 검사 없이 지급(B가 맥락 원자로 P 함수에 들어가 판단 불가(맥락 미상 경로 의존)가 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/095.json 543238883ca73b4f1851eff49a64a433ada501d430c2ce23acf8bd8beee3f04f
+#|{
+#| "id": 95,
+#| "spec": "94와 같지만 배치 B도 65세 이상 ∧ 소득 ≤ 기준을 검사(B의 상한이 지침 상한 안이라 일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/096.json 4edb78308a8f413d3378c5e9f9a42d2d18dd66b032f7f18b20d2a400b66e40cf
+#|{
+#| "id": 96,
+#| "spec": "94와 같지만 화면 A는 65~69세만 지급하고 배치 B가 70세 이상을 지급(B가 상한에만 들어가 거짓 좁음 없음. A의 진입점 좁음(합은 맥락 미상 경로를 넣어야 충족, 근거에 표시)이 정답, 좁음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/097.json 920b4793d2d32d844db9e4349abf377dd5be458861b2486f1eba37ea0c902dc0
+#|{
+#| "id": 97,
+#| "spec": "같은 맥락에서 정렬되지 않은 것이 MANUAL 안내 규칙 하나뿐(보류 없음이 정답, 통합 대기면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/098.json d35637b40d7318fbb76b15455c5d8d8238b12403b595d3ca59814d3219cf213a
+#|{
+#| "id": 98,
+#| "spec": "같은 맥락에서 정렬되지 않은 코드 효과 지점이 프로필이 확인한 감사 열(최종 수정 일시)뿐(자동 \"기술\"로 닫혀 보류 없음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "align": {
+#|   "stage": "M5",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/099.json 88812fa78087b3787b7a5d7447c2fe09272518cd72d458b306b005236791e2f7
+#|{
+#| "id": 99,
+#| "spec": "넓음 반례 상자가 본인·배우자·최솟값 가구원·최댓값 가구원을 모두 다른 사람으로 요구(가구원 4명 가구를 만들어 넓음 확정이 정답, 실현 불가로 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/100.json 708225bdbfdd5003d2d8220c496e59a6d3a713f67b8739851e18ccbad2d41876
+#|{
+#| "id": 100,
+#| "spec": "지침 \"18세 미만 자녀가 있는 가구에 한하여 지급\", 코드 EXISTS(관계 = 자녀 ∧ 나이 < 18)(관계 부분집합 양화로 일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/101.json 36abba10d67d82622923ba42ea11a3611cbaba1f12b734ef04f3f29ab5b1a0f2
+#|{
+#| "id": 101,
+#| "spec": "100의 지침, 코드는 자녀 관계 행 중 첫 행만 읽어 나이 < 18을 검사(그 술어는 opaque, 판단 불가가 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/102.json d395dd5c22f2026363b3382bfae5b247371f866105c3e3441a073b9c8dd84e22
+#|{
+#| "id": 102,
+#| "spec": "같은 사업·같은 단계에서 화면 W가 65세 이상이면 상태 S = 'Y'를 쓰고, 지급 화면 A는 S = 'Y'를 읽어 지급, 지급 화면 B는 나이 ≥ 65로 지급, 지침 \"65세 이상인 경우에 한하여 지급\", 지침 쪽에 대응 효과 없음(S를 펼쳐 일치가 정답, A만 상태 수준으로 남겨 넓음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/103.json 7ca71ac0ac84a24f05948bd879205afb5f2bcb6959936a49fa6c1f460e660298
+#|{
+#| "id": 103,
+#| "spec": "지침 결정 장 \"조사 결과 적합자에게 지급\"(조사 적합 ↔ STAT = '03' 정렬), 코드 결정 화면은 STAT를 읽지 않고 나이 ≥ 65 ∧ 소득 ≤ 기준을 다시 검사, 지침 조사 장의 조건도 같음(지침 쪽을 펼쳐 일치가 정답, 상태 차원과 기본 용어를 섞어 불일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/104.json 1c4144bb28efe7de0f4a276e1894ebccd1d1eb258f4df9b096ff5613ca8bbefb
+#|{
+#| "id": 104,
+#| "spec": "공유 상태 테이블(사업 코드, 신청자, STAT): 사업 K 조사는 65세 이상이면 (K, '03'), 사업 P2 조사는 18세 이상이면 (P2, '03')을 씀, K 결정은 `사업 = 'K' AND STAT = '03'`이면 지급, 지침 K \"조사 적합자에게 지급\"은 STAT와 정렬 안 됨(`Inv(STAT = '03' | 사업 = 'K')` = 65세 이상으로 일치가 정답, 18세 이상이 섞여 넓음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/105.json f12419b8600df172eaf6312fce94d107dc4222b882e2496688b869c40112d84d
+#|{
+#| "id": 105,
+#| "spec": "104와 같지만 P2 쓰기 경로의 사업 코드 값이 잡 매개변수에서 옴(그 경로가 맥락 원자로 상한 쪽에만 들어가 판단 불가(맥락 미상 경로 의존)가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/106.json d3831e7875f4b56611dbc3a2a8401357e047e265d89ba5c9e989d4738abea9b2
+#|{
+#| "id": 106,
+#| "spec": "배치가 가구원 행마다 그 행의 나이 ≥ 65이면 노인 표시를 쓰고, 결정은 신청자 행의 노인 표시를 읽어 지급, 지침 \"신청자 본인 65세 이상\"(치환 조건이 `t(본인) ≥ 65`여서 일치가 정답, `max_t ≥ 65`로 바뀌어 넓음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/107.json ed8eb1266120c1f8b17c6b1083bd9e1a4862d378d0ec3a8a51b53fe01f84cb24
+#|{
+#| "id": 107,
+#| "spec": "지침 \"가구원 3인 이상 가구에 한하여 지급\", 코드 가구원 수 ≥ 3 ∧ EXISTS(가구원 나이 ≥ 65)(채움 가구원으로 65세 미만 3인 가구를 만들어 좁음 확정이 정답, 실현 불가로 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/108.json 20ff848697432b0a1172cc61c191c9856450f09f77233ba4be266c292ee2e50c
+#|{
+#| "id": 108,
+#| "spec": "지침 \"65세 이상 배우자가 없는 가구에 한하여 지급\", 코드 A `JOIN 가구원 S ON S.관계 = 배우자 WHERE 나이(S) < 65`, 코드 B `NOT EXISTS(배우자 ∧ 나이 ≥ 65)`(A는 배우자 없는 가구를 빠뜨려 좁음, B는 일치, A·B는 합치지 않음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/109.json bba3108058564a24508be030a054429da56a42a195a79a4aea20ef8391264b71
+#|{
+#| "id": 109,
+#| "spec": "지침 \"18세 미만 자녀가 2명 이상인 가구\", 코드 C1 `COUNT(자녀 ∧ 나이 < 18) >= 2`, 코드 C2 `COUNT(자녀) >= 2`(C1 일치, C2는 18세 이상 자녀를 넣은 가구로 넓음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/110.json 1588adc901e7d35e5859950e2588085821fbdab10b59419b1b722aee88f1278d
+#|{
+#| "id": 110,
+#| "spec": "지침 \"자녀가 있는 가구\", 코드는 인원 용어 \"자녀 수\" 열 ≥ 1(인원 정의로 존재형이 되어 일치가 정답, 다른 차원으로 남아 불일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/111.json 7018f0a7375bf3360d3c73b944781fbd3173d26955d47625bd12df6dd4c1771c
+#|{
+#| "id": 111,
+#| "spec": "용어 형식 \"소득 없음 = 0\", 지침 \"소득인정액이 기준 이하인 경우에 한하여 지급\", 코드 D1 `소득인정액 <= 기준`(값 없음 행 제외), 코드 D2 `NVL(소득인정액, 0) <= 기준`(지침은 용어 형식대로 ⊥을 0으로 평가하므로 D1은 값 없음(⊥) 가구로 좁음, D2는 일치가 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/112.json f2d876d1c1ea5a55bc13d4392387cca37e219d7312e8c68008c7893d2c6fb04e
+#|{
+#| "id": 112,
+#| "spec": "코드 EXISTS(가구원 ∧ 나이 ≥ 65)에 프로필의 구성원 정의(탈퇴 여부 = 'N')가 없음(판단 불가(구성원 정의 다름)가 정답, 일치면 실패, 구성원 조건이 있는 코드와 합치지 않음)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/113.json e57915b4fce15ddcc9bce14bdf9cdc460dd80a317d74a9a7d1e317162fb9a426
+#|{
+#| "id": 113,
+#| "spec": "두 경로가 같은 신청자의 상태 열을 읽되 한쪽은 사업 K 행, 다른 쪽은 사업 P2 행(행 선택 술어가 달라 다른 원자, 합치지 않음이 정답)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/114.json 61576a3cb2db7398490aa338d6ae6a4cdc1d80f9d3a60adfbf173d436b8af7de
+#|{
+#| "id": 114,
+#| "spec": "기준 테이블을 연도 조건 없이 selectOne으로 읽어 금액 산정(값이 opaque, 판단 불가(행 미결정)가 정답, 올해 값으로 펼쳐 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/115.json 8708c2198b9ea2d6a8bc61c47dac91d7d9b334ad5a394e5c2135fed903dca9cc
+#|{
+#| "id": 115,
+#| "spec": "스냅샷의 첫 쪽(ROWID 조건 없이 받아 통과가 정답, `CHARTOROWID(NULL)` 비교로 0행이 되어 실패면 실패)",
+#| "layers": {
+#|  "db": {
+#|   "stage": "M2",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/116.json f3362c9acc98403231d7978d74a5ceb4f078643703bca44b7366d43e0ee32d1c
+#|{
+#| "id": 116,
+#| "spec": "공유 상태 테이블(사업 코드, 신청자, STAT): 사업 K 조사는 65세 이상이면 (K, '03'), 사업 P2 조사는 18세 이상이면 (P2, '03')을 씀, 지침 K \"조사 적합자에게 지급\"은 K의 '03'과 정렬, 지급 화면 A는 `사업 = 'K' AND STAT = '03'`, 지급 화면 B는 `EXISTS(신청자 행 ∧ STAT = '03')`(사업 조건 없음)(B가 P2 쓰기 경로를 받아 상태 수준이 안 되고 모두 펼쳐 A 일치, B 넓음(반례: 30세 P2 적합자)이 정답, 둘 다 상태 수준 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/117.json 014f8d61d56d304337c0e9de75113a24777fc11f40e79e931cdc4b8172a75f62
+#|{
+#| "id": 117,
+#| "spec": "결정 W는 65세 이상이면 STAT = 'Y', 중지 배치 Z는 STAT = 'Y'인 행 중 소득 > X이면 '09', 지급 P는 STAT = 'Y'면 지급, 지침 \"65세 이상에게 지급, 소득이 X를 넘으면 제외\", 상태 정렬 없음(전이 이탈로 P의 조건이 `65세 이상 ∧ 소득 ≤ X`가 되어 일치(경고: 상태 이탈 순서 전제)가 정답, 넓음 확정이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "report": {
+#|   "stage": "M7",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/118.json d18713e31bb52e1cddec243ddfbcb3eab00f114794d287f06471c4ba9a4a731f
+#|{
+#| "id": 118,
+#| "spec": "117과 같지만 Z가 원래 상태를 보지 않고 소득 > X이면 '09'를 씀(순서 미정 이탈, 겹치는 영역이 판단 불가(상태 쓰기 순서 의존)가 정답, 넓음 확정·경고 없는 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/119.json c6ecefcdbb9805398a277077b03bdf20de25935853e24f2b2d1094b053902473
+#|{
+#| "id": 119,
+#| "spec": "117의 W·P에 담당자 중지 화면(대상을 골라 '09', 업무 조건 없음)만 있음(수동 이탈이라 P는 일치(경고: 수동 상태 변경 경로 있음), 중지 화면은 자기 효과로 따로 비교가 정답). 변형: W가 60세 이상에 'Y'(P가 넓음 확정이 정답, 하한이 비어 수동 결정 후보로 숨으면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "report": {
+#|   "stage": "M7",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/120.json 780b443ee8d681cf3f5f96f112a91119bca203751641dbccb6b669e28d2c693b
+#|{
+#| "id": 120,
+#| "spec": "장애 등급(값 없음 허용, 기본값 없음), 지침 \"모든 가구원이 장애 1~3급인 가구\", 코드 `NOT EXISTS(가구원 ∧ 등급 NOT IN (1, 2, 3))`(가구 {본인 2급, 배우자 등급 없음}에서 코드만 참이라 넓음이 정답, 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/121.json a0f2e2b3264d2141d30838d9abd0590ae4d213a42950c3f2c3fe1421af174f48
+#|{
+#| "id": 121,
+#| "spec": "근로소득(값 없음 허용, 기본값 없음), 지침 \"본인에게 근로소득이 있는 경우에 한하여 지급\", 코드 `EXISTS(가구원 ∧ 근로소득 IS NOT NULL)`(가구 {본인 근로소득 없음, 배우자 300만}으로 넓음이 정답, 본인 ⊥ 상자를 실현 불가로 보아 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/122.json 5cff80a03a813425cabc1cc0120b2d86ca0bf96fdd2c99ceaff2c2b4a1680e39
+#|{
+#| "id": 122,
+#| "spec": "배치가 가구원 행마다 그 행이 65세 이상이면서 장애이면 표시 = 'Y'를 쓰고, 결정은 `EXISTS(가구원 행 ∧ 표시 = 'Y')`면 지급, 지침 \"가구원 중 65세 이상인 사람이 있고 장애인이 있는 가구\"(치환 조건이 한 가구원에 대한 묶음 ∃라 opaque, 판단 불가가 정답, `max_나이 ≥ 65 ∧ has_장애`로 갈라 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/123.json fdfc481453c45ee270be9ad500e2a5b28c08ed09139c016ed14a9c51186db035
+#|{
+#| "id": 123,
+#| "spec": "지침 \"65세 이상 가구원이 2인 이상인 가구\", 코드 `COUNT(가구원 ∧ 나이 ≥ 65) >= 2`(인원 차원 `cnt_φ`로 일치가 정답, opaque면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/124.json d89e70009643496c2b79f25516aa28785d80af351325e86d0597894011958847
+#|{
+#| "id": 124,
+#| "spec": "104와 같지만 K 조사 경로가 쓰는 행의 급여 종류 키 값이 요청 매개변수(값 집합 미상)이고 결정은 `급여 종류 = '1'` 행을 읽음, 차수는 `MAX(차수) + 1`로 쓰고 결정은 최종 차수 행을 읽음(차수는 현재 행 조건이라 양립 검사에서 빠지고, 급여 종류 때문에 행 원자가 붙어 판단 불가(행 선택 미상 경로 의존)가 정답, \"맥락 미상 경로 의존\"이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/125.json b5eec7e199bc0cbcaf8de331fd53ebdb0c2f695cf2b8d817bb8483248bd33407
+#|{
+#| "id": 125,
+#| "spec": "조사 I는 65세 이상이면 STAT = '03'을 씀, 중지 배치 Z는 `WHERE STAT = '03' AND 소득 > X`이면 '09'를 씀(전이 이탈), 지급 P는 `STAT = '03'`이면 지급, 지침은 지급 장에 \"조사 적합자에게 지급\"과 \"소득 X 초과는 제외\"(전이 이탈이 있어 상태 수준이 안 되고 펼쳐 일치(경고 \"상태 이탈 순서 전제\")가 정답, 상태 수준 비교로 넓음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/126.json 4cfc800034e71ff472708a1433de013d7a087fa4445792c2fdb558460a2efe2c
+#|{
+#| "id": 126,
+#| "spec": "125와 같지만 지침에 소득 제외 문장과 중지 장이 없음(펼쳐 좁음(반례: 70세 소득 X+1, 경고 \"상태 이탈 순서 전제\")이 정답, 상태 수준 일치면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/127.json 191a17062a07fcc64c2f15b7411d916537de26eaaea6f0fbe48ce4900cb4e062
+#|{
+#| "id": 127,
+#| "spec": "근로소득은 값 없음 허용·기본값 없음, 지침 \"본인 65세 이상 지급, 본인 근로소득 X 초과는 제외\", 코드 `WHERE 나이 >= 65 AND NOT (근로소득 > X)`(좁음(반례: 본인 70세 근로소득 ⊥)이 정답, NOT의 여집합에 ⊥을 넣어 일치면 실패). 변형: 코드 `NVL(근로소득, 0) <= X`는 일치가 정답",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/128.json 049fceb5141ef8cd9bc7968d95a1d0e2e273d169d2b90bff041e88d32d9865c9
+#|{
+#| "id": 128,
+#| "spec": "신청 INSERT는 STAT를 생략(DEFAULT 없음, 상태 ⊥), 조사는 65세 이상이면 '03', 담당자 중지 화면은 고른 대상에 '09'(수동), 지급은 `STAT <> '09'`, 지침 \"조사 적합자에게 지급\"(읽기 값 집합에 ⊥이 없어 지급은 65세 이상이고 일치(경고 \"수동 상태 변경 경로 있음\")가 정답, 상태 없는 64세 이하가 들어와 넓음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/129.json 36a519cce1b0002ae76b73398b29e31bd954d7aa5c0da523246f3d3f73001b95
+#|{
+#| "id": 129,
+#| "spec": "W는 가구원 행마다 65세 이상이면 표시 'Y', Z는 `WHERE 표시 = 'Y' AND 그 가구원 소득 > X`이면 'N', 결정은 `EXISTS(가구원 ∧ 표시 = 'Y')`, 지침 \"65세 이상 가구원이 있고 소득 X 초과 가구원이 없는 가구\"(행마다 χ를 만들면 묶음 opaque라 판단 불가(미분류 조건 의존)가 정답, 쓰기와 이탈을 따로 양화해 일치면 실패. 실제는 {A 70세 소득 0, B 30세 소득 X+1}에서 넓음)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/130.json 250dd9ba06fa36677baa3e74a95d95808c56b86368c6bd103623c1245fed64e5
+#|{
+#| "id": 130,
+#| "spec": "조사 W는 55세 이상이면 'Y', 아니면 'N'을 씀(지침은 60세 이상), 담당자 M은 고른 대상에 '09'를 씀(수동), 지급 P는 `STAT NOT IN ('N', '09')`(읽기 값 집합 기준으로 M은 수동 이탈이라 넓음(반례: 57세, 경고 \"수동 상태 변경 경로 있음\")이 정답, 수동 결정 경로로 내려가면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/131.json aef4e83f97649ffeb70f51d7d7b1ac6a6198b700deb26f1e1384c19742672fa6
+#|{
+#| "id": 131,
+#| "spec": "125와 같지만 지침의 소득 조건이 지급 장이 아니라 \"지급 중지\" 장에 있고, 그 중지 효과 용어가 정렬 대기(효과 정렬 미완)(의존 맥락에 이탈 경로가 들어가 판단 불가(통합 대기)가 정답, 확정 좁음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/132.json 0facd685809c2de89171706d27940914480551b176abca624e5ab7d1bbec5fc1
+#|{
+#| "id": 132,
+#| "spec": "이력 테이블(신청자, 차수, STAT): 조사 I는 70세 이상이면 새 차수 `MAX(차수) + 1` 행에 '03'을 넣음, 정정 배치 B는 `차수 < MAX(차수)`인 과거 행에 65세 이상이면 '03'을 씀, 결정은 최종 차수 행의 STAT = '03', 지침 65세 이상(B는 현재 행 조건과 모순이라 빠지고 좁음(반례: 67세)이 정답, B를 현재 행으로 봐 일치면 실패). 변형: B의 차수가 요청 매개변수면 행 원자가 붙어 판단 불가(행 선택 미상 경로 의존)가 정답",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  },
+#|  "code": {
+#|   "stage": "M4",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/cases/133.json ccedf69aec27f1ac1e81047e518a73a8e1afeb2ad626ed55e10b72933badbb02
+#|{
+#| "id": 133,
+#| "spec": "131과 같지만 지침 \"지급 중지\" 효과가 Z의 '09'와 정렬됨(지침 쪽도 중지 함수를 빼고 펼쳐 일치(경고 \"상태 이탈 순서 전제\")가 정답, 코드만 빼서 좁음이면 실패)",
+#| "layers": {
+#|  "ir": {
+#|   "stage": "M1",
+#|   "input": null,
+#|   "expect": null
+#|  }
+#| }
+#|}
+#@FILE tests/corpus/progress.json 9606a883ecee34a23572a4828444df596deadb0a6353f141f5f772a104ae9952
+#|{
+#| "about": "끝난 단계 목록. 사례의 층 표지 단계가 여기에 들면 그 층 시험은 통과해야 하고, 아니면 엄격한 예상 실패다(설계도 §18 M0).",
+#| "done": ["M0"]
+#|}
 #@FILE tests/fixtures/income/mappers/IncomeMapper.xml 8503a34fe42fd05d1322e65fbb45edbb1c7cc69c274c9ef6e2344e4efc1fa1b3
 #|<mapper namespace="Income">
 #|  <select id="findInputs">
@@ -11795,6 +13769,168 @@ if __name__ == "__main__":
 #|    def test_third_value_is_not_a_negation(self):
 #|        p = self.pair("지급", "지급정지")
 #|        self.assertEqual((p["effect"], p["verdict"]), ("other_value", "다른 효과"))
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_corpus.py b32139f54c0ef8a000a4b2de75f842047888ccc35daa15a7c4c49679dfab686c
+#|"""코퍼스 사례 시험(설계도 §13.2, §18 M0).
+#|
+#|사례마다 층·통과 단계 표지가 있다. 끝난 단계의 층은 정답과 같아야 하고, 끝나지 않은 단계의 층은
+#|엄격한 예상 실패다(예상 밖 통과는 실패). 엔진은 `rulekit.engine.corpus_runner.run(layer, input)`로 부른다.
+#|"""
+#|import json
+#|import re
+#|import unittest
+#|from pathlib import Path
+#|
+#|HERE = Path(__file__).resolve().parent
+#|CASES = HERE / "corpus" / "cases"
+#|PROGRESS = HERE / "corpus" / "progress.json"
+#|DESIGN = HERE.parent / "docs" / "design.md"
+#|LAYERS = ("ir", "code", "guideline", "align", "db", "e2e", "report")
+#|STAGES = ("M0", "M1", "M1.5a", "M3.5", "M2", "M3", "M4", "M4.5", "M5", "M6", "M7", "M8", "M9", "M10", "M11")
+#|EXPECT_KEYS = ("verdict", "subtype", "warnings", "counterexample", "value", "notes")
+#|
+#|
+#|def load_cases():
+#|    cases = []
+#|    for p in sorted(CASES.glob("*.json")):
+#|        cases.append((p.name, json.loads(p.read_text(encoding="utf-8"))))
+#|    return cases
+#|
+#|
+#|def done_stages():
+#|    return set(json.loads(PROGRESS.read_text(encoding="utf-8"))["done"])
+#|
+#|
+#|def check_result(test, expect, got):
+#|    """정답 대조: 판정·하위 유형은 같아야 하고, 경고는 집합으로 같아야 한다. 확정 판정의 반례는 엔진이 다시 평가해 맞아야 한다."""
+#|    test.assertEqual(got.get("verdict"), expect["verdict"])
+#|    if "subtype" in expect:
+#|        test.assertEqual(got.get("subtype"), expect["subtype"])
+#|    test.assertEqual(sorted(got.get("warnings", [])), sorted(expect.get("warnings", [])))
+#|    if "value" in expect:
+#|        test.assertEqual(got.get("value"), expect["value"])
+#|    if expect.get("counterexample") is not None:
+#|        test.assertTrue(got.get("counterexample_ok"), "반례 재평가 실패")
+#|
+#|
+#|def run_layer(test, case, layer):
+#|    spec = case["layers"][layer]
+#|    test.assertIsNotNone(spec["input"], "입력이 없다")
+#|    test.assertIsNotNone(spec["expect"], "정답이 없다")
+#|    from rulekit.engine import corpus_runner  # M1에서 생긴다
+#|    got = corpus_runner.run(layer, spec["input"])
+#|    expects = spec["expect"] if isinstance(spec["expect"], list) else [spec["expect"]]
+#|    gots = got if isinstance(got, list) else [got]
+#|    test.assertEqual(len(gots), len(expects))
+#|    for e, g in zip(expects, gots):
+#|        check_result(test, e, g)
+#|
+#|
+#|class CorpusFormatTest(unittest.TestCase):
+#|    def test_numbers_are_contiguous(self):
+#|        ids = [c["id"] for _, c in load_cases()]
+#|        self.assertEqual(ids, list(range(1, len(ids) + 1)))
+#|        for name, c in load_cases():
+#|            self.assertEqual(name, f"{c['id']:03d}.json")
+#|
+#|    def test_layers_and_stages(self):
+#|        for _, c in load_cases():
+#|            self.assertTrue(c["layers"], c["id"])
+#|            for layer, spec in c["layers"].items():
+#|                self.assertIn(layer, LAYERS, c["id"])
+#|                self.assertIn(spec["stage"], STAGES, c["id"])
+#|                self.assertEqual(set(spec), {"stage", "input", "expect"}, c["id"])
+#|                exp = spec["expect"]
+#|                for e in (exp if isinstance(exp, list) else [exp] if exp else []):
+#|                    self.assertIn("verdict", e, c["id"])
+#|                    self.assertLessEqual(set(e), set(EXPECT_KEYS), c["id"])
+#|
+#|    def test_progress_stages_known(self):
+#|        self.assertLessEqual(done_stages(), set(STAGES))
+#|
+#|    def test_spec_matches_design(self):
+#|        if not DESIGN.exists():
+#|            self.skipTest("설계도가 없는 설치(반입본)")
+#|        text = DESIGN.read_text(encoding="utf-8")
+#|        seg = text[text.index("### 13.2"):text.index("### 13.3")]
+#|        design = {int(m.group(1)): m.group(2) for m in re.finditer(r"^(\d+)\. (.*)$", seg, re.M)}
+#|        cases = {c["id"]: c["spec"] for _, c in load_cases()}
+#|        self.assertEqual(sorted(design), sorted(cases))
+#|        for n in cases:
+#|            self.assertEqual(cases[n], design[n], n)
+#|
+#|
+#|class CorpusCaseTest(unittest.TestCase):
+#|    """사례·층마다 시험 하나. 이름: test_case_NNN_<layer>."""
+#|
+#|
+#|def _make(case, layer):
+#|    def test(self):
+#|        run_layer(self, case, layer)
+#|    return test
+#|
+#|
+#|def _install():
+#|    done = done_stages()
+#|    for _, case in load_cases():
+#|        for layer, spec in case["layers"].items():
+#|            fn = _make(case, layer)
+#|            fn.__doc__ = f"{case['id']} [{layer} {spec['stage']}] {case['spec'][:60]}"
+#|            if spec["stage"] not in done:
+#|                fn = unittest.expectedFailure(fn)
+#|            setattr(CorpusCaseTest, f"test_case_{case['id']:03d}_{layer}", fn)
+#|
+#|
+#|_install()
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_engine_metrics.py f513a5e1fed5d9aa5cd9aefad2b8e14c95e485ad79d1530e9fa5edd9686ca1b9
+#|"""측정 틀(§18 M0-c) 시험."""
+#|import unittest
+#|
+#|from rulekit.engine import metrics
+#|
+#|
+#|class SummarizeTest(unittest.TestCase):
+#|    def test_warned_match_counted_apart(self):
+#|        s = metrics.summarize([
+#|            {"verdict": "일치"},
+#|            {"verdict": "일치", "warnings": ["상태 이탈 순서 전제"]},
+#|            {"verdict": "넓음"},
+#|            {"verdict": "판단 불가", "subtype": "상태 쓰기 순서 의존"},
+#|        ])
+#|        self.assertEqual(s["total"], 4)
+#|        self.assertEqual((s["match_clean"], s["match_warned"]), (1, 1))
+#|        self.assertEqual(s["by_verdict"]["일치"], 2)
+#|        self.assertEqual(s["by_subtype"], {"판단 불가/상태 쓰기 순서 의존": 1})
+#|        self.assertEqual(s["by_warning"], {"상태 이탈 순서 전제": 1})
+#|
+#|
+#|class DifferentialTest(unittest.TestCase):
+#|    def test_kinds(self):
+#|        allowed = frozenset({"미분류 조건 의존"})
+#|        d = metrics.differential([
+#|            (1, {"verdict": "일치"}, {"verdict": "일치"}),
+#|            (2, {"verdict": "판단 불가", "subtype": "미분류 조건 의존"}, {"verdict": "넓음"}),
+#|            (3, {"verdict": "판단 불가", "subtype": "계산 상한"}, {"verdict": "넓음"}),
+#|            (4, {"verdict": "일치"}, {"verdict": "좁음"}),
+#|        ], allowed)
+#|        self.assertEqual((d["agree"], d["precision_loss"], d["mismatch"]), (1, 1, 2))
+#|        self.assertEqual([m["case"] for m in d["mismatches"]], [3, 4])
+#|
+#|
+#|class StartConditionTest(unittest.TestCase):
+#|    def test_approximate_match_needs_warning(self):
+#|        bad = metrics.unwarned_approximate_matches([
+#|            {"verdict": "일치", "approximations": ["폐쇄 세계"]},
+#|            {"verdict": "일치", "approximations": ["폐쇄 세계"], "warnings": ["폐쇄 세계 전제"]},
+#|            {"verdict": "일치"},
+#|        ])
+#|        self.assertEqual(len(bad), 1)
 #|
 #|
 #|if __name__ == "__main__":

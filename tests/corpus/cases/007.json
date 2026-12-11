@@ -1,0 +1,11 @@
+{
+ "id": 7,
+ "spec": "효과 다름",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

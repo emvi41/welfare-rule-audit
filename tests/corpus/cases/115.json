@@ -1,0 +1,11 @@
+{
+ "id": 115,
+ "spec": "스냅샷의 첫 쪽(ROWID 조건 없이 받아 통과가 정답, `CHARTOROWID(NULL)` 비교로 0행이 되어 실패면 실패)",
+ "layers": {
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "id": 27,
+ "spec": "적용 대상이 좁은 특칙의 문턱 대체",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

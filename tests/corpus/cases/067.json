@@ -1,0 +1,16 @@
+{
+ "id": 67,
+ "spec": "DEFAULT가 '01'인 상태 열에 INSERT가 NULL을 명시(ON NULL 아님)(그 경로는 `Inv(S = '01')`에 들지 않음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "id": 97,
+ "spec": "같은 맥락에서 정렬되지 않은 것이 MANUAL 안내 규칙 하나뿐(보류 없음이 정답, 통합 대기면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

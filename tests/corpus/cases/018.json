@@ -1,0 +1,11 @@
+{
+ "id": 18,
+ "spec": "동적 SQL(판단 불가가 정답)",
+ "layers": {
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

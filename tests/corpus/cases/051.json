@@ -1,0 +1,11 @@
+{
+ "id": 51,
+ "spec": "값에 구분자 문자가 든 행(`'a|b'`)(직렬화 충돌 없음이 정답)",
+ "layers": {
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}

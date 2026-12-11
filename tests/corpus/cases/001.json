@@ -1,0 +1,26 @@
+{
+ "id": 1,
+ "spec": "경계(이상 ↔ 초과)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  },
+  "e2e": {
+   "stage": "M3.5",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

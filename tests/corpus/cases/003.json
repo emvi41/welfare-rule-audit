@@ -1,0 +1,16 @@
+{
+ "id": 3,
+ "spec": "연도 행 누락",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}

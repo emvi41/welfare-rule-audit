@@ -1,0 +1,11 @@
+{
+ "id": 31,
+ "spec": "REQUIRE만 있는 지침(상한 준수가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

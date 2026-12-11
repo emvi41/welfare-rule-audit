@@ -1,0 +1,16 @@
+{
+ "id": 85,
+ "spec": "두 진입점이 같은 테이블 열을 읽되 한쪽은 본인 행, 다른 쪽은 배우자 행(합치지 않음이 정답, 70과 대비)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

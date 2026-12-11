@@ -1,0 +1,16 @@
+{
+ "id": 114,
+ "spec": "기준 테이블을 연도 조건 없이 selectOne으로 읽어 금액 산정(값이 opaque, 판단 불가(행 미결정)가 정답, 올해 값으로 펼쳐 일치면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

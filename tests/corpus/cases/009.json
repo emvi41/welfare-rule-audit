@@ -1,0 +1,11 @@
+{
+ "id": 9,
+ "spec": "미구현",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

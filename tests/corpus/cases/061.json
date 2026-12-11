@@ -1,0 +1,16 @@
+{
+ "id": 61,
+ "spec": "60과 같지만 값 집합을 구할 수 없음(단계 간 미해석이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

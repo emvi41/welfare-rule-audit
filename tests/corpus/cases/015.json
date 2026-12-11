@@ -1,0 +1,16 @@
+{
+ "id": 15,
+ "spec": "연계 규칙",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

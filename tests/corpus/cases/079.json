@@ -1,0 +1,16 @@
+{
+ "id": 79,
+ "spec": "한 진입점에서 호출 순서가 동적인 두 매퍼 쿼리가 겹치는 행에 다른 금액을 씀(코드 내부 값 충돌이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "id": 53,
+ "spec": "짝은 있으나 코드가 효과를 한 번도 내지 않고 지침에 GRANT 없음(코드 효과 없음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

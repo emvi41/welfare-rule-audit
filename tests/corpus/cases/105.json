@@ -1,0 +1,16 @@
+{
+ "id": 105,
+ "spec": "104와 같지만 P2 쓰기 경로의 사업 코드 값이 잡 매개변수에서 옴(그 경로가 맥락 원자로 상한 쪽에만 들어가 판단 불가(맥락 미상 경로 의존)가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

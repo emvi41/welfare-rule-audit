@@ -1,0 +1,16 @@
+{
+ "id": 75,
+ "spec": "지침 효과는 모두 정렬됐으나 같은 맥락에 정렬되지 않은 코드 효과 지점(같은 효과를 다른 열에 씀)이 남음(통합 대기(효과 정렬 미완)가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "align": {
+   "stage": "M5",
+   "input": null,
+   "expect": null
+  }
+ }
+}

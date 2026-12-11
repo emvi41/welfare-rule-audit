@@ -1,0 +1,11 @@
+{
+ "id": 25,
+ "spec": "저신뢰 숫자",
+ "layers": {
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

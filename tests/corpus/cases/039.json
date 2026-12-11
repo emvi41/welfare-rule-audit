@@ -1,0 +1,16 @@
+{
+ "id": 39,
+ "spec": "38과 같지만 \"다음 각 호의 어느 하나에 해당하는 자\" 열거(확인된 `closed_group`, 넓음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "id": 52,
+ "spec": "GitLab 중계에서 두 파일의 경로·SHA가 뒤바뀜(거부가 정답)",
+ "layers": {
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}

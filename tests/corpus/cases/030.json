@@ -1,0 +1,11 @@
+{
+ "id": 30,
+ "spec": "비불리언 효과의 구간 값 충돌",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

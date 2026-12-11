@@ -1,0 +1,16 @@
+{
+ "id": 40,
+ "spec": "특칙 두 개가 겹치고 우선 관계 없음(특칙 충돌 영역 제외가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "report": {
+   "stage": "M7",
+   "input": null,
+   "expect": null
+  }
+ }
+}

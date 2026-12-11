@@ -1,0 +1,11 @@
+{
+ "id": 26,
+ "spec": "정렬 실패 업무 조건이 코드에 추가됨(판단 불가가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

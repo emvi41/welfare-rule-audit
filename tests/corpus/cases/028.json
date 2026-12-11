@@ -1,0 +1,11 @@
+{
+ "id": 28,
+ "spec": "예외의 예외",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "id": 34,
+ "spec": "DB 행 값 뒤바뀜(행 해시가 잡아야 함)",
+ "layers": {
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}

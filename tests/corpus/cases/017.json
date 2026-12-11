@@ -1,0 +1,11 @@
+{
+ "id": 17,
+ "spec": "framework에만 있는 로직",
+ "layers": {
+  "code": {
+   "stage": "M3",
+   "input": null,
+   "expect": null
+  }
+ }
+}

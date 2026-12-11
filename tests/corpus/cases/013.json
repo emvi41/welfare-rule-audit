@@ -1,0 +1,11 @@
+{
+ "id": 13,
+ "spec": "지침 모순",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

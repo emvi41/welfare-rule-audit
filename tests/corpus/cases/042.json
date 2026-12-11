@@ -1,0 +1,16 @@
+{
+ "id": 42,
+ "spec": "\"65세 이상 지급. 다만 시설 입소자는 그러하지 아니하다\"와 시설 입소자도 지급하는 코드(넓음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

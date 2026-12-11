@@ -1,0 +1,11 @@
+{
+ "id": 10,
+ "spec": "일부 경로만 구현",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

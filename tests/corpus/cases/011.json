@@ -1,0 +1,16 @@
+{
+ "id": 11,
+ "spec": "배치만 다름(정답: 불리언 효과는 배치가 좁으면 진입점 좁음, 넓으면 배치의 넓음(59), 값 효과는 배치 값만 다르면 배치의 값 불일치·온라인 일치(78))",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

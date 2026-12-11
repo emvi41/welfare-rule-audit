@@ -1,0 +1,11 @@
+{
+ "id": 73,
+ "spec": "금지 양태 문장 \"의료급여 수급자는 지원하지 아니한다\"(2회차 대상, 두 회차 EXCLUDE 일치가 정답)",
+ "layers": {
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

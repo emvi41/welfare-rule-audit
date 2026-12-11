@@ -1,0 +1,11 @@
+{
+ "id": 88,
+ "spec": "45와 같지만 시설 여부가 지침 `population`에 없고 메뉴 근거도 없음(진입점 좁음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,16 @@
+{
+ "id": 80,
+ "spec": "지침 \"65세 이상 지급\", 코드는 담당자가 화면에서 \"지급\"을 골라야만 지급하고 다른 조건 없음(수동 결정 의존이 정답, 좁음·일치면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

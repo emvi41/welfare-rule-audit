@@ -1,0 +1,11 @@
+{
+ "id": 22,
+ "spec": "극성 반대 표현",
+ "layers": {
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

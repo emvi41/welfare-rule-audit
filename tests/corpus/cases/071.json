@@ -1,0 +1,11 @@
+{
+ "id": 71,
+ "spec": "DB 문자 집합 KO16MSWIN949, 한글 값이 든 행(해시 검사 통과가 정답, 전 행 거부면 실패)",
+ "layers": {
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}

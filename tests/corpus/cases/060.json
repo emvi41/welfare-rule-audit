@@ -1,0 +1,16 @@
+{
+ "id": 60,
+ "spec": "상태를 `UPDATE … SET STAT_CD = #{statCd}`로 쓰고 값은 화면 콤보(공통코드)에서 고름, 결정 단계는 상태만 봄(수동 '03' 경로가 선택 원자로 불변식에 들어가 \"수동 결정 경로(지침 상한 밖 부여 가능)\"가 정답, 일치·확정 넓음이면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

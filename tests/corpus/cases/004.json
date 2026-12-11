@@ -1,0 +1,16 @@
+{
+ "id": 4,
+ "spec": "산식(순서·반올림)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

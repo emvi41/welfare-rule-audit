@@ -1,0 +1,11 @@
+{
+ "id": 48,
+ "spec": "효과가 결정 구분 코드 값(`GBN_CD = '01'`)으로만 표현됨(효과 정렬 뒤 짝 성공이 정답)",
+ "layers": {
+  "align": {
+   "stage": "M5",
+   "input": null,
+   "expect": null
+  }
+ }
+}

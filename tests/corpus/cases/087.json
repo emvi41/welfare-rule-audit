@@ -1,0 +1,11 @@
+{
+ "id": 87,
+ "spec": "키 열에 NULL이 있는 테이블(스냅샷 통과가 정답)",
+ "layers": {
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}

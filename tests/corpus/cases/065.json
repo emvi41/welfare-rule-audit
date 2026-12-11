@@ -1,0 +1,16 @@
+{
+ "id": 65,
+ "spec": "64와 같지만 두 장의 효과 임시 용어 글자가 같고 아직 통합 확인 전(통합 대기가 정답, 확정 판정이면 실패)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "align": {
+   "stage": "M5",
+   "input": null,
+   "expect": null
+  }
+ }
+}

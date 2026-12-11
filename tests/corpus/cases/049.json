@@ -1,0 +1,11 @@
+{
+ "id": 49,
+ "spec": "수량 없는 금지 문장(\"의료급여 수급자는 지원하지 아니한다\")(채우기 대상, EXCLUDE 규칙이 정답)",
+ "layers": {
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

@@ -1,0 +1,16 @@
+{
+ "id": 70,
+ "spec": "두 진입점이 같은 출처 컬럼의 미정렬 flag로 같은 조건을 검사(같은 원자 ID, 병합이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "code": {
+   "stage": "M4",
+   "input": null,
+   "expect": null
+  }
+ }
+}

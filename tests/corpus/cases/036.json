@@ -1,0 +1,16 @@
+{
+ "id": 36,
+ "spec": "\"다른 요건과 관계없이\" 허용(독립 허용 확인 후보, 그 영역을 허용하는 코드는 일치가 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "guideline": {
+   "stage": "M6",
+   "input": null,
+   "expect": null
+  }
+ }
+}

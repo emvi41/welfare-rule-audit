@@ -1,0 +1,16 @@
+{
+ "id": 98,
+ "spec": "같은 맥락에서 정렬되지 않은 코드 효과 지점이 프로필이 확인한 감사 열(최종 수정 일시)뿐(자동 \"기술\"로 닫혀 보류 없음이 정답)",
+ "layers": {
+  "ir": {
+   "stage": "M1",
+   "input": null,
+   "expect": null
+  },
+  "align": {
+   "stage": "M5",
+   "input": null,
+   "expect": null
+  }
+ }
+}

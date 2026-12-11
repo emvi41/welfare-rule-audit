@@ -1,0 +1,11 @@
+{
+ "id": 50,
+ "spec": "DB 중계에서 한 행이 두 번, 다른 행이 빠짐(스냅샷 거부가 정답)",
+ "layers": {
+  "db": {
+   "stage": "M2",
+   "input": null,
+   "expect": null
+  }
+ }
+}
