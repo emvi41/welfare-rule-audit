@@ -29,6 +29,7 @@ LAYOUT = {
     "code_scope": "code/scope.json",
     "code_rules": "code/rules.jsonl",
     "boundary": "config/boundary.json",
+    "mcp_tools": "config/mcp_tools.json",
     "compare": "compare/verdicts.jsonl",
     "summary": "compare/summary.json",
     "report": "report/index.html",

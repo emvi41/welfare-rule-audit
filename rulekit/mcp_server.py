@@ -108,7 +108,15 @@ TOOLS = [
     _tool("rules_check", "저장된 모든 규칙 검사(형식·원문 인용·원자·경계·용어).", {}, [], lambda w, a: api.rules_check(w)),
     _tool("boundary_hints", "문장에 대상 시스템·연계 시스템·수작업 단서가 있는지.", {"text": S}, ["text"],
           lambda w, a: api.boundary_hints(w, a["text"])),
-    _tool("db_snapshot_put", "오라클 MCP로 조회한 기준값 저장. 각 행 {table, column, key:{컬럼:값}, value, queried_at, sql}.",
+    _tool("sql_check", "oracle19c-mcp로 조회하기 전에 부른다: 읽기 전용 SELECT(또는 WITH … SELECT) 한 문장인지. ok가 아니면 실행하지 않는다.",
+          {"sql": S}, ["sql"], lambda w, a: api.sql_check(a["sql"])),
+    _tool("mcp_tools_put", "사내 MCP 서버(oracle19c-mcp·ssis-api·gitlab)에서 실행 때 읽은 도구 목록과 역할별로 고른 도구를 기록한다. "
+          "chosen={역할: 도구이름 또는 {tool, confirmed_by}}. 이름이 쓰기 도구로 읽히면 거절하고, 쓰지 않을 도구 목록(never_call)을 남긴다.",
+          {"server": S, "tools": SL, "chosen": {"type": "object"}, "listed_at": S}, ["server", "tools", "chosen", "listed_at"],
+          lambda w, a: api.mcp_tools_put(w, a["server"], a["tools"], a["chosen"], a.get("listed_at", ""))),
+    _tool("mcp_tools_get", "기록된 사내 MCP 도구 선택과 서버별 역할.", {}, [], lambda w, a: api.mcp_tools_get(w)),
+    _tool("db_snapshot_put", "오라클 MCP로 조회한 기준값 저장. 각 행 {table, column, key:{컬럼:값}, value, queried_at, sql}. "
+          "sql이 없거나 읽기 전용 SELECT가 아니면 아무것도 저장하지 않는다.",
           {"rows": OBJ_LIST, "file": S}, [], lambda w, a: api.db_snapshot_put(w, _rows(a, "rows"))),
     _tool("compare_run", "3단계: 같은 용어 ID끼리 지침·코드 규칙을 대조해 판정한다. 장부가 닫히지 않았으면 대조하지 않고 남은 항목을 돌려준다"
           "(allow_incomplete:true면 미완료 표시를 달고 대조).", {"allow_incomplete": B}, [],

@@ -4,8 +4,8 @@
   "local_clone": "",
   "ref": "",
   "gitlab_mcp": {
+    "server": "gitlab",
     "read_only": true,
-    "read_tools": [],
-    "_read_tools_설명": "GitLab MCP 도구 이름 중 읽기 계열(파일 트리·파일 내용·검색·커밋/브랜치 조회)만 사람이 확인해 적는다. 비어 있으면 Qwen은 도구 목록을 보여 주고 사람에게 확인받기 전까지 GitLab MCP를 쓰지 않는다."
+    "_설명": "도구 이름은 여기 적지 않는다. Qwen이 실행 때 목록을 읽어 역할별로 고르고 RK tools put으로 작업 폴더 config/mcp_tools.json에 기록한다. 이름이 쓰기 도구로 읽히면 거절된다."
   }
 }

@@ -29,6 +29,29 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 - 콘솔에서 한글이 깨지면(코드 페이지 949) `RK` 바로 뒤에 `--ascii`를 붙인다(한글이 `\uXXXX`로 나온다). 환경 변수 `RULEKIT_ASCII=1`도 같다.
 - 도구가 `ok: false`나 `problems`를 내면 내용을 고쳐 다시 넣는다. 검사를 피하려고 값을 지우거나 사유를 지어내지 않는다.
 
+### 0.1 사내 MCP 서버 세 개
+
+| 서버 이름 | 하는 일 | 쓰는 단계 |
+|---|---|---|
+| `oracle19c-mcp` | 기준 테이블 값 조회, 테이블 명세(컬럼·주석), PL/SQL·FUNCTION 스크립트(ALL_SOURCE) | 2·3단계 |
+| `ssis-api` | 와이즈메타: 표준용어·표준단어·공통코드 뜻 | 1·2단계 |
+| `gitlab` | 소스 파일·트리·검색·커밋 읽기 | 2단계 |
+
+도구 이름은 미리 정해 두지 않는다. 세션에서 처음 쓸 때:
+1. 그 서버가 실제로 낸 도구 목록을 읽는다.
+2. 역할마다 도구를 하나 고른다. `oracle19c-mcp`: `query`·`table_spec`·`source_text` / `ssis-api`: `term_search`·`word_search`·`code_search` / `gitlab`: `file_read`·`tree_list`·`search`·`commit_read`·`branch_list`.
+3. 선택을 기록한다: `RK tools put --server gitlab --from tools_gitlab.json` (`{"tools": [목록 전체], "chosen": {"file_read": "<도구>"}, "listed_at": "<시각>"}`). MCP에서는 `mcp_tools_put`.
+   - 이름이 쓰기 도구로 읽히면 도구가 거절한다. 다른 도구를 고른다.
+   - 이름만으로 읽기인지 모르는 GitLab 도구는 사람에게 도구 설명을 보여 주고, 사람이 확인하면 `{"tool": "<도구>", "confirmed_by": "<이름>"}`로 쓴다.
+4. 기록된 `chosen`의 도구만 쓴다. `never_call`에 든 도구는 어떤 이유로도 부르지 않는다. 기록은 `RK tools show`.
+
+**oracle19c-mcp는 조회만 한다.** 이 서버는 INSERT·UPDATE·DELETE를 실행할 수 있지만 절대 실행하지 않는다.
+- 실행 전마다 `RK db check-sql --sql "<문장>"`(MCP `sql_check`)를 부른다. `ok: true`가 아니면 실행하지 않는다.
+- SELECT(또는 WITH … SELECT) 한 문장만 된다. 세미콜론으로 문장을 잇지 않는다. FOR UPDATE, SELECT INTO, BEGIN … END, 프로시저 호출을 쓰지 않는다.
+- 저장할 때도 도구가 같은 검사를 다시 한다: 값(`db put`)은 행마다 `sql`이, 스크립트(`code db-source`)는 `--query`가 있어야 하고, 읽기 전용 SELECT가 아니면 아무것도 저장하지 않는다.
+
+**gitlab은 읽기만 한다.** 파일 만들기·고치기, 브랜치·커밋·병합 요청·이슈·파이프라인 만들기와 실행, 승인, 댓글을 하지 않는다. 사람이 시켜도 이 스킬 안에서는 하지 않고, 사람이 직접 하라고 답한다.
+
 ## 1. 용어 사전 (두 단계 공통, 가장 먼저)
 
 규칙의 `subject`·`item`·조건 `item`·`effect.item`·집계 `over`에는 **용어 ID만** 쓴다(`STD:...` 표준, `PRJ-0001` 임시). 낱말을 그대로 쓰면 `rules_put`이 반려하고 추천 ID를 돌려준다.
@@ -103,7 +126,7 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    `"value_ref": {"kind": "db", "table": "INCOME_LIMIT", "column": "LIMIT_WON", "key": {"HOUSEHOLD_SIZE": {"item": "STD:T002"}}}`
    키 값을 지침 조건(`context.when`)에서 받는다는 뜻이다.
    기준값의 배수면 `"multiplier": 0.3`(기준중위소득의 30%), 다른 용어의 배수면 `{"kind": "item", "item": "STD:...", "multiplier": 0.3}`, 산식이면 `{"kind": "expr", "expr": "STD:A * 0.3 + 1000"}`(용어 ID·숫자·`+ - * / ( )`만). 산식은 글자가 다르면 같은 계산인지 사람이 본다.
-6. 기준값 조회: 오라클 MCP로 **SELECT만** 실행한다. 결과를 `{"table","column","key","value","queried_at","sql"}` 행으로 파일에 쓰고 `RK db put --from <파일>`. 지침의 적용 시점(기준일)에 맞는 행을 고른다.
+6. 기준값 조회: `oracle19c-mcp`로 `check-sql`을 통과한 SELECT만 실행한다(0.1). 결과를 `{"table","column","key","value","queried_at","sql"}` 행으로 파일에 쓰고 `RK db put --from <파일>`. 지침의 적용 시점(기준일)에 맞는 행을 고른다.
 7. `RK code coverage`가 `complete: true`가 될 때까지 3~6.
 
 ## 4. 3단계: 대조·보고

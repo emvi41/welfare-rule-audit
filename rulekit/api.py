@@ -8,6 +8,7 @@ import re
 import time
 from pathlib import Path
 
+from . import readonly as RO
 from . import boundary as B, codeatoms, coderules, compare as CMP, guideline as G, jobs, report, rules as R, scope as S
 from . import store, terms as T
 
@@ -221,7 +222,11 @@ def code_scan(work, root, include=None, exclude=None):
 
 def code_db_source_put(work, rows, queried_at, query=""):
     """PL/SQL text read with the Oracle MCP (SELECT ... FROM ALL_SOURCE, read-only) for the functions and
-    procedures that SQL calls with no source file: kept with when and how it was read, scanned next time."""
+    procedures that SQL calls with no source file: kept with when and how it was read, scanned next time.
+    The query is required and must be one read-only SELECT (second lock after the skill, user 12-11)."""
+    chk = RO.check_sql(query)
+    if not chk["ok"]:
+        return {"ok": False, "error": "query(조회문)가 읽기 전용 SELECT가 아닙니다", "why": chk["why"]}
     try:
         return {"ok": True} | codeatoms.db_source_put(work, _list(rows), queried_at, query)
     except ValueError as e:
@@ -353,17 +358,80 @@ def boundary_hints(work, text):
 
 
 def db_snapshot_put(work, rows):
+    """Criteria-table values read with the Oracle MCP. Each row keeps the SELECT that produced it; a row whose
+    query is missing or not one read-only SELECT is refused (nothing is saved), so a value never stands on a
+    statement that could have changed the database (user 12-11: never UPDATE/DELETE/INSERT)."""
     p = store.path(work, "compare").parent / "db_snapshot.json"
     cur = store.read_json(p, [])
-    for r in _list(rows):
-        for k in ("table", "column", "key", "value", "queried_at"):
+    rows = _list(rows)
+    for r in rows:
+        for k in ("table", "column", "key", "value", "queried_at", "sql"):
             if k not in r:
                 return {"ok": False, "error": f"스냅샷 행에 {k}가 필요합니다: {r}"}
+        chk = RO.check_sql(r["sql"])
+        if not chk["ok"]:
+            return {"ok": False, "error": "sql이 읽기 전용 SELECT가 아닙니다(아무것도 저장하지 않음)",
+                    "why": chk["why"], "row": r}
+    for r in rows:
         cur = [c for c in cur if not (c["table"].upper() == r["table"].upper() and c["column"].upper() == r["column"].upper()
                                       and {k.upper(): str(v) for k, v in c["key"].items()} == {k.upper(): str(v) for k, v in r["key"].items()})]
         cur.append(r)
     store.write_json(p, cur)
     return {"ok": True, "rows": len(cur)}
+
+
+def sql_check(sql):
+    """Ask before running a statement on oracle19c-mcp: one read-only SELECT / WITH ... SELECT, or why not."""
+    return RO.check_sql(sql)
+
+
+def mcp_tools_put(work, server, tools, chosen, listed_at=""):
+    """Which tool of a company MCP server Qwen will use for which role, chosen from the tool list read at run
+    time (names are not hard-coded: the user did not list them). Refused: an unknown server, a chosen tool not
+    in the list, a role the server does not have, a GitLab tool whose name reads as writing, and an Oracle tool
+    whose name reads as writing. A GitLab tool whose name says neither is kept as 'unknown': a person confirms
+    it before use (confirmed_by)."""
+    server = str(server or "")
+    if server not in RO.SERVERS:
+        return {"ok": False, "error": f"알 수 없는 MCP 서버: {server}", "servers": RO.SERVERS}
+    names = [t.get("name") if isinstance(t, dict) else str(t) for t in _list(tools)]
+    names = [n for n in names if n]
+    if not names:
+        return {"ok": False, "error": "tools(서버가 실제로 낸 도구 목록)가 필요합니다"}
+    if not listed_at:
+        return {"ok": False, "error": "listed_at(목록을 읽은 시각)이 필요합니다"}
+    problems, kept = [], {}
+    for role, entry in (chosen or {}).items():
+        tool = entry.get("tool") if isinstance(entry, dict) else entry
+        who = entry.get("confirmed_by") if isinstance(entry, dict) else None
+        if role not in RO.ROLES[server]:
+            problems.append(f"{role}: {server}의 역할이 아닙니다({', '.join(RO.ROLES[server])})")
+            continue
+        if tool not in names:
+            problems.append(f"{role}: {tool}은 목록에 없는 도구입니다")
+            continue
+        kind = RO.classify_tool(tool)
+        if server in ("gitlab", "oracle19c-mcp") and kind == "write":
+            problems.append(f"{role}: {tool}은 이름이 쓰기 도구입니다. 읽기 도구만 고릅니다")
+            continue
+        if server == "gitlab" and kind == "unknown" and not who:
+            problems.append(f"{role}: {tool}은 이름으로 읽기 도구인지 알 수 없습니다. 사람이 확인하면 confirmed_by에 이름을 씁니다")
+            continue
+        kept[role] = {"tool": tool, "name_reads_as": kind} | ({"confirmed_by": who} if who else {})
+    if problems:
+        return {"ok": False, "problems": problems}
+    p = store.path(work, "mcp_tools")
+    cur = store.read_json(p) or {}
+    write_named = sorted(n for n in names if RO.classify_tool(n) == "write")
+    cur[server] = {"listed_at": listed_at, "tool_count": len(names), "chosen": kept,
+                   "never_call": write_named if server in ("gitlab", "oracle19c-mcp") else [],
+                   "unclassified": sorted(n for n in names if RO.classify_tool(n) == "unknown")}
+    store.write_json(p, cur)
+    return {"ok": True, server: cur[server]}
+
+
+def mcp_tools_get(work):
+    return {"servers": RO.SERVERS, "roles": RO.ROLES, "recorded": store.read_json(store.path(work, "mcp_tools")) or {}}
 
 
 # ----- stage 3

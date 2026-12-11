@@ -121,6 +121,17 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("db", help="오라클 조회 결과 스냅샷").add_subparsers(dest="cmd", required=True)
     x = d.add_parser("put")
     x.add_argument("--from", dest="src", required=True)
+    x = d.add_parser("check-sql", help="oracle19c-mcp에 보내기 전: 읽기 전용 SELECT 한 문장인지")
+    x.add_argument("--sql")
+    x.add_argument("--sql-file", help="조회문이 든 파일(cmd에서 따옴표가 번거로울 때)")
+
+    m = sub.add_parser("tools", help="사내 MCP 서버(oracle19c-mcp·ssis-api·gitlab) 도구 선택 기록").add_subparsers(
+        dest="cmd", required=True)
+    x = m.add_parser("put", help="실행 때 읽은 도구 목록과 역할별 선택 기록(쓰기 도구 거절)")
+    x.add_argument("--server", required=True)
+    x.add_argument("--from", dest="src", required=True,
+                   help='{"tools": [이름 목록], "chosen": {역할: 도구 또는 {tool, confirmed_by}}, "listed_at": 시각}')
+    m.add_parser("show")
 
     x = sub.add_parser("compare", help="3단계 대조").add_subparsers(dest="cmd", required=True).add_parser("run")
     x.add_argument("--allow-incomplete", action="store_true",
@@ -173,7 +184,15 @@ def dispatch(ns) -> dict:
     if g == "boundary":
         return api.boundary_hints(w, ns.text)
     if g == "db":
+        if c == "check-sql":
+            sql = ns.sql if ns.sql is not None else (Path(ns.sql_file).read_text(encoding="utf-8") if ns.sql_file else "")
+            return api.sql_check(sql)
         return api.db_snapshot_put(w, _load_rows(ns.src))
+    if g == "tools":
+        if c == "show":
+            return api.mcp_tools_get(w)
+        spec = store.read_json(ns.src) or {}
+        return api.mcp_tools_put(w, ns.server, spec.get("tools"), spec.get("chosen"), spec.get("listed_at", ""))
     if g == "compare":
         return api.compare_run(w, ns.allow_incomplete)
     if g == "report":
