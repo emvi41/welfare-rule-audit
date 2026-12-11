@@ -421,7 +421,7 @@ def judge_bool(terms: dict, g: vd.GuideBool, c: vd.CodeBool, D: vd.Domain | None
     for name, f in rows:
         if f():
             return RefVerdict(name, witness=wit)
-    kinds = set(ev.atoms_of(L, U, C, *P.values()).values())
+    kinds = set(ev.atoms_of(L, U, C, *(e.C for e in c.entries), *P.values()).values())
     if not kinds:
         raise AssertionError("opaque 없이 판정표 1~9가 맞지 않음")
     if kinds == {"choice"}:

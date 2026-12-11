@@ -122,7 +122,11 @@ def build(guide, code, j):
 
 def compare(g, c, j, stats):
     """엔진과 기준 판정을 대조한다. 어긋나면 설명 문자열, 맞으면 None."""
-    v = vd.judge_bool(j, g, c)
+    try:
+        v = vd.judge_bool(j, g, c)
+    except vd.VerdictError as e:              # 엔진 예외도 불일치로 센다(시험 전체를 멈추지 않는다)
+        stats["engine_error"] += 1
+        return f"엔진 오류: {e}"
     try:
         rv = ref.judge_bool(TERMS, g, c, cfg=ref.RefConfig(single_rels=SINGLE))
     except ref.RefLimit:
@@ -236,6 +240,33 @@ class DifferentialValue(unittest.TestCase):
         self.assertFalse(fails, "\n".join(fails[:20]) + f"\n{stats}")
         self.assertGreater(stats["confirmed"], N // 3, stats)
         print(f"\n값 차등 시험 {N}개: {stats}")
+
+
+# 확대 차등 시험(RULEKIT_DIFF_N=2000, START=150)이 찾은 불일치 시드. 고친 뒤 회귀 시험으로 둔다(§13.5).
+FOUND_BOOL = (1268, 1352)       # 진입점에만 남은 opaque를 판정표 전제에서 빠뜨림(§20.19)
+FOUND_VALUE = (2061,)           # 값 없음을 허용하지 않는 용어에 ⊥ 후보를 넣음(§20.19)
+
+
+class FoundSeeds(unittest.TestCase):
+    def test_bool_seeds(self):
+        stats = dict(confirmed=0, both_unknown=0, precision_loss=0, ref_limit=0, engine_error=0)
+        for seed in FOUND_BOOL:
+            with self.subTest(seed=seed):
+                guide, code = Gen(seed).case()
+                j = vd.Judge(TERMS, vd.JudgeConfig(single_rels=SINGLE))
+                g, c = build(guide, code, j)
+                self.assertIsNone(compare(g, c, j, stats))
+        self.assertEqual(stats["engine_error"], 0)
+
+    def test_value_seeds(self):
+        stats = dict(confirmed=0, precision_loss=0, ref_limit=0)
+        for seed in FOUND_VALUE:
+            with self.subTest(seed=seed):
+                guide, code, dep = value_case(Gen(10_000 + seed))
+                j = vd.Judge(TERMS, vd.JudgeConfig(single_rels=SINGLE))
+                self.assertIsNone(compare_value(guide, code, dep, j, stats))
+                self.assertEqual(stats["confirmed"] + stats["precision_loss"], 1)
+                stats.update(confirmed=0, precision_loss=0)
 
 
 class ReferenceSemantics(unittest.TestCase):

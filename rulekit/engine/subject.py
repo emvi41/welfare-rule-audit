@@ -553,6 +553,8 @@ def candidates_for(term, box: bx.Box, space: bx.Space, extra=()) -> list:
         add(0)
     if t is not None and t.nullable:
         add(BOTTOM)
+    elif BOTTOM in vals:
+        vals.remove(BOTTOM)               # 값 없음을 허용하지 않는 용어의 가구원 값은 ⊥이 될 수 없다
     if not vals:
         vals.append(0 if dom.kind == "num" else "<다른 값>")
     return vals

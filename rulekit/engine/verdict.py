@@ -734,7 +734,7 @@ def judge_bool(judge: Judge, g: GuideBool, c: CodeBool, D: Domain | None = None,
                 if name == V_WIDE and entry_narrow() is True:
                     vd.notes.append("진입점 좁음도 있음")
                 return _finish(judge, vd)
-        atoms = judge.bound_atoms(L, U, C, *(P.values()))
+        atoms = judge.bound_atoms(L, U, C, *(e.C for e in c.entries), *(P.values()))
     except JudgeLimit:
         return _unknown([R_LIMIT], **base)
     if not atoms:
