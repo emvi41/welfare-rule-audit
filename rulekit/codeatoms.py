@@ -1910,7 +1910,6 @@ def link(results: dict) -> tuple[dict, list]:
     # functions/procedures that SQL or PL/SQL calls with no source in the scan: fetch them read-only from the
     # database (Oracle MCP, ALL_SOURCE) and put them with db_source_put; array element reads look the same,
     # so these are candidates
-    unit_locals = {}
     no_source = {}
     for rel, r in results.items():
         callers = [(s_["id"], s_.get("calls", [])) for s_ in r.get("statements", [])]

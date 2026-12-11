@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rulekit import api, readonly, store
+from rulekit import api, readonly
 
 ALL_SOURCE = [{"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 1, "TEXT": "FUNCTION F_LIMIT RETURN NUMBER IS BEGIN RETURN 1; END;"}]
 ROW = {"table": "TB_SLCT_CRTR", "column": "SLCT_CRTR_AMT", "key": {"HSHLD_CNT": 1}, "value": 820556,

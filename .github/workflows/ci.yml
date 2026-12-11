@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.11"}
+          - {os: ubuntu-latest, python: "3.12"}
+          - {os: ubuntu-latest, python: "3.13"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.14"}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: compileall
+        run: python -X utf8 -m compileall -q rulekit tests rk.py make_bundle.py
+      - name: pyflakes
+        shell: bash
+        run: |
+          python -m pip install --quiet pyflakes
+          python -m pyflakes rk.py make_bundle.py $(find rulekit tests -name '*.py' -not -path '*/_vendor/*')
+      - name: unittest
+        run: python -X utf8 -W error -m unittest discover -s tests
+      - name: bundle is up to date
+        shell: python
+        run: |
+          import subprocess, sys
+          subprocess.run([sys.executable, "-X", "utf8", "make_bundle.py", "bundle-ci.txt"], check=True)
+          a = open("bundle-ci.txt", encoding="utf-8").read()
+          b = open("dist/rulekit-bundle.txt", encoding="utf-8").read().replace("\r\n", "\n")
+          sys.exit(0 if a == b else "dist/rulekit-bundle.txt is stale: run python -X utf8 make_bundle.py")

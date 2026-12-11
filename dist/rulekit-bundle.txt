@@ -189,7 +189,7 @@ if __name__ == "__main__":
 #|
 #|- 처음 만든 곳: `emvi41/welfare_audit_ssis` 브랜치 `claude/qwen-rule-kit`의 `qwen-kit/`(커밋 `bafa569`). 그 브랜치는 그대로 둔다.
 #|- 설치 폴더 이름은 이 저장소 이름에 맞춰 `qwen-kit`에서 `welfare-rule-audit`로 바꿨다.
-#@FILE make_bundle.py 535b3568ded83cd90fc814e61c5b90e0c6b12a7aacc71eec299b662ce05ef025
+#@FILE make_bundle.py 5b32996f01d44a7826e3d9faaf917732ae58f1894333f98ed452fa2e04b2fca4
 #|r"""Make dist/rulekit-bundle.txt: the whole kit as one text file for a PC that accepts only .md/.txt.
 #|
 #|The bundle is itself a Python program (standard library only). On the closed PC:
@@ -206,7 +206,7 @@ if __name__ == "__main__":
 #|
 #|HERE = Path(__file__).resolve().parent
 #|INCLUDE = ["rk.py", "README.md", "make_bundle.py", "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
-#|           "skills/**/*.md", "tests/*.py", "tests/fixtures/**/*"]
+#|           "skills/**/*.md", "tests/*.py", "tests/fixtures/**/*", "tests/corpus/**/*"]
 #|
 #|HEADER = r'''# rulekit bundle: run with  py -3.14 <this file> install <target folder>
 #|import hashlib, sys
@@ -4990,7 +4990,7 @@ if __name__ == "__main__":
 #|    if hasattr(sys.stdout, "reconfigure"):
 #|        sys.stdout.reconfigure(encoding="utf-8")
 #|    sys.exit(run())
-#@FILE rulekit/codeatoms.py 6dc5ed4e184b08e7e07361932bd5f07e5e07f1da681f12c325a49da36bad2489
+#@FILE rulekit/codeatoms.py b000fc9d8567c33f190a39592881a8f10e4948367ec87f1373f34c4552c7916c
 #|"""Stage 2 ledger: every decision point in the source, and the call graph between programs.
 #|
 #|Deterministic. Qwen does not read files to find conditions; it reads the atoms this module collects.
@@ -6903,7 +6903,6 @@ if __name__ == "__main__":
 #|    # functions/procedures that SQL or PL/SQL calls with no source in the scan: fetch them read-only from the
 #|    # database (Oracle MCP, ALL_SOURCE) and put them with db_source_put; array element reads look the same,
 #|    # so these are candidates
-#|    unit_locals = {}
 #|    no_source = {}
 #|    for rel, r in results.items():
 #|        callers = [(s_["id"], s_.get("calls", [])) for s_ in r.get("statements", [])]
@@ -12365,7 +12364,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_readonly.py 6face9b1abe07b4864748b9a7bb114d11620c2e0590249d6ed6533592a8405f8
+#@FILE tests/test_readonly.py c142c66e1f2a119bc8c95ed3e892dfcd5cdcd187ccc3d43bea45b3d98d24bc05
 #|"""Read-only locks for the company MCP servers (user 12-11): oracle19c-mcp may run DML but must never be made to;
 #|gitlab can do anything in GitLab but must only read. The skill says so; these tests hold the tool-layer lock."""
 #|import shutil
@@ -12373,7 +12372,7 @@ if __name__ == "__main__":
 #|import unittest
 #|from pathlib import Path
 #|
-#|from rulekit import api, readonly, store
+#|from rulekit import api, readonly
 #|
 #|ALL_SOURCE = [{"OWNER": "SSIS", "NAME": "F_LIMIT", "TYPE": "FUNCTION", "LINE": 1, "TEXT": "FUNCTION F_LIMIT RETURN NUMBER IS BEGIN RETURN 1; END;"}]
 #|ROW = {"table": "TB_SLCT_CRTR", "column": "SLCT_CRTR_AMT", "key": {"HSHLD_CNT": 1}, "value": 820556,
