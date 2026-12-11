@@ -526,8 +526,510 @@
   },
   "e2e": {
    "stage": "M3.5",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "e2e-1",
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int",
+       "physical": [
+        "AGE"
+       ]
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "physical": [
+        "PAY_YN"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      },
+      {
+       "id": "T:INV",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ],
+       "meanings": {
+        "Y": "적합",
+        "N": "부적합"
+       }
+      },
+      {
+       "id": "T:STAT",
+       "domain": "code",
+       "codes": [
+        "01",
+        "03",
+        "09",
+        "Y",
+        "N"
+       ],
+       "null": {
+        "nullable": true
+       },
+       "physical": [
+        "INV_STAT"
+       ]
+      }
+     ],
+     "profile": {
+      "ui": {
+       "screen_ext": ".clx",
+       "event_tag": "listener",
+       "event_name_attr": "name",
+       "handler_attr": "handler"
+      },
+      "map_getters": [
+       "get",
+       "getString",
+       "getInt"
+      ],
+      "value_preserving_calls": [
+       "Integer.parseInt",
+       "String.valueOf"
+      ],
+      "row_binding": {
+       "applicant_keys": [
+        "APPL_ID"
+       ]
+      },
+      "guide_markers": {
+       "role": {
+        "REQUIRE": [
+         "에 한하여",
+         "에 한한다"
+        ],
+        "EXCLUDE": [
+         "제외한다"
+        ]
+       }
+      },
+      "menu": {
+       "ui/ElderInv.clx": {
+        "program": "T:PRG",
+        "stage": "INVESTIGATE"
+       },
+       "ui/ElderPay.clx": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      }
+     },
+     "guide": {
+      "doc": "guide",
+      "text": "1. 조사\n가. 조사 대상은 65세 이상인 자로 한다.\n\n2. 결정\n가. 조사 결과 적합으로 판정된 자를 지급 대상으로 한다.",
+      "answers": [
+       {
+        "fragment": "가. 조사 대상은 65세 이상인 자로 한다.",
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:INV",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "INVESTIGATE"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:INV",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "INVESTIGATE"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "가. 조사 결과 적합으로 판정된 자를 지급 대상으로 한다.",
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:INV",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:INV",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "code": {
+      "files": {
+       "ui/ElderInv.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subJudge\" action=\"/elder/judge.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnJudge\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onBtnJudgeClick\"/>\n  </cl:button>\n</cl:screen>\n",
+       "ui/ElderInv.js": "function onBtnJudgeClick(e) {\n    app.lookup(\"subJudge\").send();\n}\n",
+       "server/ElderInvCtr.java": "public class ElderInvCtr {\n    private final ElderInvService service;\n\n    public ElderInvCtr(ElderInvService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/judge.do\")\n    public void judge(Map<String, Object> param) {\n        service.judge(param);\n    }\n}\n",
+       "server/ElderInvService.java": "public class ElderInvService {\n    private final CommonDao commonDao;\n\n    public ElderInvService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void judge(Map<String, Object> param) {\n        commonDao.update(\"ElderInv.judge\", param);\n    }\n}\n",
+       "mappers/ElderInvMapper.xml": "<mapper namespace=\"ElderInv\">\n  <update id=\"judge\">\n    UPDATE ELDER_APPL SET INV_STAT = 'Y' WHERE APPL_ID = #{applId} AND AGE >= 65\n  </update>\n</mapper>\n",
+       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subDecide\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnDecide\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onBtnDecideClick\"/>\n  </cl:button>\n</cl:screen>\n",
+       "ui/ElderPay.js": "function onBtnDecideClick(e) {\n    app.lookup(\"subDecide\").send();\n}\n",
+       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        commonDao.update(\"ElderPay.decide\", param);\n    }\n}\n",
+       "mappers/ElderPayMapper.xml": "<mapper namespace=\"ElderPay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND INV_STAT = 'Y'\n  </update>\n</mapper>\n"
+      }
+     },
+     "alignment": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      },
+      {
+       "guide": {
+        "term": "T:INV",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:STAT",
+        "value": "Y"
+       }
+      }
+     ]
+    },
+    {
+     "format": "e2e-1",
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int",
+       "physical": [
+        "AGE"
+       ]
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "physical": [
+        "PAY_YN"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      },
+      {
+       "id": "T:INV",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N"
+       ],
+       "meanings": {
+        "Y": "적합",
+        "N": "부적합"
+       }
+      },
+      {
+       "id": "T:STAT",
+       "domain": "code",
+       "codes": [
+        "01",
+        "03",
+        "09",
+        "Y",
+        "N"
+       ],
+       "null": {
+        "nullable": true
+       },
+       "physical": [
+        "INV_STAT"
+       ]
+      }
+     ],
+     "profile": {
+      "ui": {
+       "screen_ext": ".clx",
+       "event_tag": "listener",
+       "event_name_attr": "name",
+       "handler_attr": "handler"
+      },
+      "map_getters": [
+       "get",
+       "getString",
+       "getInt"
+      ],
+      "value_preserving_calls": [
+       "Integer.parseInt",
+       "String.valueOf"
+      ],
+      "row_binding": {
+       "applicant_keys": [
+        "APPL_ID"
+       ]
+      },
+      "guide_markers": {
+       "role": {
+        "REQUIRE": [
+         "에 한하여",
+         "에 한한다"
+        ],
+        "EXCLUDE": [
+         "제외한다"
+        ]
+       }
+      },
+      "menu": {
+       "ui/ElderInv.clx": {
+        "program": "T:PRG",
+        "stage": "INVESTIGATE"
+       },
+       "ui/ElderPay.clx": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      }
+     },
+     "guide": {
+      "doc": "guide",
+      "text": "1. 조사\n가. 조사 대상은 65세 이상인 자로 한다.\n\n2. 결정\n가. 조사 결과 적합으로 판정된 자를 지급 대상으로 한다.",
+      "answers": [
+       {
+        "fragment": "가. 조사 대상은 65세 이상인 자로 한다.",
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:INV",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "INVESTIGATE"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:AGE",
+           "subject": "self",
+           "op": ">=",
+           "value": 65
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:INV",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "INVESTIGATE"
+          }
+         }
+        ]
+       },
+       {
+        "fragment": "가. 조사 결과 적합으로 판정된 자를 지급 대상으로 한다.",
+        "rules": [
+         {
+          "kind": "ELIGIBILITY",
+          "role": "GRANT",
+          "when": {
+           "term": "T:INV",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          }
+         },
+         {
+          "kind": "ELIGIBILITY",
+          "role": "REQUIRE",
+          "when": {
+           "term": "T:INV",
+           "subject": "self",
+           "op": "=",
+           "value": "Y"
+          },
+          "then": [
+           {
+            "type": "decide",
+            "term": "T:PAY",
+            "value": "Y"
+           }
+          ],
+          "context": {
+           "program": "T:PRG",
+           "stage": "DECIDE"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "code": {
+      "files": {
+       "ui/ElderInv.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subJudge\" action=\"/elder/judge.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnJudge\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onBtnJudgeClick\"/>\n  </cl:button>\n</cl:screen>\n",
+       "ui/ElderInv.js": "function onBtnJudgeClick(e) {\n    app.lookup(\"subJudge\").send();\n}\n",
+       "server/ElderInvCtr.java": "public class ElderInvCtr {\n    private final ElderInvService service;\n\n    public ElderInvCtr(ElderInvService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/judge.do\")\n    public void judge(Map<String, Object> param) {\n        service.judge(param);\n    }\n}\n",
+       "server/ElderInvService.java": "public class ElderInvService {\n    private final CommonDao commonDao;\n\n    public ElderInvService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void judge(Map<String, Object> param) {\n        commonDao.update(\"ElderInv.judge\", param);\n    }\n}\n",
+       "mappers/ElderInvMapper.xml": "<mapper namespace=\"ElderInv\">\n  <update id=\"judge\">\n    UPDATE ELDER_APPL SET INV_STAT = 'Y' WHERE APPL_ID = #{applId} AND AGE >= 70\n  </update>\n</mapper>\n",
+       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subDecide\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnDecide\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onBtnDecideClick\"/>\n  </cl:button>\n</cl:screen>\n",
+       "ui/ElderPay.js": "function onBtnDecideClick(e) {\n    app.lookup(\"subDecide\").send();\n}\n",
+       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        commonDao.update(\"ElderPay.decide\", param);\n    }\n}\n",
+       "mappers/ElderPayMapper.xml": "<mapper namespace=\"ElderPay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND INV_STAT = 'Y'\n  </update>\n</mapper>\n"
+      }
+     },
+     "alignment": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      },
+      {
+       "guide": {
+        "term": "T:INV",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:STAT",
+        "value": "Y"
+       }
+      }
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "T:INV=Y@INVESTIGATE",
+      "verdict": "일치"
+     },
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "일치"
+     }
+    ],
+    [
+     {
+      "function": "T:INV=Y@INVESTIGATE",
+      "verdict": "좁음",
+      "counterexample": {
+       "what": "좁음",
+       "self": {
+        "T:AGE": 65
+       }
+      }
+     },
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "일치"
+     }
+    ]
+   ]
   }
  }
 }
