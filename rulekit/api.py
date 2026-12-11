@@ -231,8 +231,17 @@ def guideline_coverage(work):
 
 # ----- stage 2
 def code_scan(work, root, include=None, exclude=None):
+    """root: one source top, or several 'label=path' for separate systems (online, batch) linked on their own."""
     t0 = time.time()
-    res = codeatoms.scan(root, work, include=_list(include) or None, exclude=_list(exclude) or None)
+    roots = _list(root)
+    if not roots:
+        return {"ok": False, "error": "root(소스 최상위)가 필요합니다"}
+    try:
+        codeatoms.parse_roots(roots)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    res = codeatoms.scan(roots[0] if len(roots) == 1 else roots, work, include=_list(include) or None,
+                         exclude=_list(exclude) or None)
     return res | {"seconds": round(time.time() - t0, 2)}
 
 

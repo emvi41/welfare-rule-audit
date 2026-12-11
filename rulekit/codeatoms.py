@@ -1404,30 +1404,103 @@ def scan_file(path: Path, rel: str) -> dict:
     return r
 
 
-def scan(root: str | Path, work: str | Path, include=None, exclude=None, progress=None) -> dict:
-    root = Path(root).resolve()
+def parse_roots(root) -> list[tuple[str, Path]]:
+    """--root D:\\src (one system, label '') or several --root online=D:\\ssis-ubu-online --root batch=D:\\ssis-ubu-batch.
+    Several roots are separate deployments: files are named <label>/<path> and each is linked on its own."""
+    items = [root] if isinstance(root, (str, Path)) else list(root)
+    out = []
+    for it in items:
+        it = str(it)
+        label, sep, path = it.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z][\w-]*", label):
+            label, path = "", it
+        out.append((label, Path(path).resolve()))
+    if len(out) > 1 and (any(not lb for lb, _ in out) or len({lb for lb, _ in out}) != len(out)):
+        raise ValueError("소스 최상위가 여럿이면 이름=경로로 서로 다른 이름을 붙입니다 (예: online=D:\\ssis-ubu-online)")
+    return out
+
+
+def _merge_stats(a, b):
+    if isinstance(a, bool) or not isinstance(a, (int, list, dict)):
+        return a
+    if isinstance(a, int):
+        return a + b
+    if isinstance(a, list):
+        return a + b
+    return {k: _merge_stats(a[k], b[k]) if k in a and k in b else a.get(k, b.get(k)) for k in {**a, **b}}
+
+
+_SYSTEM_LOCAL = ("java:", "sql:", "url:", "sub:")  # names that two deployments can both use for different code
+
+
+def link_systems(results: dict) -> tuple[dict, list]:
+    """Link each system (file label before the first '/') on its own, so online's CommonDao.select is not batch's.
+    The database (@db/ PL/SQL, triggers, jobs) is one, shared by both. A node name used by two systems gets
+    '@<label>' in each."""
+    labels = sorted({rel.split("/", 1)[0] for rel in results if not rel.startswith("@db/")})
+    shared = {rel: r for rel, r in results.items() if rel.startswith("@db/")}
+    parts = []
+    for lb in labels:
+        sub = {rel: r for rel, r in results.items() if rel.startswith(lb + "/")} | shared
+        parts.append((lb, *link(sub)))
+    owners = {}
+    for lb, g, _ in parts:
+        for nid in g["nodes"]:
+            if nid.startswith(_SYSTEM_LOCAL):
+                owners.setdefault(nid, set()).add(lb)
+    clash = {nid for nid, lbs in owners.items() if len(lbs) > 1}
+    nodes, edges, atoms, stats, seen_atoms = {}, [], [], None, set()
+    for lb, g, ats in parts:
+        ren = (lambda x, lb=lb: f"{x}@{lb}" if x in clash else x)
+        for nid, n in g["nodes"].items():
+            nodes[ren(nid)] = n | ({"system": lb} if not nid.startswith(("plsql:", "@db")) else {})
+        for e in g["edges"]:
+            edges.append(e | {"from": ren(e["from"]), "to": ren(e["to"])})
+        for a in ats:
+            if a["id"] in seen_atoms:  # @db/ atoms come out of every system's linking
+                continue
+            seen_atoms.add(a["id"])
+            atoms.append(a | {"owner": ren(a["owner"])})
+        stats = g["link_stats"] if stats is None else _merge_stats(stats, g["link_stats"])
+    uniq, seen = [], set()
+    for e in edges:
+        k = (e["from"], e["to"], e["via"])
+        if k not in seen:
+            seen.add(k)
+            uniq.append(e)
+    stats = dict(stats or {})
+    stats["systems"] = labels
+    stats["names_in_two_systems"] = len(clash)
+    return {"nodes": nodes, "edges": uniq, "link_stats": stats}, atoms
+
+
+def scan(root, work: str | Path, include=None, exclude=None, progress=None) -> dict:
+    roots = parse_roots(root)
     include = include or DEFAULT_INCLUDE
     exclude = DEFAULT_EXCLUDE + list(exclude or [])
     cache_dir = store.path(work, "code_cache")
     cache_dir.mkdir(parents=True, exist_ok=True)
     files, results = [], {}
     excluded, other_ext, long_paths = {}, 0, []
-    for dp, dn, fn in os.walk(root):
-        dn[:] = sorted(d for d in dn if d not in (".git", "node_modules"))
-        for f in sorted(fn):
-            p = Path(dp) / f
-            rel = p.relative_to(root).as_posix()
-            if len(str(p)) >= 260:
-                long_paths.append(rel)
-            r = "/" + rel
-            if not any(fnmatch.fnmatch(r, "*" + x if not x.startswith("*") else x) for x in include):
-                other_ext += 1
-                continue
-            hit = next((x for x in exclude if fnmatch.fnmatch(r, x)), None)
-            if hit:
-                excluded[hit] = excluded.get(hit, 0) + 1
-                continue
-            files.append((p, rel))
+    for label, root in roots:
+        for dp, dn, fn in os.walk(root):
+            dn[:] = sorted(d for d in dn if d not in (".git", "node_modules"))
+            for f in sorted(fn):
+                p = Path(dp) / f
+                rel = p.relative_to(root).as_posix()
+                if label:
+                    rel = f"{label}/{rel}"
+                if len(str(p)) >= 260:
+                    long_paths.append(rel)
+                r = "/" + rel
+                if not any(fnmatch.fnmatch(r, "*" + x if not x.startswith("*") else x) for x in include):
+                    other_ext += 1
+                    continue
+                hit = next((x for x in exclude if fnmatch.fnmatch(r, x)), None)
+                if hit:
+                    excluded[hit] = excluded.get(hit, 0) + 1
+                    continue
+                files.append((p, rel))
     # PL/SQL fetched read-only from the database (Oracle MCP, ALL_SOURCE) by db_source_put: scanned as '@db/...'
     dbdir = store.path(work, "code_db_source")
     if dbdir.is_dir():
@@ -1446,7 +1519,7 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
             store.write_json(cp, {"rel": rel, "result": results[rel]})
         if progress and i % 500 == 0:
             progress(i, len(files))
-    graph, atoms = link(results)
+    graph, atoms = link_systems(results) if len(roots) > 1 else link(results)
     errors = {rel: r["error"] for rel, r in results.items() if "error" in r}
     # technical atoms are not given to Qwen: a fixed sample per reason goes to a person (review M3)
     tech_counts, by_reason = {}, {}
@@ -1464,7 +1537,8 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
         if "skipped" in r:
             skipped[r["skipped"]] = skipped.get(r["skipped"], 0) + 1
     summary = {
-        "root": str(root), "files": len(files), "cache_hits": hits,
+        "root": str(roots[0][1]) if len(roots) == 1 else {lb: str(pth) for lb, pth in roots},
+        "files": len(files), "cache_hits": hits,
         "parsed": sum(1 for r in results.values() if "skipped" not in r and "error" not in r),
         "files_excluded_by_pattern": excluded, "files_other_extension": other_ext, "files_skipped": skipped,
         "long_paths": len(long_paths), "long_path_examples": long_paths[:20],

@@ -81,8 +81,10 @@ TOOLS = [
     _tool("guideline_coverage", "지침 장부 닫힘 확인(모든 조각 배정·모든 표지 연결·글자 회계).", {}, [],
           lambda w, a: api.guideline_coverage(w)),
     _tool("code_scan", "전체 소스의 원자(비교·조건·SQL 조건) 장부와 호출 그래프를 만든다. 파일 지문 캐시로 바뀐 파일만 다시 읽는다. "
-          "큰 트리는 background:true.", {"root": S, "include": SL, "exclude": SL}, ["root"],
-          lambda w, a: api.code_scan(w, a["root"], a.get("include"), a.get("exclude"))),
+          "큰 트리는 background:true. 시스템이 여럿이면 roots에 이름=경로(예: online=D:\\ssis-ubu-online, "
+          "batch=D:\\ssis-ubu-batch): 시스템마다 따로 잇고 DB는 함께 쓴다.",
+          {"root": S, "roots": SL, "include": SL, "exclude": SL}, [],
+          lambda w, a: api.code_scan(w, a.get("roots") or a.get("root"), a.get("include"), a.get("exclude"))),
     _tool("code_db_source_put", "SQL이 부르는데 소스 파일이 없는 함수·프로시저(code_scan 결과 db_objects_without_source)의 원문을 "
           "오라클 MCP로 읽기 전용 조회(SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE WHERE NAME IN (...) ORDER BY "
           "OWNER, NAME, TYPE, LINE)한 행을 저장한다. 조회 시각·조회문 필수. 다음 code_scan이 '@db/' 파일로 읽는다.",
@@ -133,7 +135,7 @@ BY_NAME = {t["name"]: t for t in TOOLS}
 
 # command-line form of each tool for background runs
 _CLI = {
-    "code_scan": lambda a: ["code", "scan", "--root", a["root"]] + sum((["--include", x] for x in a.get("include") or []), [])
+    "code_scan": lambda a: sum((["--root", x] for x in (a.get("roots") or [a.get("root") or ""])), ["code", "scan"]) + sum((["--include", x] for x in a.get("include") or []), [])
     + sum((["--exclude", x] for x in a.get("exclude") or []), []),
     "compare_run": lambda a: ["compare", "run"] + (["--allow-incomplete"] if a.get("allow_incomplete") else []),
     "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]

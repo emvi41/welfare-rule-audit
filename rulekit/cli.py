@@ -83,7 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("code", help="2단계: 코드 원자·범위").add_subparsers(dest="cmd", required=True)
     x = c.add_parser("scan", help="전체 소스 원자 장부(증분)")
-    x.add_argument("--root", required=True)
+    x.add_argument("--root", required=True, action="append",
+                   help="소스 최상위. 시스템이 여럿이면 이름=경로로 되풀이 (예: --root online=D:\\ssis-ubu-online "
+                        "--root batch=D:\\ssis-ubu-batch)")
     x.add_argument("--include", action="append")
     x.add_argument("--exclude", action="append")
     x = c.add_parser("db-source", help="오라클 MCP로 읽은 ALL_SOURCE 행(PL/SQL·FUNCTION) 저장")
