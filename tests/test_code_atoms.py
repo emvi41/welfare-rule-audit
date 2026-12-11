@@ -240,5 +240,96 @@ class IncludeTest(unittest.TestCase):
         self.assertEqual(self.graph["nodes"]["sql:a.Inc.local"]["line"], 7)
 
 
+DAO = """package a;
+public class IncomeService {
+    private static final String NS = "a.Inc.";
+    private static final String NS2 = BASE + "Inc.";
+    private static final String BASE = "a.";
+    private CommonDao commonDao;
+    public Object one(java.util.Map p) { return commonDao.selectOne("a.Inc.local", p); }
+    public Object two(java.util.Map p) { return commonDao.selectList(NS + "cross", p); }
+    public Object three(java.util.Map p) { String id = NS2 + "missing"; return commonDao.selectList(id, p); }
+    public int four(java.util.Map p, String q) { return commonDao.update(q, p); }
+    public int five(java.util.Map p) { return commonDao.delete("a.Inc.gone", p); }
+    public void six(StringBuilder b) { b.insert(0, "a.Inc.local"); }
+}
+"""
+
+
+class DaoCallTest(unittest.TestCase):
+    """commonDao.select*/insert/update/delete("ns.id", param): resolved IDs are edges, the rest are listed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="rkd-"))
+        src = cls.tmp / "src"
+        for rel, data in {"m/Inc.xml": INC, "m/Common.xml": COMMON, "j/IncomeService.java": DAO}.items():
+            p = src / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(data, encoding="utf-8")
+        cls.work = cls.tmp / "work"
+        cls.work.mkdir()
+        cls.scan = api.code_scan(cls.work, src)
+        cls.graph = store.read_json(store.path(cls.work, "code_graph"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_literal_constant_and_local_ids_link(self):
+        dao = {(e["from"], e["to"], e["method"]) for e in self.graph["edges"] if e["via"] == "dao_call"}
+        self.assertEqual(dao, {("java:IncomeService.one", "sql:a.Inc.local", "selectOne"),
+                               ("java:IncomeService.two", "sql:a.Inc.cross", "selectList"),
+                               ("java:IncomeService.three", "sql:a.Inc.missing", "selectList")})
+        self.assertEqual(self.scan["dao_calls_linked"], 3)
+
+    def test_unresolved_and_missing_are_listed(self):
+        self.assertEqual([d["expr"] for d in self.scan["dao_calls_unresolved"]], ["q"])
+        self.assertEqual([d["id"] for d in self.scan["dao_calls_statement_not_found"]], ["a.Inc.gone"])
+
+    def test_other_receivers_are_not_dao_calls(self):
+        self.assertFalse([e for e in self.graph["edges"]
+                          if e["via"] == "dao_call" and e["from"] == "java:IncomeService.six"])
+
+
+SCREEN = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:cl="http://tomatosystem.co.kr/cleopatra">
+<head><cl:model>
+  <cl:submission id="subFind" action="/ssis/income/find.do"/>
+  <cl:submission id="subSave" action="income/save"/>
+  <cl:submission id="subNone" action="/income/none.do"/>
+</cl:model></head><body/></html>
+"""
+CTRL = """package a;
+@Controller
+@RequestMapping("/income")
+public class IncomeCtr {
+    @PostMapping("/find") public Object find() { return null; }
+    @RequestMapping(value = "/save") public Object save() { return null; }
+}
+"""
+
+
+class ActionMappingTest(unittest.TestCase):
+    """A screen's submission action reaches the controller's @RequestMapping directly (user, 12-11)."""
+
+    def test_action_reaches_mapping_after_normalizing(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rka-"))
+        try:
+            for rel, data in {"ui/Inc.clx": SCREEN, "j/IncomeCtr.java": CTRL}.items():
+                (tmp / "src" / rel).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / "src" / rel).write_text(data, encoding="utf-8")
+            (tmp / "w").mkdir()
+            res = api.code_scan(tmp / "w", tmp / "src")
+            g = store.read_json(store.path(tmp / "w", "code_graph"))
+            m = {(e["from"], e["to"]) for e in g["edges"] if e["via"] == "action_mapping"}
+            self.assertEqual(m, {("url:/ssis/income/find.do", "url:/income/find"),
+                                 ("url:income/save", "url:/income/save")})
+            self.assertEqual(res["actions_to_mappings"]["unmatched"], 1)
+            self.assertEqual(res["entries"]["url_unreferenced"], 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

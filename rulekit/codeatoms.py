@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-6"
+PARSER_VERSION = "atoms-7"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -210,6 +210,8 @@ def scan_java(src: bytes, rel: str) -> dict:
                             lit = _collection_value(src, val)
                         if lit is not None:
                             out.setdefault("constants", {})[f"{cname}.{fname}"] = lit
+                        elif val.type == "binary_expression" and _op(src, val) == "+":  # NS = BASE + "Income."
+                            out.setdefault("const_concat", {})[f"{cname}.{fname}"] = _concat_parts(src, val)
         out["classes"].append({"name": cname, "kind": cls.type.split("_")[0], "supers": supers,
                                "fields": fields, "file": rel})
         for m in body.named_children:
@@ -237,12 +239,18 @@ def scan_java(src: bytes, rel: str) -> dict:
             mbody = m.child_by_field_name("body")
             if mbody is None:
                 continue
-            loop_vars = []
+            loop_vars, local_str, assigned = [], {}, {}
             for n in _walk(mbody):
                 if n.type == "local_variable_declaration":
                     t = n.child_by_field_name("type")
                     for d in n.children_by_field_name("declarator"):
                         locals_[_text(src, d.child_by_field_name("name"))] = _text(src, t).split("<")[0] if t else ""
+                        if t is not None and _text(src, t) == "String" and d.child_by_field_name("value") is not None:
+                            local_str[_text(src, d.child_by_field_name("name"))] = _concat_parts(src, d.child_by_field_name("value"))
+                if n.type == "assignment_expression":
+                    left = n.child_by_field_name("left")
+                    if left is not None and left.type == "identifier":
+                        assigned[_text(src, left)] = assigned.get(_text(src, left), 0) + 1
                 if n.type == "catch_formal_parameter":
                     nm = n.child_by_field_name("name")
                     ct = next((x for x in n.named_children if x.type == "catch_type"), None)
@@ -269,6 +277,22 @@ def scan_java(src: bytes, rel: str) -> dict:
                         rtype = locals_.get(recv.replace("this.", ""), "")
                     out["calls"].append({"from": mid, "name": name, "receiver": recv, "receiver_type": rtype,
                                          "line": line(n.start_byte)})
+                    args = n.child_by_field_name("arguments")
+                    if name in DAO_METHODS and args is not None and args.named_children and (
+                            DAO_RECEIVER.search(recv.split(".")[-1].split("(")[0]) or DAO_RECEIVER.search(rtype or "")):
+                        parts = []
+                        for kind, v in _concat_parts(src, args.named_children[0]):
+                            # a local String set once where declared is its value; reassigned, it is not known
+                            if kind == "name" and v in local_str and not assigned.get(v):
+                                parts += local_str[v]
+                            elif kind == "name" and v in local_str:
+                                parts.append(("expr", v))
+                            else:
+                                parts.append((kind, v))
+                        out.setdefault("dao_calls", []).append({
+                            "from": mid, "method": name, "receiver": recv, "line": line(n.start_byte),
+                            "expr": _text(src, args.named_children[0]), "parts": [list(x) for x in parts],
+                            "class": cname})
                     if name in ("equals", "equalsIgnoreCase"):
                         _java_equals(src, n, mid, rel, line, out, loop_vars, ignore_case=name == "equalsIgnoreCase")
                     elif name == "contains":
@@ -490,6 +514,29 @@ def _compare_to(src, n, atom):
     if atom.get("technical_reason") == "건수 0 확인":
         atom["technical"] = False
         atom.pop("technical_reason")
+
+
+# commonDao.selectList("ns.id", param): the query is named by a string, not an annotation (user, 12-11)
+DAO_METHODS = {"select", "selectOne", "selectList", "selectMap", "selectCursor", "selectPage", "insert", "update",
+               "delete", "queryForObject", "queryForList", "queryForMap"}
+DAO_RECEIVER = re.compile(r"(?i)(dao|sqlsession\w*|sqlmapclient\w*|sqltemplate|mybatis\w*)$")
+
+
+def _concat_parts(src, n, depth=0):
+    """A string expression as parts: ("lit", text) / ("name", identifier) joined by +, or ("expr", text) for
+    anything else (a method call, a ternary), which the linker cannot resolve."""
+    if n is None or depth > 20:
+        return [("expr", "")]
+    if n.type == "parenthesized_expression" and n.named_children:
+        return _concat_parts(src, n.named_children[0], depth + 1)
+    if n.type == "string_literal":
+        return [("lit", _strip_quotes(_text(src, n)))]
+    if n.type in ("identifier", "field_access"):
+        return [("name", _text(src, n).replace("this.", ""))]
+    if n.type == "binary_expression" and _op(src, n) == "+":
+        return _concat_parts(src, n.child_by_field_name("left"), depth + 1) + \
+            _concat_parts(src, n.child_by_field_name("right"), depth + 1)
+    return [("expr", _text(src, n))]
 
 
 def _literal_value(src, n):
@@ -1280,9 +1327,18 @@ def scan(root: str | Path, work: str | Path, include=None, exclude=None, progres
         "edges_by_name": sum(1 for e in graph["edges"] if e.get("by_name")),
         "calls_to_library_types": graph["link_stats"]["library_calls"],
         "calls_ambiguous_unlinked": graph["link_stats"]["ambiguous_calls"],
+        "actions_to_mappings": {"exact": graph["link_stats"]["actions"]["exact"],
+                                "normalized": graph["link_stats"]["actions"]["normalized"],
+                                "unmatched": len(graph["link_stats"]["actions"]["unmatched"]),
+                                "unmatched_examples": graph["link_stats"]["actions"]["unmatched"][:50]},
         "include_edges": sum(1 for e in graph["edges"] if e["via"] == "include"),
         "unresolved_includes": dict(list(graph["link_stats"]["unresolved_includes"].items())[:100]),
         "ibatis_sqlmap_files": sum(1 for r in results.values() if r.get("ibatis_sqlmap")),
+        "dao_calls_linked": graph["link_stats"]["dao_calls"]["linked"],
+        "dao_calls_unresolved": graph["link_stats"]["dao_calls"]["unresolved"][:100],
+        "dao_calls_unresolved_count": len(graph["link_stats"]["dao_calls"]["unresolved"]),
+        "dao_calls_statement_not_found": graph["link_stats"]["dao_calls"]["statement_not_found"][:100],
+        "dao_calls_statement_not_found_count": len(graph["link_stats"]["dao_calls"]["statement_not_found"]),
         "entries": {k: sum(1 for n in graph["nodes"].values() if n.get("entry") == k)
                     for k in ("screen", "batch", "url_unreferenced", "trigger", "db_job", "batch_job")},
     }
@@ -1374,6 +1430,13 @@ def expand_includes(results: dict) -> dict:
     return unresolved
 
 
+def _url_key(u: str) -> str:
+    u = u.split("?")[0].split("#")[0].strip()
+    u = "/" + u.lstrip("/")
+    u = re.sub(r"\.(do|json|ajax|action|xml)$", "", u, flags=re.I)
+    return u.rstrip("/") or "/"
+
+
 def link(results: dict) -> tuple[dict, list]:
     results = dict(results)
     unresolved_includes = expand_includes(results)
@@ -1384,7 +1447,7 @@ def link(results: dict) -> tuple[dict, list]:
     url_to_methods = {}
     sub_actions = {}
     plsql_units, batch_jobs, db_jobs = {}, [], []
-    constants, const_by_simple = {}, {}
+    constants, const_by_simple, const_concat = {}, {}, {}
     for rel, r in results.items():
         if "skipped" in r or "error" in r:
             continue
@@ -1427,16 +1490,38 @@ def link(results: dict) -> tuple[dict, list]:
         for k, v in (r.get("constants") or {}).items():
             constants[k] = v
             const_by_simple.setdefault(k.split(".")[-1], set()).add(k)
+        for k, v in (r.get("const_concat") or {}).items():
+            const_concat[k] = v
+            const_by_simple.setdefault(k.split(".")[-1], set()).add(k)
         atoms.extend(r.get("atoms", []))
     for u, ms in url_to_methods.items():
         nodes[f"url:{u}"] = {"type": "url"}
         for m in ms:
             edges.append({"from": f"url:{u}", "to": m, "via": "mapping"})
+    # a screen's submission action goes straight to a controller's @RequestMapping (user, 12-11): the same
+    # path, or the same once the leading slash, query string, '.do'-style suffix and a context path are set aside
+    by_norm = {}
+    for u in url_to_methods:
+        by_norm.setdefault(_url_key(u), set()).add(u)
+    stats_url = {"exact": 0, "normalized": 0, "unmatched": []}
     for sid, acts in sub_actions.items():
         nodes[f"sub:{sid}"] = {"type": "submission"}
         for a in acts:
             nodes.setdefault(f"url:{a}", {"type": "url"})
             edges.append({"from": f"sub:{sid}", "to": f"url:{a}", "via": "action"})
+            if a in url_to_methods:
+                stats_url["exact"] += 1
+                continue
+            key = _url_key(a)
+            hit = by_norm.get(key) or set()
+            if not hit:  # /ssis/income/find.do -> /income/find (one segment of context path)
+                tail = "/" + key.split("/", 2)[2] if key.count("/") >= 2 else None
+                hit = by_norm.get(tail, set()) if tail else set()
+            if len(hit) == 1:
+                edges.append({"from": f"url:{a}", "to": f"url:{next(iter(hit))}", "via": "action_mapping"})
+                stats_url["normalized"] += 1
+            else:
+                stats_url["unmatched"].append({"submission": sid, "action": a, "candidates": sorted(hit)})
     # screens -> their script (exactly <name>.js or <stem>.js; a prefix would also catch Income2.js for Income.clx)
     for rel, r in results.items():
         if r.get("screen"):
@@ -1448,7 +1533,7 @@ def link(results: dict) -> tuple[dict, list]:
                     edges.append({"from": r["screen"], "to": f"sub:{sub['id']}", "via": "declares"})
     # calls
     known_types = set(methods_by_class) | set(supers_of)
-    stats = {"library_calls": 0, "ambiguous_calls": 0}
+    stats = {"library_calls": 0, "ambiguous_calls": 0, "actions": stats_url}
     for rel, r in results.items():
         if "skipped" in r or "error" in r:
             continue
@@ -1492,6 +1577,44 @@ def link(results: dict) -> tuple[dict, list]:
                 edges.append({"from": s["from"], "to": f"sub:{v}", "via": "submission_id", "line": s["line"]})
             elif _URL.match(v) and f"url:{v}" in nodes:
                 edges.append({"from": s["from"], "to": f"url:{v}", "via": "url", "line": s["line"]})
+    # commonDao.select*("ns.id", ...): a first-class edge to the statement it names, or a listed gap
+    def const_string(name, cls, seen=()):
+        key = name if name in constants or name in const_concat else f"{cls}.{name}"
+        if key not in constants and key not in const_concat:
+            cand = const_by_simple.get(name.split(".")[-1], set())
+            key = next(iter(cand)) if len(cand) == 1 else None
+        if key is None or key in seen:
+            return None
+        if key in constants:
+            return constants[key] if isinstance(constants[key], str) else None
+        return resolve_parts(const_concat[key], key.split(".")[0], seen + (key,))
+
+    def resolve_parts(parts, cls, seen=()):
+        text = ""
+        for kind, v in parts:
+            if kind == "lit":
+                text += v
+            elif kind == "name":
+                c = const_string(v, cls, seen)
+                if c is None:
+                    return None
+                text += c
+            else:
+                return None
+        return text
+    dao_unresolved, dao_missing, dao_linked = [], [], 0
+    for rel, r in results.items():
+        for d in r.get("dao_calls", []):
+            sid = resolve_parts(d["parts"], d["class"])
+            if sid is None:
+                dao_unresolved.append({"from": d["from"], "line": d["line"], "expr": d["expr"], "file": rel})
+            elif sid in stmts_full:
+                edges.append({"from": d["from"], "to": stmts_full[sid], "via": "dao_call", "line": d["line"],
+                              "method": d["method"]})
+                dao_linked += 1
+            else:
+                dao_missing.append({"from": d["from"], "line": d["line"], "id": sid, "file": rel})
+    stats["dao_calls"] = {"linked": dao_linked, "unresolved": dao_unresolved, "statement_not_found": dao_missing}
     # <include refid>: the statement reads the fragment's SQL (K4)
     for rel, r in results.items():
         for s_ in r.get("statements", []):
@@ -1547,7 +1670,7 @@ def link(results: dict) -> tuple[dict, list]:
             key = ident if ident in constants else f"{cls}.{ident}" if f"{cls}.{ident}" in constants else None
             if key is None and len(const_by_simple.get(ident.split(".")[-1], ())) == 1:
                 key = next(iter(const_by_simple[ident.split(".")[-1]]))
-            if key:
+            if key in constants:  # a concatenated string constant is resolved for DAO IDs only
                 found[ident] = constants[key]
         if found:
             a["constants"] = found
