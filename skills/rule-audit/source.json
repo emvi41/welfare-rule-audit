@@ -7,5 +7,10 @@
     "server": "gitlab",
     "read_only": true,
     "_설명": "도구 이름은 여기 적지 않는다. Qwen이 실행 때 목록을 읽어 역할별로 고르고 RK tools put으로 작업 폴더 config/mcp_tools.json에 기록한다. 이름이 쓰기 도구로 읽히면 거절된다."
+  },
+  "dependencies": {
+    "_설명": "pom.xml 사내 의존 확보(RK code deps). gitlab_group: 사내 framework 프로젝트가 있는 GitLab 그룹 경로. version_ref.templates: 의존 버전을 태그·브랜치 이름으로 바꾸는 틀({version}, {artifactId}), 앞의 것부터 시도. 비어 있으면 기본 브랜치로 읽고 '버전 미확인'으로 표시한다.",
+    "gitlab_group": "",
+    "version_ref": {"templates": [], "snapshot": "default_branch"}
   }
 }

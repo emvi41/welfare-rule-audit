@@ -30,6 +30,15 @@ def _tool(name, desc, props, required=(), fn=None):
             "_fn": fn}
 
 
+def _tree(args):
+    if args.get("tree") is not None:
+        return args["tree"]
+    if args.get("tree_file"):
+        from .cli import _load_rows
+        return _load_rows(args["tree_file"])
+    return None
+
+
 def _rows(args, key):
     if args.get(key) is not None:
         return args[key]
@@ -88,17 +97,34 @@ TOOLS = [
           "batch=D:\\ssis-ubu-batch): 시스템마다 따로 잇고 DB는 함께 쓴다.",
           {"root": S, "roots": SL, "include": SL, "exclude": SL}, [],
           lambda w, a: api.code_scan(w, a.get("roots") or a.get("root"), a.get("include"), a.get("exclude"))),
+    _tool("code_index", "사실 색인(facts-1): 모든 소스 파일의 구문 사실을 sqlite 한 파일에 둔다. 바이트·파서 판·프로필이 바뀐 "
+          "파일만 다시 읽고 여러 작업자로 나눈다. 큰 트리는 background:true. roots는 code_scan과 같다. 읽지 못한 파일은 "
+          "errors(원인 포함)로 낸다.",
+          {"root": S, "roots": SL, "workers": I, "include": SL, "exclude": SL, "rehash": B}, [],
+          lambda w, a: api.code_index(w, a.get("roots") or a.get("root"), a.get("workers"), a.get("include"),
+                                      a.get("exclude"), a.get("rehash"))),
+    _tool("code_deps", "pom.xml을 읽어 사내 의존(artifactId가 GitLab 그룹 프로젝트 이름과 같은 것)과 확보 계획을 낸다. "
+          "group_projects: GitLab MCP 읽기 도구로 받은 그룹 프로젝트 목록(이름 또는 name·path). refs: {프로젝트: [태그·브랜치]}"
+          "(있으면 버전→참조 존재를 확인). 그룹 경로·버전→참조 규칙은 source.json의 dependencies.",
+          {"root": S, "roots": SL, "group_projects": {"type": "array"}, "refs": {"type": "object"}},
+          ["group_projects"],
+          lambda w, a: api.code_deps(w, a.get("roots") or a.get("root"), a["group_projects"], a.get("refs"))),
     _tool("code_db_source_put", "SQL이 부르는데 소스 파일이 없는 함수·프로시저(code_scan 결과 db_objects_without_source)의 원문을 "
           "오라클 MCP로 읽기 전용 조회(SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE WHERE NAME IN (...) ORDER BY "
           "OWNER, NAME, TYPE, LINE)한 행을 저장한다. 조회 시각·조회문 필수. 다음 code_scan이 '@db/' 파일로 읽는다.",
           {"rows": OBJ_LIST, "file": S, "queried_at": S, "query": S}, ["queried_at"],
           lambda w, a: api.code_db_source_put(w, _rows(a, "rows"), a["queried_at"], a.get("query", ""))),
     _tool("code_source_put", "GitLab MCP의 읽기 도구(파일 내용 조회)로 가져온 소스 파일을 커밋 SHA별 캐시에 둔다. 각 항목 {path, "
-          "content | content_base64}. 결과의 root로 code_scan한다. 로컬 클론이 있으면 이 도구 대신 클론을 스캔한다.",
-          {"files": OBJ_LIST, "file": S, "repo": S, "commit_sha": S, "ref": S, "fetched_at": S},
-          ["repo", "commit_sha", "fetched_at"],
+          "content_base64(파일 API가 준 base64 그대로) | content}. tree: 같은 커밋의 트리 조회 결과(각 항목 path·name·type·mode·id, "
+          "재귀 또는 쪽을 모두 합친 것), root_tree_sha·root_tree_sha_check: 커밋의 tree SHA를 따로 두 번 조회한 값. 파일 바이트의 "
+          "git blob SHA가 검증된 트리의 SHA와 다르면 받지 않는다. 결과의 root로 code_scan한다. 로컬 클론이 있으면 이 도구 대신 "
+          "클론을 스캔한다.",
+          {"files": OBJ_LIST, "file": S, "repo": S, "commit_sha": S, "ref": S, "fetched_at": S, "tree": OBJ_LIST,
+           "tree_file": S, "root_tree_sha": S, "root_tree_sha_check": S},
+          ["repo", "commit_sha", "fetched_at", "root_tree_sha", "root_tree_sha_check"],
           lambda w, a: api.code_source_put(w, _rows(a, "files"), a["repo"], a["commit_sha"], a.get("ref", ""),
-                                           a["fetched_at"])),
+                                           a["fetched_at"], _tree(a), a["root_tree_sha"],
+                                           a["root_tree_sha_check"])),
     _tool("code_scope", "규칙화 범위: 지정 진입점과, 용어·컬럼·테이블을 읽고 쓰는 코드에서 역추적한 진입점의 합집합 아래 원자. "
           "지정했으나 못 찾은 것, 역추적됐으나 지정하지 않은 진입점을 함께 낸다.",
           {"entries": SL, "entries_file": S, "terms": SL, "columns": SL, "tables": SL, "all_terms": B, "all_code": B,
@@ -140,6 +166,9 @@ BY_NAME = {t["name"]: t for t in TOOLS}
 _CLI = {
     "code_scan": lambda a: sum((["--root", x] for x in (a.get("roots") or [a.get("root") or ""])), ["code", "scan"]) + sum((["--include", x] for x in a.get("include") or []), [])
     + sum((["--exclude", x] for x in a.get("exclude") or []), []),
+    "code_index": lambda a: sum((["--root", x] for x in (a.get("roots") or [a.get("root") or ""])), ["code", "index"])
+    + (["--workers", str(a["workers"])] if a.get("workers") else []) + sum((["--include", x] for x in a.get("include") or []), [])
+    + sum((["--exclude", x] for x in a.get("exclude") or []), []) + (["--rehash"] if a.get("rehash") else []),
     "compare_run": lambda a: ["compare", "run"] + (["--allow-incomplete"] if a.get("allow_incomplete") else []),
     "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]
     + (["--previous-work", a["previous_work"]] if a.get("previous_work") else [])

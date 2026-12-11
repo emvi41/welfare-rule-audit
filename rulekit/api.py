@@ -275,39 +275,97 @@ def source_config(kit_root=None):
     return store.read_json(p) or {}
 
 
-def code_source_put(work, files, repo, commit_sha, ref="", fetched_at=""):
+def code_index(work, root, workers=None, include=None, exclude=None, rehash=False):
+    """Design §9.2 fact index (facts-1): every source file's parsed facts in one sqlite file, rebuilt only for
+    files whose bytes, parser version or profile changed. root: as code_scan (several 'label=path' allowed)."""
+    from . import facts as F
+    roots = _list(root)
+    if not roots:
+        return {"ok": False, "error": "root(소스 최상위)가 필요합니다"}
+    try:
+        codeatoms.parse_roots(roots)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    db = store.path(work, "code_facts")
+    db.parent.mkdir(parents=True, exist_ok=True)
+    st = F.build(roots, db, workers=int(workers) if workers else None, rehash=bool(rehash),
+                 include=_list(include) or None, exclude=_list(exclude) or None)
+    errs = F.error_ledger(db)
+    return {"ok": True, "db": str(db)} | st | {"errors": errs[:50], "errors_total": len(errs)}
+
+
+def code_deps(work, root, group_projects, refs=None, kit_root=None):
+    """Design §9.1 acquisition plan: the pom.xml files under root, their internal dependencies (artifactId equal
+    to a project name in the GitLab group, list read with the GitLab MCP) and how to get each. The group path and
+    the version→ref rule come from source.json ("dependencies"), set by the user."""
+    from . import acquire as A
+    raw = _list(root)
+    if not raw:
+        return {"ok": False, "error": "root(pom.xml이 있는 소스 최상위)가 필요합니다"}
+    try:
+        roots = [("", raw[0])] if len(raw) == 1 else codeatoms.parse_roots(raw)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    names = [x if isinstance(x, str) else (x.get("path") or x.get("name") or "") for x in _list(group_projects)]
+    names = [n.rsplit("/", 1)[-1] for n in names if n]
+    if not names:
+        return {"ok": False, "error": "group_projects(GitLab 그룹의 프로젝트 이름 목록)가 필요합니다"}
+    prof = (source_config(kit_root).get("dependencies") or {})
+    try:
+        res = A.plan(A.read_workspace(roots), names, prof, refs)
+    except A.AcquireError as e:
+        return {"ok": False, "error": str(e)}
+    store.write_json(store.path(work, "code_deps"), res)
+    return {"ok": True, "file": str(store.path(work, "code_deps"))} | res
+
+
+def code_source_put(work, files, repo, commit_sha, ref="", fetched_at="", tree=None, root_tree_sha=None,
+                    root_tree_sha_check=None):
     """Files read through the GitLab MCP (read-only tools) kept under code/source_cache/<commit>/<path> with a
-    manifest (repo, ref, commit, when, digest), so a scan of that folder names the exact commit it read."""
-    import base64
+    manifest (repo, ref, commit, when, digest), so a scan of that folder names the exact commit it read.
+
+    Design §9.1: a file is kept only when its bytes hash (git blob SHA) to the SHA the verified tree listing gives
+    for its path. tree: the tree listing read through the MCP ({path, name, type, mode, id}, recursive or pages
+    joined); root_tree_sha / root_tree_sha_check: the commit's tree SHA read twice, separately."""
+    from . import acquire as A
     if not re.fullmatch(r"[0-9a-fA-F]{7,64}", str(commit_sha or "")):
         return {"ok": False, "error": "commit_sha(커밋 SHA)가 필요합니다: 어느 커밋을 읽었는지 남깁니다"}
     if not fetched_at:
         return {"ok": False, "error": "fetched_at(가져온 시각)이 필요합니다"}
+    if not tree or not root_tree_sha or not root_tree_sha_check:
+        return {"ok": False, "error": "tree(트리 조회 결과)와 root_tree_sha·root_tree_sha_check(커밋의 tree SHA를 따로 두 번 "
+                                      "조회한 값)가 필요합니다: 받은 파일이 그 커밋의 그 경로 내용인지 확인합니다"}
+    try:
+        ver = A.verify_listing(_list(tree), root_tree_sha, root_tree_sha_check)
+    except A.AcquireError as e:
+        return {"ok": False, "error": str(e)}
     root = store.path(work, "code_source_cache") / str(commit_sha)[:12]
     mp = root.parent / f"{root.name}.manifest.json"
-    manifest = store.read_json(mp) or {"repo": repo, "ref": ref, "commit_sha": commit_sha, "files": {}}
+    manifest = store.read_json(mp) or {"repo": repo, "ref": ref, "commit_sha": commit_sha, "files": {},
+                                       "root_tree_sha": root_tree_sha}
     if manifest.get("commit_sha") != commit_sha or manifest.get("repo") != repo:
         return {"ok": False, "error": "같은 폴더에 다른 저장소·커밋이 있습니다"}
+    if manifest.get("root_tree_sha", root_tree_sha) != root_tree_sha:
+        return {"ok": False, "error": "같은 커밋인데 루트 tree SHA가 앞서 받은 것과 다릅니다"}
     out, refused = [], []
     for f in _list(files):
         rel = str(f.get("path") or "").replace("\\", "/").lstrip("/")
         if not rel or any(part in ("", ".", "..") for part in rel.split("/")) or ":" in rel:
             refused.append({"path": f.get("path"), "why": "경로가 올바르지 않습니다"})
             continue
-        if "content" in f:
-            data = str(f["content"]).encode("utf-8")
-        elif "content_base64" in f:
-            data = base64.b64decode(f["content_base64"])
-        else:
-            refused.append({"path": rel, "why": "content 또는 content_base64가 없습니다"})
+        data, why = A.accept(dict(f, path=rel), ver["blobs"])
+        if data is None:
+            refused.append({"path": rel, "why": why})
             continue
         dst = root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
-        manifest["files"][rel] = {"sha256": store.file_digest(dst), "bytes": len(data), "fetched_at": fetched_at}
+        manifest["files"][rel] = {"sha256": store.file_digest(dst), "blob_sha": ver["blobs"][rel], "bytes": len(data),
+                                  "fetched_at": fetched_at}
         out.append(rel)
     store.write_json(mp, manifest)
     return {"ok": not refused, "root": str(root), "written": len(out), "refused": refused,
+            "tree_dirs_verified": ver["dirs_verified"], "tree_dirs_rejected": ver["rejected"],
             "files_total": len(manifest["files"]), "next": f"code scan --root {root}"}
 
 

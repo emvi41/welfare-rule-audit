@@ -386,13 +386,25 @@ class SourceCacheTest(unittest.TestCase):
     """Files read through the GitLab MCP are kept by commit; bad paths are refused."""
 
     def test_cache_by_commit(self):
+        from rulekit import acquire as A
         tmp = Path(tempfile.mkdtemp(prefix="rks-"))
         try:
             files = [{"path": "src/main/resources/m/Inc.xml", "content": INC},
                      {"path": "../escape.xml", "content": "x"}]
+            # 트리 조회 결과(GitLab 표기): 디렉터리마다 항목, 루트까지 해시가 이어진다
+            blob = A.blob_sha(INC.encode("utf-8"))
+            parts = ["src", "main", "resources", "m"]
+            items = [{"path": "/".join(parts + ["Inc.xml"]), "name": "Inc.xml", "type": "blob", "mode": "100644",
+                      "id": blob}]
+            child = A.tree_sha([items[0] | {"name": "Inc.xml"}])
+            for i in range(len(parts) - 1, -1, -1):
+                items.append({"path": "/".join(parts[:i + 1]), "name": parts[i], "type": "tree", "mode": "040000",
+                              "id": child})
+                child = A.tree_sha([{"name": parts[i], "mode": "040000", "id": child}])
+            root = child
             self.assertFalse(api.code_source_put(tmp, files, "git.ssis.or.kr/sys/ssis", "main", fetched_at="t")["ok"])
             res = api.code_source_put(tmp, files, "git.ssis.or.kr/sys/ssis", "a1b2c3d4e5f6a7b8", "main",
-                                      "2026-12-11T15:00:00+09:00")
+                                      "2026-12-11T15:00:00+09:00", items, root, root)
             self.assertEqual((res["written"], [r["path"] for r in res["refused"]]), (1, ["../escape.xml"]))
             self.assertTrue(Path(res["root"], "src/main/resources/m/Inc.xml").is_file())
             self.assertEqual(api.source_config()["repo"], "git.ssis.or.kr/sys/ssis")

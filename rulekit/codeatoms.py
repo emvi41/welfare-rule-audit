@@ -1379,6 +1379,11 @@ def db_source_put(work, rows: list, queried_at: str, query: str = "", source: st
 def scan_file(path: Path, rel: str) -> dict:
     raw = _open_path(path).read_bytes()
     src, enc = _decode_source(raw)
+    return scan_bytes(src, rel, enc)
+
+
+def scan_bytes(src: bytes, rel: str, enc: str = "utf-8") -> dict:
+    """Facts of one file from its UTF-8 bytes (the decoding policy is the caller's: scan_file, facts.index_file)."""
     low = rel.lower()
     try:
         if low.endswith(".java"):

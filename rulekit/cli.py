@@ -99,6 +99,19 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--commit", required=True, help="읽은 커밋 SHA")
     x.add_argument("--ref", default="")
     x.add_argument("--fetched-at", required=True)
+    x.add_argument("--tree", required=True, help="같은 커밋의 트리 조회 결과 JSON/JSONL(path, name, type, mode, id)")
+    x.add_argument("--root-tree-sha", required=True, help="커밋의 tree SHA(첫 조회)")
+    x.add_argument("--root-tree-sha-check", required=True, help="커밋의 tree SHA(따로 한 번 더 조회한 값)")
+    x = c.add_parser("index", help="사실 색인(facts-1, 증분·병렬)")
+    x.add_argument("--root", action="append", required=True, help="소스 최상위 또는 이름=경로(여러 번)")
+    x.add_argument("--workers", type=int)
+    x.add_argument("--include", action="append")
+    x.add_argument("--exclude", action="append")
+    x.add_argument("--rehash", action="store_true", help="시각이 같아도 바이트 해시를 다시 확인")
+    x = c.add_parser("deps", help="pom.xml 사내 의존과 확보 계획")
+    x.add_argument("--root", action="append", required=True)
+    x.add_argument("--group-projects", required=True, help="GitLab 그룹 프로젝트 목록 JSON/JSONL(이름 문자열 또는 name·path)")
+    x.add_argument("--refs", help="{프로젝트 이름: [태그·브랜치]} JSON(있으면 참조 존재를 확인)")
     x = c.add_parser("scope", help="업무 의미 규칙을 만들 범위")
     x.add_argument("--entry", action="append", help="지정 진입점(화면·URL·클래스.메서드)")
     x.add_argument("--entries-file")
@@ -201,7 +214,11 @@ def dispatch(ns) -> dict:
                 "next": lambda: api.code_next(w, ns.programs),
                 "db-source": lambda: api.code_db_source_put(w, _load_rows(ns.src), ns.queried_at, ns.query),
                 "source-put": lambda: api.code_source_put(w, _load_rows(ns.src), ns.repo, ns.commit, ns.ref,
-                                                          ns.fetched_at),
+                                                          ns.fetched_at, _load_rows(ns.tree), ns.root_tree_sha,
+                                                          ns.root_tree_sha_check),
+                "index": lambda: api.code_index(w, ns.root, ns.workers, ns.include, ns.exclude, ns.rehash),
+                "deps": lambda: api.code_deps(w, ns.root, _load_rows(ns.group_projects),
+                                              json.loads(Path(ns.refs).read_text(encoding="utf-8-sig")) if ns.refs else None),
                 "mark": lambda: api.code_mark(w, _load_rows(ns.src)),
                 "coverage": lambda: api.code_coverage(w)}[c]()
     if g == "rules":

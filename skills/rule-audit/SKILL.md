@@ -129,7 +129,9 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 
 ## 3. 2단계: 소스 규칙
 
-0. 소스가 어디 있는지: 작업 공간에 내려받은 소스가 있으면 그 폴더를 쓴다. 없거나 사람이 특정 커밋을 지정하면 `gitlab` MCP의 **읽기 도구만**으로 파일을 읽어(저장소 `git.ssis.or.kr/sys/ssis`, `source.json`) `{"path", "content"}` 행으로 저장하고 `RK code source-put --from <파일> --repo sys/ssis --commit <읽은 커밋 SHA> --fetched-at <시각>`. 결과의 `root`가 그 커밋의 소스 폴더다. 커밋을 섞지 않는다.
+0. 소스가 어디 있는지: 작업 공간에 내려받은 소스가 있으면 그 폴더를 쓴다. 없거나 사람이 특정 커밋을 지정하면 `gitlab` MCP의 **읽기 도구만**으로 파일을 읽어(저장소 `git.ssis.or.kr/sys/ssis`, `source.json`) `{"path", "content_base64" | "content"}` 행으로 저장한다. 같은 커밋의 트리 목록(재귀, 쪽을 모두 합침, 각 항목 path·name·type·mode·id)과, 커밋의 tree SHA를 **따로 두 번** 조회한 값도 저장한 뒤 `RK code source-put --from <파일> --repo sys/ssis --commit <읽은 커밋 SHA> --fetched-at <시각> --tree <트리 파일> --root-tree-sha <첫 값> --root-tree-sha-check <두 번째 값>`. 파일 바이트의 git blob SHA가 검증된 트리의 SHA와 다르면 받지 않는다(`refused`). 결과의 `root`가 그 커밋의 소스 폴더다. 커밋을 섞지 않는다.
+   - 사내 framework jar: `RK code deps --root <소스 최상위> --group-projects <그룹 프로젝트 목록 파일>`(목록은 `gitlab` MCP 읽기 도구로 `source.json`의 `dependencies.gitlab_group` 그룹을 조회). `internal`의 `status: needed` 항목은 그 `project`·`ref`로 위와 같이 읽는다. `version_unverified`·`near_names`·`unresolved_properties`·`pom_errors`는 보고한다. 그룹 경로가 비어 있으면 사람에게 묻는다.
+   - 사실 색인: `RK job start -- code index --root online=… --root batch=…`(바뀐 파일만 다시 읽음). `errors`(읽지 못한 파일과 원인)는 보고한다.
 1. 전체 소스 원자 장부: `RK job start -- code scan --root online=C:\SSISFrameStudio\workspace\ssis-ubu-online --root batch=C:\SSISFrameStudio\workspace\ssis-ubu-batch` (바뀐 파일만 다시 읽는다). 소스 폴더가 하나면 `--root <소스 최상위>` 하나만 준다. 결과의 `errors`가 0이 아니면 그 파일을 보고한다.
    - 온라인과 배치는 따로 이어진다. 두 시스템에 같은 이름이 있으면 노드 이름 뒤에 `@online`·`@batch`가 붙는다(`java:CommonDao.select@batch`). 진입점을 줄 때 파일은 `online/…`·`batch/…`로 시작한다.
    - 화면은 컴파일된 `*.clx.js`가 화면 진입점(`screen:online/src/main/webapp/ui/…/X.clx.js`)이다. `util.submit.send(app, "서브미션", …)`의 서브미션 이름 → `submission.action`의 URL → 컨트롤러 `@RequestMapping`, 공통 JS 객체 메서드(`util.submit.send`), 이름으로 넘긴 콜백·리스너 함수까지 도구가 잇는다. 공통 객체가 정의된 파일(`cpr-lib/user-modules.js`나 공통 JS)이 소스 폴더에 없으면 그 호출은 `calls_to_library_types`로만 세어진다. 그 수가 크면 공통 JS 위치를 사람에게 묻는다.

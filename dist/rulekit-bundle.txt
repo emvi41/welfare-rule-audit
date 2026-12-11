@@ -8289,7 +8289,7 @@ if __name__ == "__main__":
 #|    }
 #|  }
 #|}
-#@FILE make_bundle.py 6193a6cf65048ee01fd5a96dc2a6b354d39723e35fde313bd459cc0c40028b39
+#@FILE make_bundle.py 5db89582379d4fda062a045ba34998a286eb514d00e5dc3550ef9d678b076c89
 #|r"""Make dist/rulekit-bundle.txt: the whole kit as one text file for a PC that accepts only .md/.txt.
 #|
 #|The bundle is itself a Python program (standard library only). On the closed PC:
@@ -8306,7 +8306,8 @@ if __name__ == "__main__":
 #|
 #|HERE = Path(__file__).resolve().parent
 #|INCLUDE = ["rk.py", "README.md", "make_bundle.py", "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
-#|           "skills/**/*.md", "contracts/**/*", "tests/*.py", "tests/fixtures/**/*", "tests/corpus/**/*"]
+#|           "skills/**/*.md", "contracts/**/*", "tests/*.py", "tests/fixtures/**/*", "tests/corpus/**/*",
+#|           "tests/scale/*.py"]
 #|
 #|HEADER = r'''# rulekit bundle: run with  py -3.14 <this file> install <target folder>
 #|import hashlib, sys
@@ -12121,7 +12122,403 @@ if __name__ == "__main__":
 #|    return {"deadline_words": sorted({re.sub(r"\s+", " ", m.group(0)) for m in _DEADLINE_WORDS.finditer(text)}),
 #|            "law_refs": sorted({re.sub(r"\s+", " ", m.group(0)) for m in _LAW_REF.finditer(text)}),
 #|            "forms": sorted({re.sub(r"\s+", " ", m.group(0)).strip() for m in _FORM_REF.finditer(text)})}
-#@FILE rulekit/api.py abe5fac3e72000cf2382698e3badb601c4830bc25dd2d03593be8b0208eddbe4
+#@FILE rulekit/acquire.py 7ef9ab5a457f0e6d73ac43cd5ae628c8f7d1cfdca375d921ecd1a7130ff87053
+#|"""소스 확보(설계도 §9.1, M2).
+#|
+#|- pom.xml(모든 모듈, parent, `dependencyManagement`, properties 치환)에서 좌표를 모은다.
+#|- 사내 의존은 GitLab 그룹 프로젝트 목록(사람이나 Qwen이 GitLab MCP 읽기 도구로 받은 이름 목록)과 artifactId가
+#|  같은 것이다. 그룹 경로·버전→태그 규칙은 프로필 값이다(코드에 사내 이름을 두지 않는다).
+#|- 확보 순서: 작업 공간에 있으면 그것, 없으면 사람이 내려받을 목록(주소·태그), 보조로 GitLab MCP 파일 읽기.
+#|  MCP로 읽은 파일은 git blob SHA가 검증된 트리의 SHA와 같아야 받아들인다(`verify_listing`, `accept`).
+#|- 도구는 어떤 저장소에도 직접 접속하지 않는다. 입력은 모두 파일·목록이다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import base64
+#|import hashlib
+#|import os
+#|import re
+#|import xml.etree.ElementTree as ET
+#|from pathlib import Path
+#|
+#|
+#|class AcquireError(ValueError):
+#|    pass
+#|
+#|
+#|# ---------------------------------------------------------------- pom.xml
+#|
+#|_PROP = re.compile(r"\$\{([^}]+)\}")
+#|_SKIP_DIRS = {".git", "node_modules", "target", "build", ".svn"}
+#|
+#|
+#|def _local(tag: str) -> str:
+#|    return tag.rsplit("}", 1)[-1]
+#|
+#|
+#|def _child(el, name):
+#|    if el is None:
+#|        return None
+#|    for c in el:
+#|        if _local(c.tag) == name:
+#|            return c
+#|    return None
+#|
+#|
+#|def _text(el, name):
+#|    c = _child(el, name)
+#|    return c.text.strip() if c is not None and c.text and c.text.strip() else None
+#|
+#|
+#|def _deps(el):
+#|    out = []
+#|    if el is None:
+#|        return out
+#|    for d in el:
+#|        if _local(d.tag) != "dependency":
+#|            continue
+#|        out.append({k: _text(d, k) for k in ("groupId", "artifactId", "version", "scope", "type", "classifier")})
+#|    return out
+#|
+#|
+#|def parse_pom(data: bytes, rel: str) -> dict:
+#|    """pom.xml 한 개의 날 값(치환 전). 이름공간이 있든 없든 같다."""
+#|    try:
+#|        root = ET.fromstring(data)
+#|    except ET.ParseError as e:
+#|        raise AcquireError(f"{rel}: pom.xml을 읽을 수 없음: {e}") from None
+#|    if _local(root.tag) != "project":
+#|        raise AcquireError(f"{rel}: 최상위 요소가 project가 아님")
+#|    par = _child(root, "parent")
+#|    props = {}
+#|    pe = _child(root, "properties")
+#|    if pe is not None:
+#|        for c in pe:
+#|            props[_local(c.tag)] = (c.text or "").strip()
+#|    dm = _child(_child(root, "dependencyManagement"), "dependencies")
+#|    mods = _child(root, "modules")
+#|    return {
+#|        "rel": rel,
+#|        "groupId": _text(root, "groupId"), "artifactId": _text(root, "artifactId"), "version": _text(root, "version"),
+#|        "packaging": _text(root, "packaging") or "jar",
+#|        "parent": None if par is None else {k: _text(par, k) for k in ("groupId", "artifactId", "version")}
+#|        | {"relativePath": _text(par, "relativePath")},
+#|        "properties": props,
+#|        "modules": [m.text.strip() for m in (mods if mods is not None else []) if _local(m.tag) == "module" and m.text],
+#|        "dependencies": _deps(_child(root, "dependencies")),
+#|        "managed": _deps(dm),
+#|    }
+#|
+#|
+#|def find_poms(roots) -> list[tuple[str, Path]]:
+#|    """작업 공간 최상위들 아래의 pom.xml(빌드 산출물 폴더 제외). (이름/상대 경로, 경로) 목록, 순서 고정."""
+#|    out = []
+#|    for label, root in roots:
+#|        root = Path(root)
+#|        for dp, dn, fn in os.walk(root):
+#|            dn[:] = sorted(d for d in dn if d not in _SKIP_DIRS)
+#|            if "pom.xml" in fn:
+#|                p = Path(dp) / "pom.xml"
+#|                rel = p.relative_to(root).as_posix()
+#|                out.append((f"{label}/{rel}" if label else rel, p))
+#|    return out
+#|
+#|
+#|class Poms:
+#|    """여러 pom을 parent 사슬로 이어 좌표·속성·관리 버전을 푼다."""
+#|
+#|    def __init__(self, raw: list[dict]):
+#|        self.raw = {p["rel"]: p for p in raw}
+#|        self.by_rel = {}
+#|        self._coord = {}
+#|        for p in raw:
+#|            g = p["groupId"] or (p["parent"] or {}).get("groupId")
+#|            self._coord[(g, p["artifactId"])] = p["rel"]
+#|            self._coord.setdefault((None, p["artifactId"]), p["rel"])
+#|        self.resolved = {rel: self._resolve(rel, ()) for rel in sorted(self.raw)}
+#|
+#|    def _parent_rel(self, p):
+#|        par = p["parent"]
+#|        if not par:
+#|            return None
+#|        rp = par.get("relativePath")
+#|        if rp is not None and rp != "":
+#|            cand = (Path(p["rel"]).parent / rp)
+#|            cand = cand / "pom.xml" if not cand.name.endswith(".xml") else cand
+#|            key = os.path.normpath(cand.as_posix()).replace("\\", "/")
+#|            if key in self.raw and self.raw[key]["artifactId"] == par["artifactId"]:
+#|                return key
+#|        elif rp is None:
+#|            key = os.path.normpath((Path(p["rel"]).parent.parent / "pom.xml").as_posix()).replace("\\", "/")
+#|            if key in self.raw and self.raw[key]["artifactId"] == par["artifactId"]:
+#|                return key
+#|        return self._coord.get((par.get("groupId"), par["artifactId"]))
+#|
+#|    def _resolve(self, rel, seen):
+#|        if rel in self.by_rel:
+#|            return self.by_rel[rel]
+#|        if rel in seen:
+#|            raise AcquireError(f"parent 순환: {' → '.join(seen + (rel,))}")
+#|        p = self.raw[rel]
+#|        prel = self._parent_rel(p)
+#|        parent = self._resolve(prel, seen + (rel,)) if prel else None
+#|        props = dict(parent["properties"]) if parent else {}
+#|        props.update(p["properties"])
+#|        g = p["groupId"] or (p["parent"] or {}).get("groupId")
+#|        v = p["version"] or (p["parent"] or {}).get("version")
+#|        builtin = {"project.groupId": g, "project.artifactId": p["artifactId"], "project.version": v,
+#|                   "pom.groupId": g, "pom.artifactId": p["artifactId"], "pom.version": v, "version": v}
+#|        if p["parent"]:
+#|            for k in ("groupId", "artifactId", "version"):
+#|                builtin[f"project.parent.{k}"] = builtin[f"parent.{k}"] = p["parent"].get(k)
+#|        env = {k: x for k, x in {**props, **builtin}.items() if x is not None}
+#|        unresolved = set()
+#|
+#|        def sub(s, depth=0):
+#|            if s is None:
+#|                return None
+#|
+#|            def one(m):
+#|                k = m.group(1)
+#|                if k in env and depth < 10:
+#|                    return sub(env[k], depth + 1)
+#|                unresolved.add(k)
+#|                return m.group(0)
+#|            return _PROP.sub(one, s)
+#|
+#|        managed = {}
+#|        if parent:
+#|            managed.update(parent["managed"])
+#|        for d in p["managed"]:
+#|            d = {k: sub(x) for k, x in d.items()}
+#|            if d.get("scope") == "import":   # BOM import: 같은 작업 공간의 pom이면 그 관리 버전을 들인다
+#|                brel = self._coord.get((d["groupId"], d["artifactId"]))
+#|                if brel and brel != rel and brel not in seen:
+#|                    managed.update(self._resolve(brel, seen + (rel,))["managed"])
+#|                continue
+#|            managed[(d["groupId"], d["artifactId"])] = d
+#|        deps = []
+#|        for d in p["dependencies"]:
+#|            d = {k: sub(x) for k, x in d.items()}
+#|            m = managed.get((d["groupId"], d["artifactId"]))
+#|            if not d.get("version") and m:
+#|                d["version"], d["version_from"] = m.get("version"), "dependencyManagement"
+#|            if not d.get("scope") and m and m.get("scope"):
+#|                d["scope"] = m["scope"]
+#|            deps.append(d)
+#|        out = {"rel": rel, "groupId": sub(g), "artifactId": p["artifactId"], "version": sub(v),
+#|               "packaging": p["packaging"], "parent": prel, "properties": props, "managed": managed,
+#|               "modules": [os.path.normpath((Path(rel).parent / m / "pom.xml").as_posix()).replace("\\", "/")
+#|                           for m in p["modules"]],
+#|               "dependencies": deps, "unresolved_properties": sorted(unresolved)}
+#|        self.by_rel[rel] = out
+#|        return out
+#|
+#|    def reactors(self) -> dict:
+#|        """pom마다 그것을 modules로 품는 가장 위 pom(빌드 묶음). modules에 들지 않은 pom은 자기 자신."""
+#|        up = {}
+#|        for rel, p in self.resolved.items():
+#|            for m in p["modules"]:
+#|                if m in self.resolved:
+#|                    up.setdefault(m, rel)
+#|        out = {}
+#|        for rel in self.resolved:
+#|            cur, seen = rel, set()
+#|            while cur in up and cur not in seen:
+#|                seen.add(cur)
+#|                cur = up[cur]
+#|            out[rel] = cur
+#|        return out
+#|
+#|    def coordinates(self):
+#|        return sorted({(p["groupId"], p["artifactId"], p["version"]) for p in self.resolved.values()},
+#|                      key=lambda t: tuple(x or "" for x in t))
+#|
+#|
+#|def read_workspace(roots) -> Poms:
+#|    raw = []
+#|    errors = []
+#|    for rel, p in find_poms(roots):
+#|        try:
+#|            raw.append(parse_pom(p.read_bytes(), rel))
+#|        except AcquireError as e:
+#|            errors.append(str(e))
+#|    pm = Poms(raw)
+#|    pm.errors = errors
+#|    return pm
+#|
+#|
+#|# ---------------------------------------------------------------- 확보 계획
+#|
+#|def _ref_for(version, artifact, rule, known_refs):
+#|    """버전 → 태그·브랜치. rule: {"templates": [...], "snapshot": "default_branch"|"template"}. 알려진 참조 목록
+#|    (GitLab MCP로 받은 태그·브랜치 이름)이 있으면 그 안에 있는 첫 후보만 확인된 것으로 본다."""
+#|    if not version:
+#|        return {"ref": None, "version_unverified": True, "why": "버전 없음: 기본 브랜치로 읽음"}
+#|    if version.endswith("-SNAPSHOT") and (rule or {}).get("snapshot", "default_branch") == "default_branch":
+#|        return {"ref": None, "version_unverified": True, "why": "SNAPSHOT 버전: 기본 브랜치로 읽음"}
+#|    temps = list((rule or {}).get("templates") or [])
+#|    if not temps:
+#|        return {"ref": None, "version_unverified": True, "why": "버전→참조 규칙이 프로필에 없음: 기본 브랜치로 읽음"}
+#|    cands = [t.format(version=version, artifactId=artifact) for t in temps]
+#|    if known_refs is None:
+#|        return {"ref": cands[0], "candidates": cands, "version_unverified": True,
+#|                "why": "참조 목록을 받지 않아 존재를 확인하지 않음"}
+#|    for c in cands:
+#|        if c in known_refs:
+#|            return {"ref": c, "version_unverified": False}
+#|    return {"ref": None, "candidates": cands, "version_unverified": True,
+#|            "why": "규칙이 만든 참조가 목록에 없음: 기본 브랜치로 읽음"}
+#|
+#|
+#|def plan(poms: Poms, group_projects, profile: dict, refs: dict | None = None) -> dict:
+#|    """의존 좌표를 사내(그룹 프로젝트 이름과 artifactId 일치)·외부로 나누고, 사내 것마다 확보 방법을 정한다.
+#|
+#|    profile: {"gitlab_group": 그룹 경로, "version_ref": {...}} — 사내 이름은 여기에만 있다.
+#|    refs: {프로젝트 이름: [태그·브랜치 이름]} (없으면 참조 존재를 확인하지 않음).
+#|    """
+#|    group = (profile or {}).get("gitlab_group")
+#|    if not group:
+#|        raise AcquireError("프로필에 gitlab_group(GitLab 그룹 경로)이 없습니다")
+#|    names = set(group_projects or [])
+#|    lower = {n.lower(): n for n in names}
+#|    local = {p["artifactId"]: p for p in poms.resolved.values()}
+#|    top = poms.reactors()
+#|    members = {}
+#|    for rel, t in top.items():
+#|        p = poms.resolved[rel]
+#|        members.setdefault(t, set()).add((p["groupId"], p["artifactId"]))
+#|    internal, external, near = {}, {}, []
+#|    for p in poms.resolved.values():
+#|        own = members[top[p["rel"]]]     # 같은 빌드 묶음(modules로 이어진 pom들)의 모듈끼리는 확보 대상이 아니다
+#|        for d in p["dependencies"]:
+#|            a = d.get("artifactId")
+#|            if not a or (d.get("groupId"), a) in own:
+#|                continue
+#|            key = (d.get("groupId"), a, d.get("version"))
+#|            if a in names:
+#|                internal.setdefault(key, []).append(p["rel"])
+#|            else:
+#|                external.setdefault(key, []).append(p["rel"])
+#|                if a.lower() in lower:
+#|                    near.append({"artifactId": a, "project": lower[a.lower()], "why": "대소문자만 다름: 사람 확인"})
+#|    items = []
+#|    for (g, a, v), users in sorted(internal.items(), key=lambda kv: tuple(x or "" for x in kv[0])):
+#|        it = {"groupId": g, "artifactId": a, "version": v, "used_by": sorted(set(users)), "project": f"{group}/{a}"}
+#|        if a in local and local[a]["groupId"] == g:
+#|            lv = local[a]["version"]
+#|            it |= {"status": "present", "path": local[a]["rel"], "workspace_version": lv,
+#|                   "version_mismatch": bool(v and lv and v != lv)}
+#|        else:
+#|            it |= {"status": "needed"} | _ref_for(v, a, profile.get("version_ref"),
+#|                                                  None if refs is None else set((refs or {}).get(a, ())))
+#|        items.append(it)
+#|    ext = [{"groupId": g, "artifactId": a, "version": v, "used_by": sorted(set(u))}
+#|           for (g, a, v), u in sorted(external.items(), key=lambda kv: tuple(x or "" for x in kv[0]))]
+#|    unresolved = {p["rel"]: p["unresolved_properties"] for p in poms.resolved.values() if p["unresolved_properties"]}
+#|    return {"internal": items, "external": ext, "near_names": near, "pom_errors": getattr(poms, "errors", []),
+#|            "unresolved_properties": unresolved,
+#|            "counts": {"poms": len(poms.resolved), "internal": len(items), "external": len(ext),
+#|                       "present": sum(1 for i in items if i["status"] == "present"),
+#|                       "needed": sum(1 for i in items if i["status"] == "needed"),
+#|                       "version_unverified": sum(1 for i in items if i.get("version_unverified"))}}
+#|
+#|
+#|# ---------------------------------------------------------------- git 객체 해시와 MCP 읽기 검증
+#|
+#|def _algo(sha: str):
+#|    return hashlib.sha256 if len(sha) == 64 else hashlib.sha1
+#|
+#|
+#|def blob_sha(data: bytes, like: str = "0" * 40) -> str:
+#|    return _algo(like)(b"blob %d\0" % len(data) + data).hexdigest()
+#|
+#|
+#|def _mode(m) -> str:
+#|    return format(int(str(m), 8), "o")     # GitLab은 트리를 "040000"으로 준다. git 객체에는 "40000"
+#|
+#|
+#|def tree_sha(entries, like: str = "0" * 40) -> str:
+#|    """entries: [{"name", "mode", "id"}]. git이 트리 객체를 만드는 대로(디렉터리는 이름 뒤 '/'로 정렬)."""
+#|    def key(e):
+#|        n = e["name"].encode("utf-8")
+#|        return n + b"/" if _mode(e["mode"]) == "40000" else n
+#|    body = b"".join(_mode(e["mode"]).encode() + b" " + e["name"].encode("utf-8") + b"\0" + bytes.fromhex(e["id"])
+#|                    for e in sorted(entries, key=key))
+#|    return _algo(like)(b"tree %d\0" % len(body) + body).hexdigest()
+#|
+#|
+#|def verify_listing(items, root_tree_sha: str, root_tree_sha_check: str) -> dict:
+#|    """GitLab 트리 조회 결과(재귀 평면 목록 또는 여러 쪽을 합친 것: {path, name, type, mode, id})를 루트까지 검증한다.
+#|
+#|    - 루트 커밋의 tree SHA는 따로 두 번 조회한 값이 같아야 한다.
+#|    - 목록에 나온 디렉터리마다 그 아래 항목으로 트리 해시를 다시 계산해 상위가 적은 SHA와 맞춘다(루트는 위 값).
+#|      한 디렉터리의 항목이 빠지거나 경로·SHA가 뒤바뀌면 그 디렉터리와 그 아래가 떨어진다.
+#|    돌려주는 값: {"blobs": {경로: blob SHA}(검증된 것만), "rejected": [{dir, why}]}.
+#|    """
+#|    if not root_tree_sha or root_tree_sha != root_tree_sha_check:
+#|        raise AcquireError("루트 tree SHA 두 번 조회한 값이 다르거나 없음")
+#|    by_dir = {}
+#|    for it in items:
+#|        path = str(it["path"]).strip("/")
+#|        d = path.rsplit("/", 1)[0] if "/" in path else ""
+#|        name = path.rsplit("/", 1)[-1]
+#|        if it.get("name") not in (None, name):
+#|            raise AcquireError(f"{path}: 이름({it.get('name')})과 경로가 맞지 않음")
+#|        by_dir.setdefault(d, {})[name] = {"name": name, "mode": it["mode"], "id": it["id"], "type": it.get("type"),
+#|                                          "path": path}
+#|    good, rejected, blobs = {"": root_tree_sha}, [], {}
+#|    for d in sorted(by_dir, key=lambda x: (x.count("/") + (x != ""), x)):
+#|        parent = d.rsplit("/", 1)[0] if "/" in d else ""
+#|        if d != "":
+#|            pe = by_dir.get(parent, {}).get(d.rsplit("/", 1)[-1])
+#|            if parent not in good or pe is None or _mode(pe["mode"]) != "40000":
+#|                rejected.append({"dir": d, "why": "상위 디렉터리가 검증되지 않음"})
+#|                continue
+#|            want = pe["id"]
+#|        else:
+#|            want = root_tree_sha
+#|        got = tree_sha(list(by_dir[d].values()), like=want)
+#|        if got != want:
+#|            rejected.append({"dir": d, "why": f"트리 해시 불일치(계산 {got[:12]}, 기대 {want[:12]}): 항목 누락·뒤바뀜"})
+#|            continue
+#|        good[d] = want
+#|        for e in by_dir[d].values():
+#|            if _mode(e["mode"]) != "40000":
+#|                blobs[e["path"]] = e["id"]
+#|    return {"blobs": blobs, "rejected": rejected, "dirs_verified": len(good)}
+#|
+#|
+#|def decode_content(f: dict) -> bytes:
+#|    """MCP 응답 내용 → 원래 바이트. base64면 푼다(GitLab 파일 API는 base64를 쓴다)."""
+#|    if "content_base64" in f:
+#|        return base64.b64decode(f["content_base64"], validate=True)
+#|    if f.get("encoding") == "base64":
+#|        return base64.b64decode(f["content"], validate=True)
+#|    if "content" in f:
+#|        return str(f["content"]).encode("utf-8")
+#|    raise AcquireError("content 또는 content_base64가 없습니다")
+#|
+#|
+#|def accept(f: dict, blobs: dict) -> tuple[bytes | None, str | None]:
+#|    """파일 하나를 받아들일지: 그 바이트의 blob SHA가 검증된 트리의 SHA와 같아야 한다."""
+#|    path = str(f.get("path") or "").strip("/")
+#|    want = blobs.get(path)
+#|    if want is None:
+#|        return None, "검증된 트리 목록에 없는 경로"
+#|    try:
+#|        data = decode_content(f)
+#|    except (AcquireError, ValueError) as e:
+#|        return None, f"내용을 풀 수 없음: {e}"
+#|    got = blob_sha(data, like=want)
+#|    if got != want:
+#|        return None, f"blob SHA 불일치(받은 {got[:12]}, 트리 {want[:12]}): 내용이 바뀌었거나 다른 파일"
+#|    return data, None
+#|
+#|
+#|__all__ = ["AcquireError", "parse_pom", "find_poms", "Poms", "read_workspace", "plan", "blob_sha", "tree_sha",
+#|           "verify_listing", "decode_content", "accept"]
+#@FILE rulekit/api.py 8d8e3e1d164476144b0a78c40ce12f1b09f9c23ae39bab6988a630532e2c642c
 #|"""Every operation the skill can call, shared by the command line (cli.py) and the MCP server (mcp_server.py).
 #|
 #|Each function takes the work folder first and returns a JSON-serialisable dict.
@@ -12399,39 +12796,97 @@ if __name__ == "__main__":
 #|    return store.read_json(p) or {}
 #|
 #|
-#|def code_source_put(work, files, repo, commit_sha, ref="", fetched_at=""):
+#|def code_index(work, root, workers=None, include=None, exclude=None, rehash=False):
+#|    """Design §9.2 fact index (facts-1): every source file's parsed facts in one sqlite file, rebuilt only for
+#|    files whose bytes, parser version or profile changed. root: as code_scan (several 'label=path' allowed)."""
+#|    from . import facts as F
+#|    roots = _list(root)
+#|    if not roots:
+#|        return {"ok": False, "error": "root(소스 최상위)가 필요합니다"}
+#|    try:
+#|        codeatoms.parse_roots(roots)
+#|    except ValueError as e:
+#|        return {"ok": False, "error": str(e)}
+#|    db = store.path(work, "code_facts")
+#|    db.parent.mkdir(parents=True, exist_ok=True)
+#|    st = F.build(roots, db, workers=int(workers) if workers else None, rehash=bool(rehash),
+#|                 include=_list(include) or None, exclude=_list(exclude) or None)
+#|    errs = F.error_ledger(db)
+#|    return {"ok": True, "db": str(db)} | st | {"errors": errs[:50], "errors_total": len(errs)}
+#|
+#|
+#|def code_deps(work, root, group_projects, refs=None, kit_root=None):
+#|    """Design §9.1 acquisition plan: the pom.xml files under root, their internal dependencies (artifactId equal
+#|    to a project name in the GitLab group, list read with the GitLab MCP) and how to get each. The group path and
+#|    the version→ref rule come from source.json ("dependencies"), set by the user."""
+#|    from . import acquire as A
+#|    raw = _list(root)
+#|    if not raw:
+#|        return {"ok": False, "error": "root(pom.xml이 있는 소스 최상위)가 필요합니다"}
+#|    try:
+#|        roots = [("", raw[0])] if len(raw) == 1 else codeatoms.parse_roots(raw)
+#|    except ValueError as e:
+#|        return {"ok": False, "error": str(e)}
+#|    names = [x if isinstance(x, str) else (x.get("path") or x.get("name") or "") for x in _list(group_projects)]
+#|    names = [n.rsplit("/", 1)[-1] for n in names if n]
+#|    if not names:
+#|        return {"ok": False, "error": "group_projects(GitLab 그룹의 프로젝트 이름 목록)가 필요합니다"}
+#|    prof = (source_config(kit_root).get("dependencies") or {})
+#|    try:
+#|        res = A.plan(A.read_workspace(roots), names, prof, refs)
+#|    except A.AcquireError as e:
+#|        return {"ok": False, "error": str(e)}
+#|    store.write_json(store.path(work, "code_deps"), res)
+#|    return {"ok": True, "file": str(store.path(work, "code_deps"))} | res
+#|
+#|
+#|def code_source_put(work, files, repo, commit_sha, ref="", fetched_at="", tree=None, root_tree_sha=None,
+#|                    root_tree_sha_check=None):
 #|    """Files read through the GitLab MCP (read-only tools) kept under code/source_cache/<commit>/<path> with a
-#|    manifest (repo, ref, commit, when, digest), so a scan of that folder names the exact commit it read."""
-#|    import base64
+#|    manifest (repo, ref, commit, when, digest), so a scan of that folder names the exact commit it read.
+#|
+#|    Design §9.1: a file is kept only when its bytes hash (git blob SHA) to the SHA the verified tree listing gives
+#|    for its path. tree: the tree listing read through the MCP ({path, name, type, mode, id}, recursive or pages
+#|    joined); root_tree_sha / root_tree_sha_check: the commit's tree SHA read twice, separately."""
+#|    from . import acquire as A
 #|    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", str(commit_sha or "")):
 #|        return {"ok": False, "error": "commit_sha(커밋 SHA)가 필요합니다: 어느 커밋을 읽었는지 남깁니다"}
 #|    if not fetched_at:
 #|        return {"ok": False, "error": "fetched_at(가져온 시각)이 필요합니다"}
+#|    if not tree or not root_tree_sha or not root_tree_sha_check:
+#|        return {"ok": False, "error": "tree(트리 조회 결과)와 root_tree_sha·root_tree_sha_check(커밋의 tree SHA를 따로 두 번 "
+#|                                      "조회한 값)가 필요합니다: 받은 파일이 그 커밋의 그 경로 내용인지 확인합니다"}
+#|    try:
+#|        ver = A.verify_listing(_list(tree), root_tree_sha, root_tree_sha_check)
+#|    except A.AcquireError as e:
+#|        return {"ok": False, "error": str(e)}
 #|    root = store.path(work, "code_source_cache") / str(commit_sha)[:12]
 #|    mp = root.parent / f"{root.name}.manifest.json"
-#|    manifest = store.read_json(mp) or {"repo": repo, "ref": ref, "commit_sha": commit_sha, "files": {}}
+#|    manifest = store.read_json(mp) or {"repo": repo, "ref": ref, "commit_sha": commit_sha, "files": {},
+#|                                       "root_tree_sha": root_tree_sha}
 #|    if manifest.get("commit_sha") != commit_sha or manifest.get("repo") != repo:
 #|        return {"ok": False, "error": "같은 폴더에 다른 저장소·커밋이 있습니다"}
+#|    if manifest.get("root_tree_sha", root_tree_sha) != root_tree_sha:
+#|        return {"ok": False, "error": "같은 커밋인데 루트 tree SHA가 앞서 받은 것과 다릅니다"}
 #|    out, refused = [], []
 #|    for f in _list(files):
 #|        rel = str(f.get("path") or "").replace("\\", "/").lstrip("/")
 #|        if not rel or any(part in ("", ".", "..") for part in rel.split("/")) or ":" in rel:
 #|            refused.append({"path": f.get("path"), "why": "경로가 올바르지 않습니다"})
 #|            continue
-#|        if "content" in f:
-#|            data = str(f["content"]).encode("utf-8")
-#|        elif "content_base64" in f:
-#|            data = base64.b64decode(f["content_base64"])
-#|        else:
-#|            refused.append({"path": rel, "why": "content 또는 content_base64가 없습니다"})
+#|        data, why = A.accept(dict(f, path=rel), ver["blobs"])
+#|        if data is None:
+#|            refused.append({"path": rel, "why": why})
 #|            continue
 #|        dst = root / rel
 #|        dst.parent.mkdir(parents=True, exist_ok=True)
 #|        dst.write_bytes(data)
-#|        manifest["files"][rel] = {"sha256": store.file_digest(dst), "bytes": len(data), "fetched_at": fetched_at}
+#|        manifest["files"][rel] = {"sha256": store.file_digest(dst), "blob_sha": ver["blobs"][rel], "bytes": len(data),
+#|                                  "fetched_at": fetched_at}
 #|        out.append(rel)
 #|    store.write_json(mp, manifest)
 #|    return {"ok": not refused, "root": str(root), "written": len(out), "refused": refused,
+#|            "tree_dirs_verified": ver["dirs_verified"], "tree_dirs_rejected": ver["rejected"],
 #|            "files_total": len(manifest["files"]), "next": f"code scan --root {root}"}
 #|
 #|
@@ -12828,7 +13283,7 @@ if __name__ == "__main__":
 #|    if b == "MANUAL":
 #|        return "적용 제외(수작업)"
 #|    return None
-#@FILE rulekit/cli.py 00dd67c4a7d6b634f74f171aae445f66e2f70e35decd90bbc0faaef9ffbf0a80
+#@FILE rulekit/cli.py 4adc5dfed200bb006e82da6abe3a284c036dd433411ad111ce2a7874df524b5a
 #|"""Command line: `python -X utf8 -m rulekit --work <작업폴더> <명령> ...` (or `py -3.14 rk.py ...` on the closed PC).
 #|
 #|Every command prints one JSON object to stdout and exits 0 when the command ran (a check that finds open
@@ -12930,6 +13385,19 @@ if __name__ == "__main__":
 #|    x.add_argument("--commit", required=True, help="읽은 커밋 SHA")
 #|    x.add_argument("--ref", default="")
 #|    x.add_argument("--fetched-at", required=True)
+#|    x.add_argument("--tree", required=True, help="같은 커밋의 트리 조회 결과 JSON/JSONL(path, name, type, mode, id)")
+#|    x.add_argument("--root-tree-sha", required=True, help="커밋의 tree SHA(첫 조회)")
+#|    x.add_argument("--root-tree-sha-check", required=True, help="커밋의 tree SHA(따로 한 번 더 조회한 값)")
+#|    x = c.add_parser("index", help="사실 색인(facts-1, 증분·병렬)")
+#|    x.add_argument("--root", action="append", required=True, help="소스 최상위 또는 이름=경로(여러 번)")
+#|    x.add_argument("--workers", type=int)
+#|    x.add_argument("--include", action="append")
+#|    x.add_argument("--exclude", action="append")
+#|    x.add_argument("--rehash", action="store_true", help="시각이 같아도 바이트 해시를 다시 확인")
+#|    x = c.add_parser("deps", help="pom.xml 사내 의존과 확보 계획")
+#|    x.add_argument("--root", action="append", required=True)
+#|    x.add_argument("--group-projects", required=True, help="GitLab 그룹 프로젝트 목록 JSON/JSONL(이름 문자열 또는 name·path)")
+#|    x.add_argument("--refs", help="{프로젝트 이름: [태그·브랜치]} JSON(있으면 참조 존재를 확인)")
 #|    x = c.add_parser("scope", help="업무 의미 규칙을 만들 범위")
 #|    x.add_argument("--entry", action="append", help="지정 진입점(화면·URL·클래스.메서드)")
 #|    x.add_argument("--entries-file")
@@ -13032,7 +13500,11 @@ if __name__ == "__main__":
 #|                "next": lambda: api.code_next(w, ns.programs),
 #|                "db-source": lambda: api.code_db_source_put(w, _load_rows(ns.src), ns.queried_at, ns.query),
 #|                "source-put": lambda: api.code_source_put(w, _load_rows(ns.src), ns.repo, ns.commit, ns.ref,
-#|                                                          ns.fetched_at),
+#|                                                          ns.fetched_at, _load_rows(ns.tree), ns.root_tree_sha,
+#|                                                          ns.root_tree_sha_check),
+#|                "index": lambda: api.code_index(w, ns.root, ns.workers, ns.include, ns.exclude, ns.rehash),
+#|                "deps": lambda: api.code_deps(w, ns.root, _load_rows(ns.group_projects),
+#|                                              json.loads(Path(ns.refs).read_text(encoding="utf-8-sig")) if ns.refs else None),
 #|                "mark": lambda: api.code_mark(w, _load_rows(ns.src)),
 #|                "coverage": lambda: api.code_coverage(w)}[c]()
 #|    if g == "rules":
@@ -13103,7 +13575,7 @@ if __name__ == "__main__":
 #|    if hasattr(sys.stdout, "reconfigure"):
 #|        sys.stdout.reconfigure(encoding="utf-8")
 #|    sys.exit(run())
-#@FILE rulekit/codeatoms.py b000fc9d8567c33f190a39592881a8f10e4948367ec87f1373f34c4552c7916c
+#@FILE rulekit/codeatoms.py 238a461ac5206a18e96e3e649465dc822fbe5fad55a052f39ae2533984bc1fc6
 #|"""Stage 2 ledger: every decision point in the source, and the call graph between programs.
 #|
 #|Deterministic. Qwen does not read files to find conditions; it reads the atoms this module collects.
@@ -14485,6 +14957,11 @@ if __name__ == "__main__":
 #|def scan_file(path: Path, rel: str) -> dict:
 #|    raw = _open_path(path).read_bytes()
 #|    src, enc = _decode_source(raw)
+#|    return scan_bytes(src, rel, enc)
+#|
+#|
+#|def scan_bytes(src: bytes, rel: str, enc: str = "utf-8") -> dict:
+#|    """Facts of one file from its UTF-8 bytes (the decoding policy is the caller's: scan_file, facts.index_file)."""
 #|    low = rel.lower()
 #|    try:
 #|        if low.endswith(".java"):
@@ -24446,6 +24923,346 @@ if __name__ == "__main__":
 #|__all__ = ["Bound", "Judge", "EAnd", "EOr", "ENot", "domain_expr", "JudgeConfig", "JudgeLimit", "Check", "Domain", "Verdict", "GuideBool", "Entry",
 #|           "CodeBool", "GuideValue", "ValueEntry", "CodeValue", "judge_bool", "judge_value", "all_of", "any_of",
 #|           "same_value", "t_and", "t_or", "t_not"]
+#@FILE rulekit/facts.py c7a437432b3d86441aba9d2cf0e1c1260d0a408ff6139014ef18586084cb54a9
+#|"""사실 색인 facts-1(설계도 §9.3, M2).
+#|
+#|- 파일 단위 순수 함수 `index_file`: (경로 이름, 내용, 프로필 지문, 파서 판) → 사실. 사실의 ID에 파일 경로가 들어가므로
+#|  경로도 입력이다. 같은 입력이면 다시 파싱하지 않는다(내용 해시 + 열쇠가 같으면 건너뜀).
+#|- 인코딩: BOM(UTF-8·UTF-16)이 있으면 따른다. 없으면 UTF-8 엄격 해석, 실패하면 CP949 엄격 해석, 둘 다 실패하면
+#|  오류 장부에 둔다(글자를 바꿔 끼우지 않는다). 파일마다 인코딩을 기록한다.
+#|- 줄 번호: CRLF·CR을 LF로 바꾼 뒤 파싱하므로 줄 끝 방식이 달라도 사실(줄 번호 포함)이 같다.
+#|- 병렬: `multiprocessing`(spawn, Windows와 같은 방식). 적재: sqlite(WAL), 일괄 삽입. 주 프로세스는 파일 결과를
+#|  모아 두지 않고 바로 적재한다.
+#|- 색인은 언제나 전체다(대조만 사업 맥락으로 좁힌다).
+#|"""
+#|from __future__ import annotations
+#|
+#|import fnmatch
+#|import hashlib
+#|import json
+#|import multiprocessing as mp
+#|import os
+#|import sqlite3
+#|import time
+#|import zlib
+#|from pathlib import Path
+#|
+#|from . import codeatoms as ca
+#|
+#|FACTS_VERSION = "facts-1"
+#|
+#|# 사실 종류(파서 결과의 칸) → 색인 표. 목록 칸은 원소마다, 사전 칸은 열쇠마다 한 줄.
+#|TABLES = {
+#|    "classes": "types", "methods": "members", "calls": "call_sites", "strings": "strings",
+#|    "dao_calls": "dao_candidates", "statements": "statements", "sql_fragments": "fragments",
+#|    "submissions": "submissions", "screen": "ui_objects", "js_objects": "modules", "plsql_units": "plsql_units",
+#|    "jobs": "jobs", "batch_jobs": "jobs", "atoms": "atoms",
+#|}
+#|# 설계도 §9.3의 표 가운데 이 판의 파서가 아직 채우지 않는 것(M3·M4에서 채움): 만들어만 둔다
+#|LATER = ("predicates", "ui_events", "effects", "state_writes")
+#|
+#|
+#|class FactsError(RuntimeError):
+#|    pass
+#|
+#|
+#|# ---------------------------------------------------------------- 파일 하나
+#|
+#|def decode(raw: bytes) -> tuple[bytes | None, str, str | None]:
+#|    """(UTF-8 바이트, 인코딩, 오류). 오류면 바이트는 None."""
+#|    if raw.startswith(b"\xef\xbb\xbf"):
+#|        try:
+#|            raw[3:].decode("utf-8")
+#|            return raw[3:], "utf-8-sig", None
+#|        except UnicodeDecodeError as e:
+#|            return None, "utf-8-sig", f"BOM은 UTF-8인데 UTF-8로 읽을 수 없음: {e.reason} @ {e.start}"
+#|    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+#|        try:
+#|            return raw.decode("utf-16").encode("utf-8"), "utf-16", None
+#|        except UnicodeDecodeError as e:
+#|            return None, "utf-16", f"UTF-16 BOM인데 읽을 수 없음: {e.reason}"
+#|    try:
+#|        raw.decode("utf-8")
+#|        return raw, "utf-8", None
+#|    except UnicodeDecodeError as e:
+#|        first = f"{e.reason} @ {e.start}"
+#|    try:
+#|        return raw.decode("cp949").encode("utf-8"), "cp949", None
+#|    except UnicodeDecodeError as e:
+#|        return None, "unknown", f"UTF-8({first})·CP949({e.reason} @ {e.start}) 모두 실패"
+#|
+#|
+#|def normalize_newlines(b: bytes) -> bytes:
+#|    return b.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+#|
+#|
+#|def profile_fingerprint(profile: dict | None) -> str:
+#|    return hashlib.sha256(json.dumps(profile or {}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+#|
+#|
+#|def index_key(profile_fp: str) -> str:
+#|    return f"{FACTS_VERSION}/{ca.PARSER_VERSION}/{profile_fp}"
+#|
+#|
+#|def index_file(rel: str, raw: bytes, profile_fp: str = "") -> dict:
+#|    """순수 함수. status: ok | skipped | error."""
+#|    out = {"rel": rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw), "key": index_key(profile_fp)}
+#|    src, enc, err = decode(raw)
+#|    out["encoding"] = enc
+#|    if err:
+#|        return out | {"status": "error", "error": f"인코딩: {err}"}
+#|    r = ca.scan_bytes(normalize_newlines(src), rel, enc)
+#|    if "error" in r:
+#|        return out | {"status": "error", "error": r["error"]}
+#|    if "skipped" in r:
+#|        return out | {"status": "skipped", "why": r["skipped"]}
+#|    r.pop("encoding", None)
+#|    return out | {"status": "ok", "facts": r}
+#|
+#|
+#|def _work(task):
+#|    rel, path, size, mtime, old_sha, key, profile_fp = task
+#|    try:
+#|        raw = ca._open_path(Path(path)).read_bytes()
+#|    except OSError as e:
+#|        return {"rel": rel, "status": "error", "error": f"읽기: {e}", "size": size, "mtime": mtime, "sha256": None,
+#|                "bytes": 0, "encoding": None, "key": key}
+#|    if old_sha is not None and hashlib.sha256(raw).hexdigest() == old_sha:
+#|        return {"rel": rel, "same": True, "size": size, "mtime": mtime}
+#|    r = index_file(rel, raw, profile_fp)
+#|    r["size"], r["mtime"] = size, mtime
+#|    if "facts" in r:
+#|        r["facts"] = zlib.compress(json.dumps(r["facts"], ensure_ascii=False, separators=(",", ":")).encode(), 6)
+#|    return r
+#|
+#|
+#|# ---------------------------------------------------------------- 색인 데이터베이스
+#|
+#|_SCHEMA = """
+#|CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+#|CREATE TABLE IF NOT EXISTS files(rel TEXT PRIMARY KEY, system TEXT, size INTEGER, mtime INTEGER, sha256 TEXT,
+#|  bytes INTEGER, encoding TEXT, status TEXT, error TEXT, key TEXT, facts BLOB);
+#|CREATE INDEX IF NOT EXISTS files_status ON files(status);
+#|"""
+#|
+#|
+#|def _tables():
+#|    return sorted(set(TABLES.values()) | set(LATER))
+#|
+#|
+#|def connect(db: Path) -> sqlite3.Connection:
+#|    db.parent.mkdir(parents=True, exist_ok=True)
+#|    con = sqlite3.connect(str(db))
+#|    con.execute("PRAGMA journal_mode=WAL")
+#|    con.execute("PRAGMA synchronous=NORMAL")
+#|    con.executescript(_SCHEMA)
+#|    for t in _tables():
+#|        con.execute(f"CREATE TABLE IF NOT EXISTS {t}(rel TEXT, seq INTEGER, id TEXT, line INTEGER, data TEXT)")
+#|        con.execute(f"CREATE INDEX IF NOT EXISTS {t}_id ON {t}(id)")
+#|        con.execute(f"CREATE INDEX IF NOT EXISTS {t}_rel ON {t}(rel)")
+#|    return con
+#|
+#|
+#|def _rows(rel, facts):
+#|    for field, table in TABLES.items():
+#|        v = facts.get(field)
+#|        if v is None:
+#|            continue
+#|        if isinstance(v, list):
+#|            items = list(enumerate(v))
+#|        elif isinstance(v, dict):
+#|            items = [(i, {"key": k} | (x if isinstance(x, dict) else {"value": x})) for i, (k, x) in enumerate(sorted(v.items()))]
+#|        else:
+#|            items = [(0, {"value": v})]
+#|        for i, x in items:
+#|            if not isinstance(x, dict):
+#|                x = {"value": x}
+#|            rid = str(x.get("id") or x.get("key") or x.get("value") or "")
+#|            line = x.get("line") if isinstance(x.get("line"), int) else None
+#|            yield table, (rel, i, rid, line, json.dumps(_slim(x, rel, rid, line), ensure_ascii=False,
+#|                                                        separators=(",", ":")))
+#|
+#|
+#|def _slim(x, rel, rid, line):
+#|    """열(rel·id·line)과 같은 값은 data에서 뺀다(20만 파일에서 색인 크기의 약 3분의 1). rows()가 되돌린다."""
+#|    drop = {k for k, v in (("file", rel), ("id", rid), ("line", line)) if k in x and x[k] == v and v is not None}
+#|    return {k: v for k, v in x.items() if k not in drop} | ({"~": sorted(drop)} if drop else {})
+#|
+#|
+#|def rows(db, table, rel=None, id=None) -> list[dict]:
+#|    """사실 표 질의(M3 연결이 쓴다). 뺀 열 값을 되돌려 파서가 낸 사실 그대로 준다."""
+#|    if table not in _tables():
+#|        raise ValueError(f"사실 표가 아닙니다: {table}")
+#|    q, args = f"SELECT rel, id, line, data FROM {table}", []
+#|    conds = [(c, v) for c, v in (("rel", rel), ("id", id)) if v is not None]
+#|    if conds:
+#|        q += " WHERE " + " AND ".join(f"{c} = ?" for c, _ in conds)
+#|        args = [v for _, v in conds]
+#|    con = sqlite3.connect(str(db))
+#|    out = []
+#|    for r, rid, line, data in con.execute(q + " ORDER BY rel, seq", args):
+#|        x = json.loads(data)
+#|        back = {"file": r, "id": rid, "line": line}
+#|        out.append({k: back[k] for k in x.pop("~", ())} | x)
+#|    con.close()
+#|    return out
+#|
+#|
+#|def _delete(con, rels):
+#|    for t in _tables():
+#|        con.executemany(f"DELETE FROM {t} WHERE rel = ?", [(r,) for r in rels])
+#|    con.executemany("DELETE FROM files WHERE rel = ?", [(r,) for r in rels])
+#|
+#|
+#|# ---------------------------------------------------------------- 전체 색인(증분)
+#|
+#|def walk(roots, include=None, exclude=None):
+#|    """(rel, path, size, mtime_ns) 목록, 순서 고정. roots: codeatoms.parse_roots 형식."""
+#|    include = include or ca.DEFAULT_INCLUDE
+#|    exclude = ca.DEFAULT_EXCLUDE + list(exclude or [])
+#|    out = []
+#|    for label, root in ca.parse_roots(roots):
+#|        for dp, dn, fn in os.walk(root):
+#|            dn[:] = sorted(d for d in dn if d not in (".git", "node_modules"))
+#|            for f in sorted(fn):
+#|                p = Path(dp) / f
+#|                rel = p.relative_to(root).as_posix()
+#|                if label:
+#|                    rel = f"{label}/{rel}"
+#|                r = "/" + rel
+#|                if not any(fnmatch.fnmatch(r, "*" + x if not x.startswith("*") else x) for x in include):
+#|                    continue
+#|                if any(fnmatch.fnmatch(r, x) for x in exclude):
+#|                    continue
+#|                st = p.stat()
+#|                out.append((rel, str(p), st.st_size, st.st_mtime_ns))
+#|    return out
+#|
+#|
+#|def build(roots, db, profile=None, workers=None, batch=500, rehash=False, include=None, exclude=None,
+#|          progress=None, min_parallel=200) -> dict:
+#|    """전체 색인. 바뀌지 않은 파일(크기·수정 시각이 같고 열쇠가 같음)은 읽지 않는다. rehash=True면 모두 해시를 다시 본다.
+#|    바뀐 파일도 내용 해시가 같으면 다시 파싱하지 않는다. 사라진 파일은 지운다."""
+#|    t0 = time.perf_counter()
+#|    db = Path(db)
+#|    fp = profile_fingerprint(profile)
+#|    key = index_key(fp)
+#|    con = connect(db)
+#|    con.execute("INSERT OR REPLACE INTO meta VALUES('version', ?)", (FACTS_VERSION,))
+#|    files = walk(roots, include, exclude)
+#|    t_walk = time.perf_counter() - t0
+#|    old = {r: (s, m, h, k) for r, s, m, h, k in con.execute("SELECT rel, size, mtime, sha256, key FROM files")}
+#|    seen = {f[0] for f in files}
+#|    gone = sorted(set(old) - seen)
+#|    tasks, unchanged = [], 0
+#|    for rel, path, size, mtime in files:
+#|        o = old.get(rel)
+#|        if o and o[3] == key and not rehash and o[0] == size and o[1] == mtime:
+#|            unchanged += 1
+#|            continue
+#|        tasks.append((rel, path, size, mtime, o[2] if o and o[3] == key else None, key, fp))
+#|    stats = {"files": len(files), "unchanged": unchanged, "removed": len(gone), "hash_same": 0, "parsed": 0,
+#|             "ok": 0, "skipped": 0, "errors": 0}
+#|    with con:
+#|        _delete(con, gone)
+#|    n = workers if workers is not None else (os.cpu_count() or 1)
+#|    t1 = time.perf_counter()
+#|    if n > 1 and len(tasks) >= min_parallel:
+#|        ctx = mp.get_context("spawn")
+#|        pool = ctx.Pool(n)
+#|        it = pool.imap_unordered(_work, tasks, chunksize=max(1, min(64, len(tasks) // (n * 8) or 1)))
+#|    else:
+#|        pool = None
+#|        it = map(_work, tasks)
+#|    try:
+#|        buf = []
+#|        for i, r in enumerate(it, 1):
+#|            buf.append(r)
+#|            if len(buf) >= batch:
+#|                _flush(con, buf, stats)
+#|                buf = []
+#|            if progress and i % 5000 == 0:
+#|                progress(i, len(tasks))
+#|        _flush(con, buf, stats)
+#|    finally:
+#|        if pool is not None:
+#|            pool.close()
+#|            pool.join()
+#|    t_parse = time.perf_counter() - t1
+#|    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+#|    agg = dict(con.execute("SELECT status, COUNT(*) FROM files GROUP BY status").fetchall())
+#|    enc = dict(con.execute("SELECT encoding, COUNT(*) FROM files GROUP BY encoding").fetchall())
+#|    counts = {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in _tables()}
+#|    con.close()
+#|    return stats | {"walk_s": round(t_walk, 2), "parse_load_s": round(t_parse, 2),
+#|                    "total_s": round(time.perf_counter() - t0, 2), "workers": n if pool is not None else 1,
+#|                    "by_status": agg, "encodings": {str(k): v for k, v in enc.items()}, "tables": counts,
+#|                    "not_filled_yet": list(LATER), "db_bytes": db.stat().st_size}
+#|
+#|
+#|def _flush(con, buf, stats):
+#|    if not buf:
+#|        return
+#|    with con:
+#|        same = [r for r in buf if r.get("same")]
+#|        con.executemany("UPDATE files SET size = ?, mtime = ? WHERE rel = ?",
+#|                        [(r["size"], r["mtime"], r["rel"]) for r in same])
+#|        stats["hash_same"] += len(same)
+#|        new = [r for r in buf if not r.get("same")]
+#|        _delete(con, [r["rel"] for r in new])
+#|        rows = {}
+#|        for r in new:
+#|            stats["parsed"] += 1
+#|            stats[{"ok": "ok", "skipped": "skipped", "error": "errors"}[r["status"]]] += 1
+#|            if r["status"] == "ok":
+#|                for t, row in _rows(r["rel"], json.loads(zlib.decompress(r["facts"]))):
+#|                    rows.setdefault(t, []).append(row)
+#|        con.executemany("INSERT INTO files VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+#|                        [(r["rel"], r["rel"].split("/", 1)[0] if "/" in r["rel"] else "", r["size"], r["mtime"],
+#|                          r["sha256"], r["bytes"], r["encoding"], r["status"], r.get("error") or r.get("why"),
+#|                          r["key"], r.get("facts")) for r in new])
+#|        for t, rs in rows.items():
+#|            con.executemany(f"INSERT INTO {t} VALUES(?,?,?,?,?)", rs)
+#|
+#|
+#|# ---------------------------------------------------------------- 읽기
+#|
+#|def results(db) -> dict:
+#|    """{rel: 파서 결과} — codeatoms.link가 받는 형식(연결은 M3)."""
+#|    con = sqlite3.connect(str(db))
+#|    out = {}
+#|    for rel, status, err, blob in con.execute("SELECT rel, status, error, facts FROM files ORDER BY rel"):
+#|        if status == "ok":
+#|            out[rel] = json.loads(zlib.decompress(blob))
+#|        elif status == "skipped":
+#|            out[rel] = {"skipped": err}
+#|        else:
+#|            out[rel] = {"error": err}
+#|    con.close()
+#|    return out
+#|
+#|
+#|def error_ledger(db) -> list[dict]:
+#|    con = sqlite3.connect(str(db))
+#|    rows = [{"rel": r, "encoding": e, "error": m} for r, e, m in
+#|            con.execute("SELECT rel, encoding, error FROM files WHERE status = 'error' ORDER BY rel")]
+#|    con.close()
+#|    return rows
+#|
+#|
+#|def digest(db, system: str | None = None) -> str:
+#|    """확보한 소스의 내용 지문: (경로, 내용 해시)를 정렬해 합친 SHA-256. 출처 장부에 적는다."""
+#|    con = sqlite3.connect(str(db))
+#|    q = "SELECT rel, sha256 FROM files" + (" WHERE system = ?" if system is not None else "") + " ORDER BY rel"
+#|    h = hashlib.sha256()
+#|    for rel, sha in con.execute(q, (system,) if system is not None else ()):
+#|        h.update(f"{rel}\0{sha}\n".encode())
+#|    con.close()
+#|    return h.hexdigest()
+#|
+#|
+#|__all__ = ["FACTS_VERSION", "TABLES", "decode", "normalize_newlines", "index_file", "build", "results", "rows",
+#|           "error_ledger", "digest", "profile_fingerprint", "connect", "walk"]
 #@FILE rulekit/guideline.py 873d7722988c3902e0ca38629145aa9102e2a38b03e31d6ebbd1648c96647afa
 #|"""Stage 1 ledger: every piece of the guideline text, its markers, and whether it was closed.
 #|
@@ -25180,7 +25997,7 @@ if __name__ == "__main__":
 #|
 #|def dumps(obj) -> str:
 #|    return json.dumps(obj, ensure_ascii=False, indent=1)
-#@FILE rulekit/mcp_server.py fd6e4acf41b994ea0173ad808e6e0e8b6a9bd81ccf176bf5b0baca72233e9bce
+#@FILE rulekit/mcp_server.py 43f23c0a5d5e664a2018379ed3d5470d52cd6d7fdcad74acea0775b033aa18b7
 #|"""MCP server over stdio (newline-delimited JSON-RPC 2.0), standard library only.
 #|
 #|Register in Qwen Code settings.json:
@@ -25211,6 +26028,15 @@ if __name__ == "__main__":
 #|    return {"name": name, "description": desc,
 #|            "inputSchema": {"type": "object", "properties": dict(props, background=B), "required": list(required)},
 #|            "_fn": fn}
+#|
+#|
+#|def _tree(args):
+#|    if args.get("tree") is not None:
+#|        return args["tree"]
+#|    if args.get("tree_file"):
+#|        from .cli import _load_rows
+#|        return _load_rows(args["tree_file"])
+#|    return None
 #|
 #|
 #|def _rows(args, key):
@@ -25271,17 +26097,34 @@ if __name__ == "__main__":
 #|          "batch=D:\\ssis-ubu-batch): 시스템마다 따로 잇고 DB는 함께 쓴다.",
 #|          {"root": S, "roots": SL, "include": SL, "exclude": SL}, [],
 #|          lambda w, a: api.code_scan(w, a.get("roots") or a.get("root"), a.get("include"), a.get("exclude"))),
+#|    _tool("code_index", "사실 색인(facts-1): 모든 소스 파일의 구문 사실을 sqlite 한 파일에 둔다. 바이트·파서 판·프로필이 바뀐 "
+#|          "파일만 다시 읽고 여러 작업자로 나눈다. 큰 트리는 background:true. roots는 code_scan과 같다. 읽지 못한 파일은 "
+#|          "errors(원인 포함)로 낸다.",
+#|          {"root": S, "roots": SL, "workers": I, "include": SL, "exclude": SL, "rehash": B}, [],
+#|          lambda w, a: api.code_index(w, a.get("roots") or a.get("root"), a.get("workers"), a.get("include"),
+#|                                      a.get("exclude"), a.get("rehash"))),
+#|    _tool("code_deps", "pom.xml을 읽어 사내 의존(artifactId가 GitLab 그룹 프로젝트 이름과 같은 것)과 확보 계획을 낸다. "
+#|          "group_projects: GitLab MCP 읽기 도구로 받은 그룹 프로젝트 목록(이름 또는 name·path). refs: {프로젝트: [태그·브랜치]}"
+#|          "(있으면 버전→참조 존재를 확인). 그룹 경로·버전→참조 규칙은 source.json의 dependencies.",
+#|          {"root": S, "roots": SL, "group_projects": {"type": "array"}, "refs": {"type": "object"}},
+#|          ["group_projects"],
+#|          lambda w, a: api.code_deps(w, a.get("roots") or a.get("root"), a["group_projects"], a.get("refs"))),
 #|    _tool("code_db_source_put", "SQL이 부르는데 소스 파일이 없는 함수·프로시저(code_scan 결과 db_objects_without_source)의 원문을 "
 #|          "오라클 MCP로 읽기 전용 조회(SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE WHERE NAME IN (...) ORDER BY "
 #|          "OWNER, NAME, TYPE, LINE)한 행을 저장한다. 조회 시각·조회문 필수. 다음 code_scan이 '@db/' 파일로 읽는다.",
 #|          {"rows": OBJ_LIST, "file": S, "queried_at": S, "query": S}, ["queried_at"],
 #|          lambda w, a: api.code_db_source_put(w, _rows(a, "rows"), a["queried_at"], a.get("query", ""))),
 #|    _tool("code_source_put", "GitLab MCP의 읽기 도구(파일 내용 조회)로 가져온 소스 파일을 커밋 SHA별 캐시에 둔다. 각 항목 {path, "
-#|          "content | content_base64}. 결과의 root로 code_scan한다. 로컬 클론이 있으면 이 도구 대신 클론을 스캔한다.",
-#|          {"files": OBJ_LIST, "file": S, "repo": S, "commit_sha": S, "ref": S, "fetched_at": S},
-#|          ["repo", "commit_sha", "fetched_at"],
+#|          "content_base64(파일 API가 준 base64 그대로) | content}. tree: 같은 커밋의 트리 조회 결과(각 항목 path·name·type·mode·id, "
+#|          "재귀 또는 쪽을 모두 합친 것), root_tree_sha·root_tree_sha_check: 커밋의 tree SHA를 따로 두 번 조회한 값. 파일 바이트의 "
+#|          "git blob SHA가 검증된 트리의 SHA와 다르면 받지 않는다. 결과의 root로 code_scan한다. 로컬 클론이 있으면 이 도구 대신 "
+#|          "클론을 스캔한다.",
+#|          {"files": OBJ_LIST, "file": S, "repo": S, "commit_sha": S, "ref": S, "fetched_at": S, "tree": OBJ_LIST,
+#|           "tree_file": S, "root_tree_sha": S, "root_tree_sha_check": S},
+#|          ["repo", "commit_sha", "fetched_at", "root_tree_sha", "root_tree_sha_check"],
 #|          lambda w, a: api.code_source_put(w, _rows(a, "files"), a["repo"], a["commit_sha"], a.get("ref", ""),
-#|                                           a["fetched_at"])),
+#|                                           a["fetched_at"], _tree(a), a["root_tree_sha"],
+#|                                           a["root_tree_sha_check"])),
 #|    _tool("code_scope", "규칙화 범위: 지정 진입점과, 용어·컬럼·테이블을 읽고 쓰는 코드에서 역추적한 진입점의 합집합 아래 원자. "
 #|          "지정했으나 못 찾은 것, 역추적됐으나 지정하지 않은 진입점을 함께 낸다.",
 #|          {"entries": SL, "entries_file": S, "terms": SL, "columns": SL, "tables": SL, "all_terms": B, "all_code": B,
@@ -25323,6 +26166,9 @@ if __name__ == "__main__":
 #|_CLI = {
 #|    "code_scan": lambda a: sum((["--root", x] for x in (a.get("roots") or [a.get("root") or ""])), ["code", "scan"]) + sum((["--include", x] for x in a.get("include") or []), [])
 #|    + sum((["--exclude", x] for x in a.get("exclude") or []), []),
+#|    "code_index": lambda a: sum((["--root", x] for x in (a.get("roots") or [a.get("root") or ""])), ["code", "index"])
+#|    + (["--workers", str(a["workers"])] if a.get("workers") else []) + sum((["--include", x] for x in a.get("include") or []), [])
+#|    + sum((["--exclude", x] for x in a.get("exclude") or []), []) + (["--rehash"] if a.get("rehash") else []),
 #|    "compare_run": lambda a: ["compare", "run"] + (["--allow-incomplete"] if a.get("allow_incomplete") else []),
 #|    "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]
 #|    + (["--previous-work", a["previous_work"]] if a.get("previous_work") else [])
@@ -26944,7 +27790,7 @@ if __name__ == "__main__":
 #|    }
 #|    store.write_json(store.path(work, "code_scope"), result)
 #|    return result
-#@FILE rulekit/store.py e75199948637a3c20ab9d63529db5180034bafa31859212e732a7f3a5386a07b
+#@FILE rulekit/store.py 0caa963875963631d8e8e905a78eef0a5e26cf7e022430ed1459998a88040dc7
 #|"""Work folder, JSON/JSONL files and fingerprints shared by every rulekit step.
 #|
 #|Every step reads and writes plain UTF-8 JSON in one work folder so that Qwen Code, the person and later
@@ -26975,6 +27821,8 @@ if __name__ == "__main__":
 #|    "code_cache": "code/cache",
 #|    "code_db_source": "code/db_source",
 #|    "code_source_cache": "code/source_cache",
+#|    "code_facts": "code/facts.sqlite",
+#|    "code_deps": "code/deps_plan.json",
 #|    "code_scope": "code/scope.json",
 #|    "code_rules": "code/rules.jsonl",
 #|    "boundary": "config/boundary.json",
@@ -27594,7 +28442,7 @@ if __name__ == "__main__":
 #|            obj[name] = value
 #|        else:
 #|            obj = obj[name]
-#@FILE skills/rule-audit/SKILL.md da1dfcdd4e83521f36f83a3c4ded34ef2ee4308365aaaf3918048a27a849ee19
+#@FILE skills/rule-audit/SKILL.md 8ef9975f38896a29100559c1f671ba6c5bfeb40e8dd20a9533b44a800d0cfca9
 #|---
 #|name: rule-audit
 #|description: 복지 사업안내(지침) PDF와 업무 시스템 소스를 같은 용어·같은 형식의 규칙으로 만들고 대조해 미구현·오구현 후보를 찾는다. 지침 규칙 도출(1단계), 소스 규칙 도출(2단계), 대조·보고(3단계), 용어 통일, 연계 시스템 몫 제외, 기준값 오라클 조회 때 사용한다.
@@ -27726,7 +28574,9 @@ if __name__ == "__main__":
 #|
 #|## 3. 2단계: 소스 규칙
 #|
-#|0. 소스가 어디 있는지: 작업 공간에 내려받은 소스가 있으면 그 폴더를 쓴다. 없거나 사람이 특정 커밋을 지정하면 `gitlab` MCP의 **읽기 도구만**으로 파일을 읽어(저장소 `git.ssis.or.kr/sys/ssis`, `source.json`) `{"path", "content"}` 행으로 저장하고 `RK code source-put --from <파일> --repo sys/ssis --commit <읽은 커밋 SHA> --fetched-at <시각>`. 결과의 `root`가 그 커밋의 소스 폴더다. 커밋을 섞지 않는다.
+#|0. 소스가 어디 있는지: 작업 공간에 내려받은 소스가 있으면 그 폴더를 쓴다. 없거나 사람이 특정 커밋을 지정하면 `gitlab` MCP의 **읽기 도구만**으로 파일을 읽어(저장소 `git.ssis.or.kr/sys/ssis`, `source.json`) `{"path", "content_base64" | "content"}` 행으로 저장한다. 같은 커밋의 트리 목록(재귀, 쪽을 모두 합침, 각 항목 path·name·type·mode·id)과, 커밋의 tree SHA를 **따로 두 번** 조회한 값도 저장한 뒤 `RK code source-put --from <파일> --repo sys/ssis --commit <읽은 커밋 SHA> --fetched-at <시각> --tree <트리 파일> --root-tree-sha <첫 값> --root-tree-sha-check <두 번째 값>`. 파일 바이트의 git blob SHA가 검증된 트리의 SHA와 다르면 받지 않는다(`refused`). 결과의 `root`가 그 커밋의 소스 폴더다. 커밋을 섞지 않는다.
+#|   - 사내 framework jar: `RK code deps --root <소스 최상위> --group-projects <그룹 프로젝트 목록 파일>`(목록은 `gitlab` MCP 읽기 도구로 `source.json`의 `dependencies.gitlab_group` 그룹을 조회). `internal`의 `status: needed` 항목은 그 `project`·`ref`로 위와 같이 읽는다. `version_unverified`·`near_names`·`unresolved_properties`·`pom_errors`는 보고한다. 그룹 경로가 비어 있으면 사람에게 묻는다.
+#|   - 사실 색인: `RK job start -- code index --root online=… --root batch=…`(바뀐 파일만 다시 읽음). `errors`(읽지 못한 파일과 원인)는 보고한다.
 #|1. 전체 소스 원자 장부: `RK job start -- code scan --root online=C:\SSISFrameStudio\workspace\ssis-ubu-online --root batch=C:\SSISFrameStudio\workspace\ssis-ubu-batch` (바뀐 파일만 다시 읽는다). 소스 폴더가 하나면 `--root <소스 최상위>` 하나만 준다. 결과의 `errors`가 0이 아니면 그 파일을 보고한다.
 #|   - 온라인과 배치는 따로 이어진다. 두 시스템에 같은 이름이 있으면 노드 이름 뒤에 `@online`·`@batch`가 붙는다(`java:CommonDao.select@batch`). 진입점을 줄 때 파일은 `online/…`·`batch/…`로 시작한다.
 #|   - 화면은 컴파일된 `*.clx.js`가 화면 진입점(`screen:online/src/main/webapp/ui/…/X.clx.js`)이다. `util.submit.send(app, "서브미션", …)`의 서브미션 이름 → `submission.action`의 URL → 컨트롤러 `@RequestMapping`, 공통 JS 객체 메서드(`util.submit.send`), 이름으로 넘긴 콜백·리스너 함수까지 도구가 잇는다. 공통 객체가 정의된 파일(`cpr-lib/user-modules.js`나 공통 JS)이 소스 폴더에 없으면 그 호출은 `calls_to_library_types`로만 세어진다. 그 수가 크면 공통 JS 위치를 사람에게 묻는다.
@@ -54852,7 +55702,506 @@ if __name__ == "__main__":
 #|  }
 #| ]
 #|}
-#@FILE tests/test_code_atoms.py 203ec3e5d5e572a3c5627fc5756c6017b81574e161487cdcb56cc67732cfe19d
+#@FILE tests/scale/__init__.py 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b
+#|
+#@FILE tests/scale/measure.py 12933f5e9ec76282e0e97d198819091b39f559ccc2485a5f7619c1c71498c825
+#|"""사실 색인 규모 실측(설계도 §15 목표 대조). 사람·개발자용, 시험 묶음에 들지 않는다.
+#|
+#|    python -X utf8 -m tests.scale.measure <작업 폴더> <시스템당 업무 단위 수> [작업자 수]
+#|
+#|시스템 두 개(online·batch)를 합성해 전체 색인 → 변경 없음 재실행 → 1% 변경 재실행 시간을 잰다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|import os
+#|import sys
+#|import time
+#|from pathlib import Path
+#|
+#|from rulekit import facts as F
+#|from tests.scale import synth
+#|
+#|
+#|def _peak_mb():
+#|    try:
+#|        import resource
+#|        r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+#|        c = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+#|        return {"self_mb": round(r / 1024, 1), "children_max_mb": round(c / 1024, 1)}
+#|    except ImportError:
+#|        return None
+#|
+#|
+#|def main(work, units, workers=None):
+#|    work = Path(work)
+#|    src = work / "src"
+#|    roots = {}
+#|    t0 = time.perf_counter()
+#|    n = 0
+#|    for i, sysname in enumerate(("online", "batch")):
+#|        root = src / sysname
+#|        if not root.exists():
+#|            n += synth.generate(root, units, seed=i)
+#|        roots[sysname] = root
+#|    roots = [f"{k}={v}" for k, v in roots.items()]
+#|    gen = time.perf_counter() - t0
+#|    db = work / "facts.sqlite"
+#|    for p in work.glob("facts.sqlite*"):
+#|        p.unlink()
+#|    t = time.perf_counter()
+#|    a = F.build(roots, db, workers=workers)
+#|    full = time.perf_counter() - t
+#|    t = time.perf_counter()
+#|    b = F.build(roots, db, workers=workers)
+#|    noop = time.perf_counter() - t
+#|    files = sorted(p for p in (src / "online").rglob("*Service.java"))
+#|    k = max(1, a["files"] // 100)                       # 전체 파일의 약 1%
+#|    for p in files[:k]:
+#|        p.write_bytes(p.read_bytes() + b"\n// changed\n")
+#|    t = time.perf_counter()
+#|    c = F.build(roots, db, workers=workers)
+#|    inc = time.perf_counter() - t
+#|    size = sum(p.stat().st_size for p in work.glob("facts.sqlite*"))
+#|    out = {"files": a["files"], "generated_now": n, "generate_s": round(gen, 1), "workers": a["workers"],
+#|           "full_s": round(full, 1), "noop_s": round(noop, 1), "changed": k, "incremental_s": round(inc, 1),
+#|           "by_status": a["by_status"], "tables": a["tables"], "db_mb": round(size / 2**20, 1),
+#|           "peak": _peak_mb(), "cpus": os.cpu_count(), "noop_parsed": b["parsed"], "inc_parsed": c["parsed"]}
+#|    print(json.dumps(out, ensure_ascii=False, indent=1))
+#|    return out
+#|
+#|
+#|if __name__ == "__main__":
+#|    main(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else None)
+#@FILE tests/scale/synth.py 998c3d5e0ba298d7222a862c39b5be5f0e24f74d9110c32ebfa22635629fc53e
+#|"""합성 소스 생성기(설계도 §18 M2 규모 실측용). 이름·구조는 모두 합성이고 사내 소스를 본뜨지 않는다.
+#|
+#|업무 단위 하나 = 화면(.clx)·화면 스크립트(.js)·컨트롤러·서비스·VO(.java)·매퍼(.xml) 6개 파일.
+#|크기는 실제 업무 소스에 흔한 수준(서비스 수백 줄, VO 수십 필드)으로 둔다. 일부는 CP949·CRLF로 저장하고,
+#|깨진 파일 하나를 둬 오류 장부를 거치게 한다.
+#|
+#|    python -X utf8 -m tests.scale.synth <폴더> <업무 단위 수> [씨앗]
+#|"""
+#|from __future__ import annotations
+#|
+#|import random
+#|import sys
+#|from pathlib import Path
+#|
+#|FIELDS = ["applId", "age", "incomeAmt", "propertyAmt", "hhldCnt", "payYn", "invStat", "bizCd", "yearCd", "rgnCd",
+#|          "dsblYn", "sngPrntYn", "applDt", "decideDt", "stopRsnCd", "bankCd", "acntNo", "addrCd", "telNo", "remark"]
+#|
+#|
+#|def _col(f):
+#|    return "".join("_" + c if c.isupper() else c.upper() for c in f)
+#|
+#|
+#|def clx(u, n_btn):
+#|    btns = "\n".join(f"""  <cl:button id="btn{u}{i}" value="처리{i}">
+#|    <cl:listener name="click" handler="on{u}Btn{i}Click"/>
+#|  </cl:button>""" for i in range(n_btn))
+#|    subs = "\n".join(f"""  <cl:submission id="sub{u}{i}" action="/{u.lower()}/op{i}.do" mediaType="application/json">
+#|    <cl:requestData dataid="dm{u}"/>
+#|  </cl:submission>""" for i in range(n_btn))
+#|    cols = "\n".join(f'    <cl:column name="{f}"/>' for f in FIELDS)
+#|    grid = "\n".join(f'    <cl:gridColumn colIndex="{i}" width="100" text="{f}"/>' for i, f in enumerate(FIELDS))
+#|    return f"""<cl:screen xmlns:cl="urn:welfare-audit:fixture:clx">
+#|  <cl:dataMap id="dm{u}">
+#|{cols}
+#|  </cl:dataMap>
+#|  <cl:dataSet id="ds{u}List">
+#|{cols}
+#|  </cl:dataSet>
+#|{subs}
+#|  <cl:grid id="grd{u}">
+#|{grid}
+#|  </cl:grid>
+#|{btns}
+#|</cl:screen>
+#|"""
+#|
+#|
+#|def js(u, n_btn, rnd):
+#|    out = []
+#|    for i in range(n_btn):
+#|        lim = rnd.choice([18, 19, 60, 65, 70])
+#|        out.append(f"""function on{u}Btn{i}Click(e) {{
+#|    var dm = app.lookup("dm{u}");
+#|    if (dm.getValue("age") < {lim}) {{
+#|        app.alert("대상 아님");
+#|        return;
+#|    }}
+#|    if (dm.getValue("payYn") == "Y" && dm.getValue("invStat") != "09") {{
+#|        app.lookup("sub{u}{i}").send();
+#|    }} else {{
+#|        app.lookup("sub{u}{i}").send();
+#|    }}
+#|}}
+#|""")
+#|    return "\n".join(out)
+#|
+#|
+#|def controller(u, pkg, n_btn):
+#|    ms = "\n".join(f"""    @RequestMapping("/{u.lower()}/op{i}.do")
+#|    public Map<String, Object> op{i}(@RequestBody Map<String, Object> param) {{
+#|        Map<String, Object> result = new HashMap<>();
+#|        result.put("rows", service.op{i}(param));
+#|        return result;
+#|    }}
+#|""" for i in range(n_btn))
+#|    return f"""package {pkg}.web;
+#|
+#|import java.util.HashMap;
+#|import java.util.Map;
+#|import {pkg}.service.{u}Service;
+#|
+#|@Controller
+#|public class {u}Controller {{
+#|    @Autowired
+#|    private {u}Service service;
+#|
+#|{ms}}}
+#|"""
+#|
+#|
+#|def service(u, pkg, n_btn, rnd):
+#|    ms = []
+#|    for i in range(n_btn):
+#|        a, b = rnd.choice([(65, 70), (60, 65), (18, 30)])
+#|        kind = rnd.choice(["update", "insert", "update", "delete"])
+#|        ms.append(f"""    public Object op{i}(Map<String, Object> param) {{
+#|        int age = Integer.parseInt(String.valueOf(param.get("age")));
+#|        long income = Long.parseLong(String.valueOf(param.get("incomeAmt")));
+#|        String pay = (String) param.get("payYn");
+#|        if (age < {a}) {{
+#|            throw new IllegalArgumentException("연령 미달");
+#|        }}
+#|        if ("Y".equals(pay) && income <= {rnd.randint(1, 9) * 100000}L) {{
+#|            param.put("stopRsnCd", "01");
+#|        }} else if (age >= {b}) {{
+#|            param.put("stopRsnCd", "02");
+#|        }}
+#|        for (int k = 0; k < 3; k++) {{
+#|            if (k == 2 && "N".equals(param.get("dsblYn"))) {{
+#|                break;
+#|            }}
+#|        }}
+#|        Object row = commonDao.selectOne("{u}Mapper.find{i}", param);
+#|        if (row == null) {{
+#|            return commonDao.{kind}("{u}Mapper.{kind}{i}", param);
+#|        }}
+#|        return commonDao.selectList("{u}Mapper.list{i}", param);
+#|    }}
+#|""")
+#|    helpers = "\n".join(f"""    private boolean check{j}(Map<String, Object> p) {{
+#|        Object v = p.get("{rnd.choice(FIELDS)}");
+#|        return v != null && !"".equals(v) && String.valueOf(v).length() > {j};
+#|    }}
+#|""" for j in range(4))
+#|    return f"""package {pkg}.service;
+#|
+#|import java.util.Map;
+#|
+#|/**
+#| * {u} 업무 서비스(합성).
+#| */
+#|@Service
+#|public class {u}Service {{
+#|    @Autowired
+#|    private CommonDao commonDao;
+#|
+#|{chr(10).join(ms)}
+#|{helpers}}}
+#|"""
+#|
+#|
+#|def vo(u, pkg):
+#|    fs = "\n".join(f"    private String {f};" for f in FIELDS)
+#|    gs = "\n".join(f"""    public String get{f[0].upper() + f[1:]}() {{
+#|        return {f};
+#|    }}
+#|
+#|    public void set{f[0].upper() + f[1:]}(String {f}) {{
+#|        this.{f} = {f};
+#|    }}
+#|""" for f in FIELDS)
+#|    return f"""package {pkg}.vo;
+#|
+#|public class {u}VO {{
+#|{fs}
+#|
+#|{gs}}}
+#|"""
+#|
+#|
+#|def mapper(u, n_btn, rnd):
+#|    cols = ", ".join(_col(f) for f in FIELDS)
+#|    tbl = f"T_{u.upper()}"
+#|    st = []
+#|    for i in range(n_btn):
+#|        st.append(f"""  <select id="find{i}" resultType="map">
+#|    SELECT <include refid="cols"/> FROM {tbl}
+#|    WHERE APPL_ID = #{{applId}}
+#|      AND AGE >= {rnd.choice([60, 65, 70])}
+#|    <if test="yearCd != null">
+#|      AND YEAR_CD = #{{yearCd}}
+#|    </if>
+#|  </select>
+#|  <select id="list{i}" resultType="map">
+#|    SELECT <include refid="cols"/> FROM {tbl} A
+#|    WHERE A.BIZ_CD = #{{bizCd}} AND NVL(A.PAY_YN, 'N') = 'Y' AND A.INCOME_AMT &lt;= #{{incomeAmt}}
+#|    ORDER BY A.APPL_ID
+#|  </select>
+#|  <update id="update{i}">
+#|    UPDATE {tbl} SET PAY_YN = 'Y', DECIDE_DT = SYSDATE WHERE APPL_ID = #{{applId}} AND INV_STAT = 'Y'
+#|  </update>
+#|  <insert id="insert{i}">
+#|    INSERT INTO {tbl} (APPL_ID, PAY_YN, INV_STAT) VALUES (#{{applId}}, 'N', '01')
+#|  </insert>
+#|  <delete id="delete{i}">
+#|    DELETE FROM {tbl} WHERE APPL_ID = #{{applId}} AND PAY_YN = 'N'
+#|  </delete>""")
+#|    body = "\n".join(st)
+#|    return f"""<?xml version="1.0" encoding="UTF-8"?>
+#|<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+#|<mapper namespace="{u}Mapper">
+#|  <sql id="cols">{cols}</sql>
+#|{body}
+#|</mapper>
+#|"""
+#|
+#|
+#|def generate(root, units: int, seed: int = 0) -> int:
+#|    """업무 단위 units개(파일 6×units, 깨진 파일 1개 더). 만든 파일 수를 돌려준다."""
+#|    root = Path(root)
+#|    rnd = random.Random(seed)
+#|    n = 0
+#|    for k in range(units):
+#|        u = f"Biz{k:05d}"
+#|        mod = f"m{k // 500:03d}"
+#|        pkg = f"org.example.app.{mod}"
+#|        nb = rnd.randint(1, 3)
+#|        jroot = root / "src/main/java/org/example/app" / mod
+#|        files = {
+#|            root / "ui" / mod / f"{u}.clx": clx(u, nb),
+#|            root / "ui" / mod / f"{u}.js": js(u, nb, rnd),
+#|            jroot / "web" / f"{u}Controller.java": controller(u, pkg, nb),
+#|            jroot / "service" / f"{u}Service.java": service(u, pkg, nb, rnd),
+#|            jroot / "vo" / f"{u}VO.java": vo(u, pkg),
+#|            root / "src/main/resources/mapper" / mod / f"{u}Mapper.xml": mapper(u, nb, rnd),
+#|        }
+#|        cp949 = k % 20 == 3
+#|        crlf = k % 7 == 0
+#|        for p, text in files.items():
+#|            p.parent.mkdir(parents=True, exist_ok=True)
+#|            if crlf:
+#|                text = text.replace("\n", "\r\n")
+#|            enc = "cp949" if cp949 and p.suffix in (".java", ".js") else "utf-8"
+#|            p.write_bytes(text.encode(enc))
+#|            n += 1
+#|    if units >= 3:
+#|        p = root / "src/main/java/org/example/app/Broken.java"
+#|        p.parent.mkdir(parents=True, exist_ok=True)
+#|        p.write_bytes(b"class Broken { // \x80\xff\xfe\x81 }\n")
+#|        n += 1
+#|    return n
+#|
+#|
+#|if __name__ == "__main__":
+#|    print(generate(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 0))
+#@FILE tests/test_acquire.py 2dab7616fbf3b6bbc72a343b4326dd3aad81d1296ccf9ea66c43b01a84c38980
+#|"""소스 확보(설계도 §9.1, M2): pom 좌표, 사내·외부 구분, 확보 계획, GitLab MCP 읽기 검증."""
+#|import base64
+#|import json
+#|import shutil
+#|import subprocess
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import acquire as A
+#|from rulekit import api
+#|
+#|POM = """<?xml version="1.0"?>
+#|<project xmlns="http://maven.apache.org/POM/4.0.0">
+#|  <modelVersion>4.0.0</modelVersion>
+#|  {parent}
+#|  <artifactId>{aid}</artifactId>
+#|  {extra}
+#|</project>"""
+#|
+#|
+#|def pom(aid, parent="", extra=""):
+#|    return POM.format(aid=aid, parent=parent, extra=extra)
+#|
+#|
+#|ROOT_POM = pom("app-parent", extra="""
+#|  <groupId>org.example</groupId><version>2.1.0</version><packaging>pom</packaging>
+#|  <properties><fw.version>3.4.0</fw.version><fw.group>org.example.fw</fw.group></properties>
+#|  <modules><module>app-web</module><module>app-batch</module></modules>
+#|  <dependencyManagement><dependencies>
+#|    <dependency><groupId>${fw.group}</groupId><artifactId>fw-core</artifactId><version>${fw.version}</version></dependency>
+#|    <dependency><groupId>org.lib</groupId><artifactId>lib-json</artifactId><version>9.9</version></dependency>
+#|  </dependencies></dependencyManagement>""")
+#|WEB_POM = pom("app-web", parent="<parent><groupId>org.example</groupId><artifactId>app-parent</artifactId>"
+#|              "<version>2.1.0</version></parent>", extra="""
+#|  <dependencies>
+#|    <dependency><groupId>org.example.fw</groupId><artifactId>fw-core</artifactId></dependency>
+#|    <dependency><groupId>org.example.fw</groupId><artifactId>fw-ui</artifactId><version>${project.version}</version></dependency>
+#|    <dependency><groupId>org.lib</groupId><artifactId>lib-json</artifactId></dependency>
+#|    <dependency><groupId>org.example</groupId><artifactId>app-batch</artifactId><version>${project.version}</version></dependency>
+#|    <dependency><groupId>org.lib</groupId><artifactId>Fw-Mail</artifactId><version>${missing.prop}</version></dependency>
+#|  </dependencies>""")
+#|BATCH_POM = pom("app-batch", parent="<parent><groupId>org.example</groupId><artifactId>app-parent</artifactId>"
+#|                "<version>2.1.0</version></parent>")
+#|FW_UI_POM = pom("fw-ui", extra="<groupId>org.example.fw</groupId><version>2.0.0</version>")
+#|PROFILE = {"gitlab_group": "grp/sub", "version_ref": {"templates": ["{artifactId}-{version}", "v{version}"]}}
+#|GROUP = ["fw-core", "fw-ui", "fw-mail"]
+#|
+#|
+#|class PomTest(unittest.TestCase):
+#|    def setUp(self):
+#|        self.tmp = Path(tempfile.mkdtemp(prefix="rka-"))
+#|        for rel, text in {"ws/app/pom.xml": ROOT_POM, "ws/app/app-web/pom.xml": WEB_POM,
+#|                          "ws/app/app-batch/pom.xml": BATCH_POM, "ws/fw-ui/pom.xml": FW_UI_POM,
+#|                          "ws/app/app-web/target/pom.xml": "<junk"}.items():
+#|            p = self.tmp / rel
+#|            p.parent.mkdir(parents=True, exist_ok=True)
+#|            p.write_text(text, encoding="utf-8")
+#|        self.pm = A.read_workspace([("", self.tmp / "ws")])
+#|
+#|    def tearDown(self):
+#|        shutil.rmtree(self.tmp, ignore_errors=True)
+#|
+#|    def test_properties_parent_and_management(self):
+#|        web = self.pm.resolved["app/app-web/pom.xml"]
+#|        self.assertEqual((web["groupId"], web["version"]), ("org.example", "2.1.0"))     # parent에서 물려받음
+#|        deps = {d["artifactId"]: d for d in web["dependencies"]}
+#|        self.assertEqual(deps["fw-core"]["version"], "3.4.0")                             # 관리 버전 + 속성 치환
+#|        self.assertEqual(deps["fw-core"]["version_from"], "dependencyManagement")
+#|        self.assertEqual(deps["fw-ui"]["version"], "2.1.0")                               # ${project.version}
+#|        self.assertEqual(web["unresolved_properties"], ["missing.prop"])
+#|        self.assertEqual(self.pm.errors, [])                                              # target/ 은 읽지 않음
+#|        self.assertIn("app/app-batch/pom.xml", web["modules"] + self.pm.resolved["app/pom.xml"]["modules"])
+#|
+#|    def test_plan(self):
+#|        pl = A.plan(self.pm, GROUP, PROFILE, refs={"fw-core": ["fw-core-3.4.0", "main"]})
+#|        it = {i["artifactId"]: i for i in pl["internal"]}
+#|        self.assertEqual(set(it), {"fw-core", "fw-ui"})                 # 작업 공간 자신의 모듈(app-batch)은 의존 아님
+#|        self.assertEqual((it["fw-core"]["status"], it["fw-core"]["ref"], it["fw-core"]["version_unverified"]),
+#|                         ("needed", "fw-core-3.4.0", False))
+#|        self.assertEqual(it["fw-core"]["project"], "grp/sub/fw-core")
+#|        self.assertEqual((it["fw-ui"]["status"], it["fw-ui"]["version_mismatch"]), ("present", True))
+#|        self.assertEqual([e["artifactId"] for e in pl["external"]], ["Fw-Mail", "lib-json"])
+#|        self.assertEqual(pl["near_names"][0]["project"], "fw-mail")      # 대소문자만 다른 이름은 사람 확인
+#|        # 참조 목록을 받지 않으면 첫 후보를 쓰되 확인되지 않음으로 둔다
+#|        pl2 = A.plan(self.pm, GROUP, PROFILE)
+#|        self.assertTrue({i["artifactId"]: i for i in pl2["internal"]}["fw-core"]["version_unverified"])
+#|        with self.assertRaises(A.AcquireError):
+#|            A.plan(self.pm, GROUP, {})                                   # 그룹 경로는 프로필 값(코드에 없음)
+#|
+#|    def test_api_reads_profile_from_source_config(self):
+#|        from rulekit import api
+#|        kit = self.tmp / "kit" / "skills" / "rule-audit"
+#|        kit.mkdir(parents=True)
+#|        (kit / "source.json").write_text(json.dumps({"dependencies": PROFILE}), encoding="utf-8")
+#|        work = self.tmp / "w"
+#|        r = api.code_deps(work, str(self.tmp / "ws"), [{"path": "grp/sub/fw-core"}, "fw-ui", "fw-mail"],
+#|                          kit_root=self.tmp / "kit")
+#|        self.assertTrue(r["ok"], r)
+#|        self.assertEqual(r["counts"]["internal"], 2)
+#|        self.assertTrue(Path(r["file"]).exists())
+#|        (kit / "source.json").write_text("{}", encoding="utf-8")       # 그룹 경로가 설정에 없으면 거절
+#|        self.assertFalse(api.code_deps(work, str(self.tmp / "ws"), GROUP, kit_root=self.tmp / "kit")["ok"])
+#|        self.assertFalse(api.code_deps(work, str(self.tmp / "ws"), [], kit_root=self.tmp / "kit")["ok"])
+#|
+#|    def test_snapshot_and_no_rule(self):
+#|        self.assertTrue(A._ref_for("1.0-SNAPSHOT", "x", PROFILE["version_ref"], None)["version_unverified"])
+#|        self.assertIsNone(A._ref_for("1.0", "x", {}, None)["ref"])
+#|
+#|
+#|def _git(*args, cwd=None, data=None):
+#|    return subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, check=True).stdout
+#|
+#|
+#|@unittest.skipUnless(shutil.which("git"), "git 없음")
+#|class GitHashTest(unittest.TestCase):
+#|    """blob·tree 해시를 git 자신이 만든 값과 대조한다."""
+#|
+#|    def setUp(self):
+#|        self.tmp = Path(tempfile.mkdtemp(prefix="rkg-"))
+#|        _git("init", "-q", str(self.tmp))
+#|        files = {"a.txt": b"hello\n", "dir/b.java": "class B {} // 한글\r\n".encode("cp949"),
+#|                 "dir/sub/c.xml": b"<x/>", "dir-x": b"same prefix", "e": b""}
+#|        for rel, data in files.items():
+#|            p = self.tmp / rel
+#|            p.parent.mkdir(parents=True, exist_ok=True)
+#|            p.write_bytes(data)
+#|        self.files = files
+#|        _git("-c", "core.autocrlf=false", "add", "-A", cwd=self.tmp)
+#|        self.root = _git("write-tree", cwd=self.tmp).decode().strip()
+#|        listing = _git("ls-tree", "-r", "-t", self.root, cwd=self.tmp).decode().splitlines()
+#|        self.items = []
+#|        for ln in listing:
+#|            meta, path = ln.split("\t", 1)
+#|            mode, typ, sha = meta.split()
+#|            self.items.append({"path": path, "name": path.rsplit("/", 1)[-1], "type": typ,
+#|                               "mode": "040000" if typ == "tree" else mode, "id": sha})   # GitLab 표기
+#|
+#|    def tearDown(self):
+#|        shutil.rmtree(self.tmp, ignore_errors=True)
+#|
+#|    def test_blob_and_tree(self):
+#|        for rel, data in self.files.items():
+#|            self.assertEqual(A.blob_sha(data), _git("hash-object", "--stdin", data=data).decode().strip(), rel)
+#|        v = A.verify_listing(self.items, self.root, self.root)
+#|        self.assertEqual(v["rejected"], [])
+#|        self.assertEqual(set(v["blobs"]), set(self.files))
+#|
+#|    def test_swapped_path_sha_rejected(self):
+#|        items = [dict(i) for i in self.items]
+#|        a = next(i for i in items if i["path"] == "dir/b.java")
+#|        b = next(i for i in items if i["path"] == "dir/sub/c.xml")
+#|        a["id"], b["id"] = b["id"], a["id"]
+#|        v = A.verify_listing(items, self.root, self.root)
+#|        self.assertNotIn("dir/b.java", v["blobs"])
+#|        self.assertNotIn("dir/sub/c.xml", v["blobs"])
+#|        self.assertIn("a.txt", v["blobs"])                    # 다른 디렉터리는 그대로
+#|        with self.assertRaises(A.AcquireError):
+#|            A.verify_listing(self.items, self.root, "0" * 40)   # 루트를 두 번 조회한 값이 다름
+#|
+#|    def test_missing_item_rejects_dir(self):
+#|        items = [i for i in self.items if i["path"] != "dir/b.java"]     # 쪽 하나가 빠진 트리 조회
+#|        v = A.verify_listing(items, self.root, self.root)
+#|        self.assertEqual({r["dir"] for r in v["rejected"]}, {"dir", "dir/sub"})   # 그 디렉터리와 그 아래가 떨어짐
+#|        self.assertEqual(set(v["blobs"]), {"a.txt", "dir-x", "e"})
+#|
+#|    def test_accept(self):
+#|        v = A.verify_listing(self.items, self.root, self.root)["blobs"]
+#|        raw = self.files["dir/b.java"]
+#|        data, why = A.accept({"path": "dir/b.java", "content_base64": base64.b64encode(raw).decode()}, v)
+#|        self.assertEqual((data, why), (raw, None))
+#|        data, why = A.accept({"path": "dir/b.java", "content": raw.decode("cp949")}, v)   # 글자로 바꿔 받으면 바이트가 다름
+#|        self.assertIsNone(data)
+#|        self.assertIn("blob SHA 불일치", why)
+#|        self.assertIn("검증된 트리", A.accept({"path": "nope", "content": "x"}, v)[1])
+#|
+#|    def test_source_put_requires_verified_tree(self):
+#|        work = self.tmp / "w"
+#|        raw = self.files["a.txt"]
+#|        files = [{"path": "a.txt", "content_base64": base64.b64encode(raw).decode()},
+#|                 {"path": "dir/b.java", "content": "바뀐 내용"}]
+#|        res = api.code_source_put(work, files, "grp/sub/app", "a1b2c3d4e5f6a7b8", "main", "2026-12-11T15:00:00+09:00",
+#|                                  tree=self.items, root_tree_sha=self.root, root_tree_sha_check=self.root)
+#|        self.assertEqual(res["written"], 1)
+#|        self.assertEqual([r["path"] for r in res["refused"]], ["dir/b.java"])
+#|        res = api.code_source_put(work, files[:1], "grp/sub/app", "a1b2c3d4e5f6a7b8", "main", "t")
+#|        self.assertFalse(res["ok"])                            # 트리 검증 없이는 받지 않는다
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_code_atoms.py 80a0bc1c51669438eae304328dbef4c7adf37b5636cfa6322acc402dce878d7a
 #|"""Code atom regressions from the review of 39f41d8 (C2, M3): what the scanner reads from Java, mapper XML,
 #|PL/SQL and batch XML, and that the facts it records let a rule cite them."""
 #|from __future__ import annotations
@@ -55241,13 +56590,25 @@ if __name__ == "__main__":
 #|    """Files read through the GitLab MCP are kept by commit; bad paths are refused."""
 #|
 #|    def test_cache_by_commit(self):
+#|        from rulekit import acquire as A
 #|        tmp = Path(tempfile.mkdtemp(prefix="rks-"))
 #|        try:
 #|            files = [{"path": "src/main/resources/m/Inc.xml", "content": INC},
 #|                     {"path": "../escape.xml", "content": "x"}]
+#|            # 트리 조회 결과(GitLab 표기): 디렉터리마다 항목, 루트까지 해시가 이어진다
+#|            blob = A.blob_sha(INC.encode("utf-8"))
+#|            parts = ["src", "main", "resources", "m"]
+#|            items = [{"path": "/".join(parts + ["Inc.xml"]), "name": "Inc.xml", "type": "blob", "mode": "100644",
+#|                      "id": blob}]
+#|            child = A.tree_sha([items[0] | {"name": "Inc.xml"}])
+#|            for i in range(len(parts) - 1, -1, -1):
+#|                items.append({"path": "/".join(parts[:i + 1]), "name": parts[i], "type": "tree", "mode": "040000",
+#|                              "id": child})
+#|                child = A.tree_sha([{"name": parts[i], "mode": "040000", "id": child}])
+#|            root = child
 #|            self.assertFalse(api.code_source_put(tmp, files, "git.ssis.or.kr/sys/ssis", "main", fetched_at="t")["ok"])
 #|            res = api.code_source_put(tmp, files, "git.ssis.or.kr/sys/ssis", "a1b2c3d4e5f6a7b8", "main",
-#|                                      "2026-12-11T15:00:00+09:00")
+#|                                      "2026-12-11T15:00:00+09:00", items, root, root)
 #|            self.assertEqual((res["written"], [r["path"] for r in res["refused"]]), (1, ["../escape.xml"]))
 #|            self.assertTrue(Path(res["root"], "src/main/resources/m/Inc.xml").is_file())
 #|            self.assertEqual(api.source_config()["repo"], "git.ssis.or.kr/sys/ssis")
@@ -58799,6 +60160,139 @@ if __name__ == "__main__":
 #|        self.assertFalse(vd.same_value(100, 101, 0.5))
 #|        self.assertIsNone(vd.same_value({"f": "a*b"}, {"f": "b*a"}))       # 산식 비교는 §10.2 3-6
 #|        self.assertTrue(vd.same_value("Y", "Y"))
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_facts.py c5c2099a7c466ace776c067e45f9beae9bfc9d02cbffdcf54a0da2ca2d0344ca
+#|"""사실 색인 facts-1(설계도 §9.3, M2): 인코딩·줄 끝·증분·병렬·오류 장부."""
+#|import shutil
+#|import sqlite3
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import facts as F
+#|from tests.scale import synth
+#|
+#|JAVA = """package p;
+#|// 노인 지급 판단
+#|public class S {
+#|    public void decide(java.util.Map m) {
+#|        if (m.get("age") != null) {
+#|            commonDao.update("Pay.decide", m);
+#|        }
+#|    }
+#|}
+#|"""
+#|
+#|
+#|class DecodeTest(unittest.TestCase):
+#|    def test_policy(self):
+#|        self.assertEqual(F.decode("가".encode("utf-8"))[1], "utf-8")
+#|        self.assertEqual(F.decode(b"\xef\xbb\xbf" + "가".encode("utf-8"))[1], "utf-8-sig")
+#|        self.assertEqual(F.decode("가".encode("utf-16"))[1], "utf-16")
+#|        b, enc, err = F.decode("노인".encode("cp949"))
+#|        self.assertEqual((b.decode("utf-8"), enc, err), ("노인", "cp949", None))
+#|        b, enc, err = F.decode(b"\x80\xff\xfe\x81")
+#|        self.assertIsNone(b)
+#|        self.assertIn("모두 실패", err)                               # 글자를 바꿔 끼우지 않고 오류 장부로
+#|
+#|    def test_newline_independent(self):
+#|        lf = F.index_file("a/S.java", JAVA.encode("utf-8"))
+#|        crlf = F.index_file("a/S.java", JAVA.replace("\n", "\r\n").encode("utf-8"))
+#|        cr = F.index_file("a/S.java", JAVA.replace("\n", "\r").encode("utf-8"))
+#|        cp = F.index_file("a/S.java", JAVA.replace("\n", "\r\n").encode("cp949"))
+#|        self.assertEqual(lf["status"], "ok")
+#|        self.assertEqual(lf["facts"], crlf["facts"])
+#|        self.assertEqual(lf["facts"], cr["facts"])
+#|        self.assertEqual(lf["facts"], cp["facts"])                   # 인코딩이 달라도 사실은 같다
+#|        self.assertEqual(lf["facts"]["dao_calls"][0]["line"], 6)
+#|        self.assertNotEqual(lf["sha256"], crlf["sha256"])
+#|
+#|
+#|class BuildTest(unittest.TestCase):
+#|    def setUp(self):
+#|        self.tmp = Path(tempfile.mkdtemp(prefix="rkf-"))
+#|        self.src = self.tmp / "src"
+#|        self.n = synth.generate(self.src / "online", units=6, seed=1)
+#|        synth.generate(self.src / "batch", units=4, seed=2)
+#|        self.roots = [f"online={self.src / 'online'}", f"batch={self.src / 'batch'}"]
+#|
+#|    def tearDown(self):
+#|        shutil.rmtree(self.tmp, ignore_errors=True)
+#|
+#|    def test_incremental_and_parallel(self):
+#|        db = self.tmp / "facts.sqlite"
+#|        a = F.build(self.roots, db, workers=1)
+#|        self.assertEqual(a["parsed"], a["files"])
+#|        self.assertGreater(a["tables"]["dao_candidates"], 0)
+#|        self.assertGreater(a["tables"]["statements"], 0)
+#|        self.assertGreater(a["tables"]["submissions"], 0)
+#|        self.assertEqual(set(a["by_status"]) - {"ok", "skipped", "error"}, set())
+#|        self.assertIn("cp949", a["encodings"])
+#|        self.assertEqual(len(F.error_ledger(db)), a["by_status"].get("error", 0))
+#|        self.assertGreaterEqual(a["by_status"].get("error", 0), 1)        # 생성기가 둔 깨진 파일
+#|        # 다시 돌리면 아무것도 읽지 않는다
+#|        b = F.build(self.roots, db, workers=1)
+#|        self.assertEqual((b["unchanged"], b["parsed"]), (b["files"], 0))
+#|        # 바꾸기·지우기·더하기·시각만 바뀐 파일
+#|        files = sorted(p for p in (self.src / "online").rglob("*.java") if p.name != "Broken.java")
+#|        files[0].write_bytes(files[0].read_bytes() + b"\n// changed\n")
+#|        files[1].unlink()
+#|        (self.src / "online" / "New.java").write_text(JAVA, encoding="utf-8")
+#|        t = files[2].stat()
+#|        import os
+#|        os.utime(files[2], ns=(t.st_atime_ns, t.st_mtime_ns + 10_000_000_000))
+#|        c = F.build(self.roots, db, workers=1)
+#|        self.assertEqual((c["parsed"], c["removed"], c["hash_same"]), (2, 1, 1))
+#|        con = sqlite3.connect(str(db))
+#|        gone = files[1].relative_to(self.src / "online").as_posix()
+#|        self.assertEqual(con.execute("SELECT COUNT(*) FROM members WHERE rel = ?", ("online/" + gone,)).fetchone()[0], 0)
+#|        con.close()
+#|        # 병렬(spawn)과 직렬의 결과가 같다
+#|        db2 = self.tmp / "par.sqlite"
+#|        p = F.build(self.roots, db2, workers=2, batch=7, min_parallel=1)
+#|        self.assertEqual(p["workers"], 2)
+#|        self.assertEqual(F.results(db), F.results(db2))
+#|        self.assertEqual(F.digest(db), F.digest(db2))
+#|
+#|    def test_api_index(self):
+#|        from rulekit import api
+#|        work = self.tmp / "w"
+#|        r = api.code_index(work, self.roots, workers=1)
+#|        self.assertTrue(r["ok"], r)
+#|        self.assertEqual(r["errors_total"], r["by_status"].get("error", 0))
+#|        self.assertTrue(all("why" in e or "error" in e for e in r["errors"]))
+#|        self.assertFalse(api.code_index(work, [])["ok"])
+#|        self.assertFalse(api.code_index(work, [str(self.src / "online"), str(self.src / "batch")])["ok"])  # 이름 없음
+#|
+#|    def test_rows_give_back_parser_facts(self):
+#|        db = self.tmp / "facts.sqlite"
+#|        F.build(self.roots, db, workers=1)
+#|        res = F.results(db)
+#|        n = 0
+#|        for field, table in F.TABLES.items():
+#|            got = {}
+#|            for x in F.rows(db, table):
+#|                got.setdefault(x["file"] if "file" in x else None, []).append(x)
+#|            for rel, r in res.items():
+#|                v = r.get(field)
+#|                if isinstance(v, list) and v and all(isinstance(e, dict) and e.get("file") == rel for e in v):
+#|                    self.assertEqual(got.get(rel), v, (table, rel))
+#|                    n += 1
+#|        self.assertGreater(n, 0)
+#|        one = F.rows(db, "atoms")[0]
+#|        self.assertEqual(F.rows(db, "atoms", rel=one["file"], id=one["id"])[0], one)
+#|        with self.assertRaises(ValueError):
+#|            F.rows(db, "files; DROP TABLE x")
+#|
+#|    def test_system_split_and_results(self):
+#|        db = self.tmp / "facts.sqlite"
+#|        F.build(self.roots, db, workers=1)
+#|        r = F.results(db)
+#|        self.assertTrue(all(k.startswith(("online/", "batch/")) for k in r))
+#|        self.assertNotEqual(F.digest(db, "online"), F.digest(db, "batch"))
 #|
 #|
 #|if __name__ == "__main__":
