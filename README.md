@@ -13,18 +13,19 @@
 |---|---|
 | `rk.py` | 실행기. `py -3.14 rk.py --work <작업폴더> <명령>` |
 | `rulekit/terms.py` | 공통 용어 사전: 와이즈메타 표준용어·표준단어 가져오기, 낱말·컬럼명·변수명 → 용어 ID, 임시 용어(PRJ-), 승격·자동 흡수 |
-| `rulekit/guideline.py` | 1단계 조각 장부: 조각·표지(수량·비교어·예외·양태·참조), 배정 닫힘, 이전 판 재사용 |
-| `rulekit/codeatoms.py` | 2단계 원자 장부: Java·JS·MyBatis XML·eXBuilder6 화면의 비교·조건·SQL 조건, 호출 그래프, 파일 지문 캐시 |
+| `rulekit/guideline.py` | 1단계 조각 장부: 내용 기반 조각 ID, 표지(수량·비교어·예외·양태·참조), 쪽별 글자 회계(local-ocr `pages-1`), 쪽 상태·사람 확인, 배정 닫힘, 이전 판 재사용 |
+| `rulekit/codeatoms.py` | 2단계 원자 장부: Java·JS·MyBatis XML·eXBuilder6 화면·PL/SQL·배치 XML의 비교·조건·SQL 조건, 상수, 호출 그래프, 파일 지문 캐시, 원자 색인(sqlite) |
 | `rulekit/scope.py` | 규칙화 범위: 지정 진입점 ∪ 용어(컬럼·테이블)에서 역추적한 진입점, 차이 보고, 넓은 컬럼 경고, `--all-code` |
 | `rulekit/boundary.py` | 시스템 경계: TARGET/EXTERNAL/MANUAL/UNKNOWN 검사, 적용 제외 |
-| `rulekit/rules.py` | 두 단계 공통 규칙 형식과 검사 |
+| `rulekit/rules.py` | 두 단계 공통 규칙 형식과 검사(코드 규칙은 인용한 원자의 비교·값과 대조) |
 | `rulekit/compare.py` | 3단계 대조: 용어 ID로 짝짓기, 정확한 분수, 단위 환산, 경계 ±1 시험, 기준 테이블 값(스냅샷) |
 | `rulekit/report.py` | 정적 HTML 보고서 |
 | `rulekit/jobs.py` | 2분 제한을 넘는 명령을 뒤에서 실행 |
 | `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 24개) |
 | `skills/rule-audit/SKILL.md` | Qwen Code 스킬: 단계별 도구 호출법 |
 | `make_bundle.py` | 텍스트 한 파일 반입본(`dist/rulekit-bundle.txt`) 만들기 |
-| `tests/` | 가상 예제(생계급여 소득 요건) 시험 24건 |
+| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험 61건 |
+| `docs/review-39f41d8.md` | 독립 검토(39f41d8) 항목별 반영·반박 기록 |
 
 ## 2. 설치
 
@@ -45,7 +46,7 @@ python -X utf8 make_bundle.py
 ### 2.2 폐쇄망 PC(.md·.txt만 반입)
 
 1. 개발 PC의 `dist/rulekit-bundle.txt` 한 파일을 반입한다(이 파일 자체가 표준 라이브러리만 쓰는 파이썬 프로그램이다).
-2. 확인만(쓰지 않음):
+2. 확인만(쓰지 않음). 반입본 안 파일의 sha256과, 설치 폴더의 파일이 반입본과 같은지를 본다. 다르면 `DIFFERENT <파일>`, 없으면 `MISSING <파일>`을 출력하고 종료 코드 1이다(설치 전에는 모두 MISSING).
    ```
    py -3.14 rulekit-bundle.txt check C:\SSISFrameStudio\workspace\welfare-rule-audit
    ```
@@ -66,13 +67,13 @@ python -X utf8 make_bundle.py
 
 ## 3. 실행
 
-`RK`는 `py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFrameStudio\workspace\rule-work`를 줄인 것이다. 출력은 JSON 하나이고, 종료 코드는 0 정상·2 입력 오류·1 예상 밖 오류다.
+`RK`는 `py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFrameStudio\workspace\rule-work`를 줄인 것이다. 출력은 JSON 하나이고, 종료 코드는 0 정상·2 입력 오류·1 예상 밖 오류다. 코드 페이지 949 콘솔에서 한글이 깨지면 `RK --ascii …`(또는 환경 변수 `RULEKIT_ASCII=1`)로 한글을 `\uXXXX`로 낸다.
 
 | 순서 | 할 일 | 명령(예) |
 |---|---|---|
 | 0 | 현황 | `RK status` |
 | 1 | 용어 사전: 와이즈메타 결과 가져오기, 낱말·식별자 → 용어 ID | `RK terms import --file std_terms.json` · `RK terms resolve 소득인정액 incmRcgnAmt INCM_RCGN_AMT` · `RK terms check` |
-| 2 | 1단계 지침: 쪽 텍스트 넣기 → 조각 받기 → 규칙 넣기 → 배정 → 닫힘 확인 | `RK guideline ingest --pages pages.json` · `RK guideline next --limit 20` · `RK rules put --from g_rules.json` · `RK guideline assign --from assign.json` · `RK guideline coverage` |
+| 2 | 1단계 지침: 쪽 텍스트 넣기 → 조각 받기 → 규칙 넣기 → 배정 → 닫힘 확인(사람이 확인한 쪽은 기록) | `RK guideline ingest --pages pages.json` · `RK guideline next --limit 20` · `RK rules put --from g_rules.json` · `RK guideline assign --from assign.json` · `RK guideline coverage` · `RK guideline confirm-page --page 77 --kind checked --reason … --by <이름>` |
 | 3 | 2단계 소스: 원자 장부(뒤에서) → 범위 → 원자 받기 → 규칙 넣기 → 닫힘 확인 | `RK job start -- code scan --root D:\src` · `RK code scope --all-terms` · `RK code next --limit 20` · `RK rules put --from c_rules.json` · `RK code coverage` |
 | 4 | 기준 테이블 값: 오라클 MCP(SELECT만) 결과를 스냅샷으로 | `RK db put --from snapshot.json` |
 | 5 | 3단계 대조와 보고서 | `RK job start -- compare run` · `RK report` |
@@ -85,17 +86,17 @@ python -X utf8 make_bundle.py
 
 | 검증 | 명령 | 기대 결과 |
 |---|---|---|
-| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 24 tests ... OK` |
-| 반입본 무결성 | `py -3.14 dist\rulekit-bundle.txt check <설치 폴더>` | 모든 파일 sha256 일치 |
+| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 61 tests ... OK` |
+| 반입본·설치 폴더 대조 | `py -3.14 dist\rulekit-bundle.txt check <설치 폴더>` | `ok: <설치 폴더>`, 종료 코드 0 |
 | 실행기 동작 | `RK status` (빈 작업 폴더) | 모든 장부 항목이 `false`인 JSON, 종료 코드 0 |
 | MCP 왕복 | 시험의 `InterfaceTest`가 initialize·tools/list·tools/call을 확인 | 위 시험에 포함 |
 
 시험 결과(개발 환경, Linux):
-- Python 3.14.6, 3.11에서 24건 통과(이 저장소 첫 커밋 기준).
+- Python 3.14.6, 3.13, 3.12, 3.11에서 61건 통과(검토 반영 2부 기준, `-W error::ResourceWarning` 포함).
 - Windows·cmd·Qwen Code 0.21.4에서의 실행(분리 실행, MCP 등록)은 시험하지 않았다.
 - 가상 예제 결과는 도구가 설계대로 움직인다는 뜻일 뿐, 실제 지침·소스에서의 정확도가 아니다.
 
-공개 코드 실측(eGovFrame 공통컴포넌트, 기본 제외 적용, 2,500개 파일, Python 3.14.6, 개발 환경 1회 측정):
+공개 코드 실측(eGovFrame 공통컴포넌트, 기본 제외 적용, 2,500개 파일, Python 3.14.6, 개발 환경 1회 측정). 검토 반영(SQL 절 분리, PL/SQL, 상수 목록) **이전** 코드의 값이며 반영 뒤 다시 재지 않았다:
 
 | 항목 | 값 |
 |---|---|

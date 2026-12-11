@@ -26,6 +26,7 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
   MCP에서는 같은 도구에 `"background": true`를 넣고 `job_status`로 확인한다.
 - 많은 항목(규칙, 배정, 스냅샷)은 작업 폴더 안 파일(JSON 목록 또는 한 줄에 하나)로 쓰고 `--from <파일>`로 넘긴다.
 - 매 세션 시작 때 `RK status`로 현황을 본다. 기억보다 이 결과를 믿는다.
+- 콘솔에서 한글이 깨지면(코드 페이지 949) `RK` 바로 뒤에 `--ascii`를 붙인다(한글이 `\uXXXX`로 나온다). 환경 변수 `RULEKIT_ASCII=1`도 같다.
 - 도구가 `ok: false`나 `problems`를 내면 내용을 고쳐 다시 넣는다. 검사를 피하려고 값을 지우거나 사유를 지어내지 않는다.
 
 ## 1. 용어 사전 (두 단계 공통, 가장 먼저)
@@ -42,7 +43,7 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 
 ## 2. 1단계: 지침 규칙
 
-입력은 PDF에서 뽑은 쪽 텍스트다(글자층 추출 또는 OCR). 형식: `{"pages":[{"page":77,"text":"...","source":"ocr"}]}` 또는 `p0077.txt` 파일 폴더.
+입력은 PDF에서 뽑은 쪽 텍스트다. 가장 좋은 입력은 local-ocr의 결과(`schema: local-ocr/pages-1`)다: 쪽마다 글자층 글자 수와 OCR 글자 수가 따로 재어져 있어, 도구가 조각의 글자 합과 대조한다. 그 밖의 형식(`{"pages":[{"page":77,"text":"..."}]}`, `p0077.txt` 폴더)은 글자 수를 잴 수 없어 그 쪽이 '측정 없음'으로 남는다.
 
 1. `RK guideline ingest --pages <파일|폴더>` (이전 판 작업 폴더가 있으면 `--previous-work <폴더>`: 문장이 같은 조각의 배정과 규칙을 그대로 가져온다).
 2. `RK guideline next --limit 20`으로 조각을 받는다. 조각마다 표지(`markers`: 수량·비교어·예외어·양태·참조)와 경계 단서(`boundary_hints`)가 붙어 있다.
@@ -52,12 +53,20 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - `TARGET`: 사회보장정보시스템·사회서비스정보시스템이 하는 일. 연계 자료를 요청·수신·반영하는 일도 TARGET이다.
    - `EXTERNAL`: 연계하는 다른 기관 시스템 안에서 하는 일(그 기관의 산정·판정). `system`에 그 시스템 이름, `reason`, 근거 인용을 쓴다. `implementability`는 `EXTERNAL_SYSTEM`.
    - `MANUAL`: 사람이 시스템 밖에서 하는 일(상담·방문·재량 판단).
-   - `UNKNOWN`: 문장으로 알 수 없음. 대조하지 않고 '판단 불가(경계 미확정)'가 된다.
+   - `UNKNOWN`: 문장으로 알 수 없음. 사람이 고를 후보를 `"candidates": ["TARGET", "EXTERNAL"]`처럼 하나 이상 쓴다. 대조하지 않고 '판단 불가(경계 미확정)'가 된다.
+   - `EXTERNAL`의 `system`은 `config/boundary.json`의 `external_systems`(이름·별칭)에 있어야 한다. 없으면 사람에게 그 시스템을 목록에 넣을지 묻는다. 목록을 네가 늘리지 않는다.
    - 한 문장에 두 몫이 섞이면 규칙을 나눈다: 요청·수신·반영은 TARGET 규칙, 상대 기관의 산정은 EXTERNAL 규칙.
    - `boundary_hints`는 단서일 뿐이다. 판단은 문장을 읽고 한다.
 6. `RK rules put --from <규칙파일>` → 문제를 고친다.
-7. `RK guideline assign --from <배정파일>`. 표지는 규칙의 필드에 연결한다: `"markers": {"m2": "G-0001:atoms[0].value", "m1": "G-0001:atoms[0].context.when[0].value"}`. 규칙에 넣지 않는 표지는 `"explained: 예시 금액"`처럼 사유를 쓴다.
-8. `RK guideline coverage`가 `complete: true`가 될 때까지 2~7을 되풀이한다. 수량 표지의 값과 연결한 필드의 값이 다르면 열린 채로 남는다.
+7. `RK guideline assign --from <배정파일>`. 표지는 규칙의 필드에 연결한다: `"markers": {"m2": "G-0001:atoms[0].value", "m1": "G-0001:atoms[0].context.when[0].value"}`.
+   - 수량 표지: 연결한 필드의 값·단위가 표지와 같아야 한다.
+   - 비교어 표지(이상·이하·초과·미만·이내·미달): 연결한 조건의 `op`가 그 말과 같아야 한다(이상 `>=`, 이하 `<=`, 초과 `>`, 미만 `<`, 이내 `<=`, 미달 `<`).
+   - 참조 표지: `ref:<조각ID>`, `ref:page:<쪽>`(두 번째 문서면 `ref:page:<문서>/<쪽>`), 장부 밖 법령·고시는 `ref:external:<이름>`.
+   - 규칙에 넣지 않는 표지는 `"explained: 예시 금액"`처럼 사유를 쓴다. `non_rule` 조각에 수량·비교어·예외어가 있으면 하나하나 `explained:`로 닫는다.
+8. `RK guideline coverage`가 `complete: true`가 될 때까지 2~7을 되풀이한다. `page_states`도 비어야 한다:
+   - `missing_pages`(쪽 번호 빠짐), `unmeasured_pages`(글자 수를 잴 수 없음), `held_pages`(OCR 품질 미달), `char_accounting_mismatch_pages`(조각 글자 합 ≠ 잰 글자 수).
+   - 이 쪽들은 **사람이** PDF 원본을 보고 확인한다. 너는 확인하지 않는다. 사람이 확인했다고 말하면 그 사람 이름으로 기록한다:
+     `RK guideline confirm-page --page 77 --kind checked --reason "원본과 대조" --by <이름>` (`no_text`: 글자 없는 쪽, `unmeasured_ok`: 잴 수 없는 전사본). 품질 미달 쪽은 `checked`만 된다. 쪽 글자가 바뀌면 확인은 무효가 된다.
 
 지침 규칙 예:
 ```json
@@ -72,6 +81,8 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
  "source": {"fragments": ["p0077.001", "p0077.002"],
             "quote": "소득인정액이 생계급여 선정기준액 이하인 가구는 생계급여 소득 요건을 충족한다."}}
 ```
+선택 필드: `aspect`(OVR DEF ORG TGT ELG INC EXC BEN ADJ APP INV DEC APL PAY MNT SUS TRM RCV DOC SYS TRN OTH 중 하나), `exceptions`(이 규칙을 덮는 예외 규칙 ID 목록), `timing`(`basis`=기준일 용어 ID, `from`·`until`·`deadline`).
+
 값 목록: `rule_type` DEFINITION·ELIGIBILITY·EXCLUSION·CALCULATION·PARAMETER·DEDUCTION·CLASSIFICATION·STATE_TRANSITION·DEADLINE·PROCEDURE·DATA_REQUIREMENT·VALIDATION·NOTIFICATION·EXCEPTION·TRANSITIONAL·AUTHORITY / `op` = != < <= > >= in not_in between exists not_exists transition assign / `unit` 원 천원 만원 비율 % 세 일 개월 년 명 회 건 가구 코드 날짜.
 
 ## 3. 2단계: 소스 규칙
@@ -84,20 +95,24 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - 2단계 중 새 용어가 생기면 `code scope --all-terms`를 다시 돌려 범위를 넓힌다.
    - 사람이 전수 해석을 지시하면 `--all-code`.
 3. `RK code next --programs 5`로 프로그램(메서드·SQL 문)별 원자를 받는다. 호출 경로와 읽는 SQL 컬럼이 함께 온다. 마지막 매퍼 쿼리까지 따라가 뜻을 정한다.
-4. 업무 조건이면 코드 규칙을 쓴다(`source.atoms`에 원자 ID). 업무가 아니면 `RK code mark --from <파일>` (`{"atom": "...", "reason": "결과 행을 찾는 키"}`).
+4. 업무 조건이면 코드 규칙을 쓴다(`source.atoms`에 원자 ID). 도구가 규칙을 인용한 원자와 맞춰 본다:
+   - 규칙의 `op`는 원자의 비교와 같거나 좌우를 바꾼 것이어야 한다(`limit > income`은 `income < limit`). else·부정 분기의 조건이면 원자에 `"code_form": "negated"`를 쓰고 부정한 비교를 쓴다(`a < b`의 else는 `>=`).
+   - 규칙의 리터럴 값은 원자의 리터럴이나 상수에 있어야 한다(천원·만원·%는 환산해서 본다).
+   업무가 아니면 `RK code mark --from <파일>` (`{"atom": "...", "reason": "결과 행을 찾는 키"}`).
 5. 기준값이 기준 테이블에 있으면 값을 지어내지 말고 `value_ref`로 쓴다:
    `"value_ref": {"kind": "db", "table": "INCOME_LIMIT", "column": "LIMIT_WON", "key": {"HOUSEHOLD_SIZE": {"item": "STD:T002"}}}`
    키 값을 지침 조건(`context.when`)에서 받는다는 뜻이다.
+   기준값의 배수면 `"multiplier": 0.3`(기준중위소득의 30%), 다른 용어의 배수면 `{"kind": "item", "item": "STD:...", "multiplier": 0.3}`, 산식이면 `{"kind": "expr", "expr": "STD:A * 0.3 + 1000"}`(용어 ID·숫자·`+ - * / ( )`만). 산식은 글자가 다르면 같은 계산인지 사람이 본다.
 6. 기준값 조회: 오라클 MCP로 **SELECT만** 실행한다. 결과를 `{"table","column","key","value","queried_at","sql"}` 행으로 파일에 쓰고 `RK db put --from <파일>`. 지침의 적용 시점(기준일)에 맞는 행을 고른다.
 7. `RK code coverage`가 `complete: true`가 될 때까지 3~6.
 
 ## 4. 3단계: 대조·보고
 
-1. `RK rules check` → 문제 0건.
+1. `RK rules check` → 문제 0건. 문제가 남은 규칙이 있으면 `compare run`이 거절한다.
 2. `RK terms check` → `ok: true`.
-3. `RK compare run` → 판정 요약. `RK report` → `report/index.html`.
+3. `RK compare run` → 판정 요약. `RK report` → `report/index.html`. 닫히지 않은 조각·표지·쪽·원자가 있으면 보고서 맨 위에 '미완료 상태의 대조'와 그 수가 나온다. 그 상태의 결과를 끝난 결과로 보고하지 않는다.
 4. 판정 읽기:
-   - 불일치: `differences`의 `sample`이 두 규칙이 다르게 답하는 입력이다(예: 3,044,848원에서 지침은 충족, 코드는 미충족).
+   - 불일치: `differences`의 `sample`이 두 규칙이 다르게 답하는 입력이다(예: 3,044,848원에서 지침은 충족, 코드는 미충족). 한 지침 규칙에 코드 규칙이 여럿이면 모든 짝을 보고 가장 나쁜 판정을 낸다(`pairs`).
    - 미구현 후보: 시스템 의무 규칙인데 같은 용어의 코드 규칙이 없다. 용어 ID가 달라서일 수 있으니 `terms check`부터 본다.
    - 판단 불가(기준값 미확보): 스냅샷에 그 키의 행이 없다. 오라클을 다시 조회한다.
    - 적용 제외(연계 시스템: …)·(수작업): 분모에서 빠지고 보고서에 따로 나온다.

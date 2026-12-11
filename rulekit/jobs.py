@@ -41,7 +41,9 @@ def start(work, args: list[str]) -> dict:
     env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.Popen(cmd, env=env, **kw)
     status["pid"] = proc.pid
-    store.write_json(d / f"{jid}.json", status)
+    # the pid goes to its own file: a fast job may already have written 'done' to the status file, and
+    # rewriting that file here would turn it back to 'running' (review: jobs.py race)
+    (d / f"{jid}.pid").write_text(str(proc.pid), encoding="utf-8")
     return status
 
 
@@ -59,6 +61,12 @@ def status(work, jid: str, wait: float = 0) -> dict:
         st = store.read_json(p)
         if st is None:
             return {"id": jid, "state": "unknown", "error": "없는 작업 ID"}
+        pid_file = _dir(work) / f"{jid}.pid"
+        if "pid" not in st and pid_file.exists():
+            try:
+                st["pid"] = int(pid_file.read_text(encoding="utf-8").strip())
+            except ValueError:
+                pass
         if st["state"] != "running" or time.time() >= deadline:
             break
         time.sleep(1)

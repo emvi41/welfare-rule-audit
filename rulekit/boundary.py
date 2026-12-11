@@ -6,11 +6,13 @@ only exchange data with (an inquiry is sent, a result comes back). Those parts a
 Every guideline rule carries
   "system_boundary": {"value": "TARGET" | "EXTERNAL" | "MANUAL" | "UNKNOWN",
                       "system": "<name>", "evidence": {"fragment": "p0077.003", "quote": "..."},
-                      "reason": "..."}
+                      "reason": "...", "candidates": ["TARGET", "EXTERNAL"]}   # candidates: UNKNOWN only
 TARGET    done by an audited system (also the sending/receiving/applying of a linked system's data)
-EXTERNAL  done inside another organization's system; the audited side keeps only the exchange
+EXTERNAL  done inside another organization's system; the audited side keeps only the exchange.
+          system must be one of config external_systems (a person's list), never a name Qwen made up
 MANUAL    done by a person outside any system (counselling, visits, judgement)
-UNKNOWN   cannot tell from the text: judged '판단 불가(경계 미확정)', never silently compared
+UNKNOWN   cannot tell from the text: judged '판단 불가(경계 미확정)', never silently compared; it names the
+          candidates a person chooses between
 
 A rule that mixes both sides is split: the exchange (request, receive, apply the result) is a TARGET rule,
 the computation inside the other system is an EXTERNAL rule. Qwen decides; this module only gives hints
@@ -101,6 +103,15 @@ def check_rule(rule: dict, fragments: dict, cfg: dict) -> list[str]:
             p.append("EXTERNAL에는 연계 시스템 이름(system)이 필요합니다")
         elif sysname in _names(cfg.get("target_systems", [])):
             p.append(f"EXTERNAL인데 system이 대상 시스템입니다: {sysname}")
+        elif sysname not in _names(cfg.get("external_systems", [])):
+            # the list is what a person agreed are other organizations' systems; a name Qwen made up would
+            # quietly take a rule out of the comparison
+            p.append(f"연계 시스템 목록(config/boundary.json external_systems)에 없는 이름입니다: {sysname}. "
+                     "담당자가 목록에 넣거나 경계를 다시 판단합니다")
+    if v == "UNKNOWN":
+        cands = b.get("candidates")
+        if not isinstance(cands, list) or not cands or any(c not in ("TARGET", "EXTERNAL", "MANUAL") for c in cands):
+            p.append("UNKNOWN에는 사람이 고를 후보(candidates: TARGET/EXTERNAL/MANUAL 중 하나 이상)가 필요합니다")
     impl = rule.get("implementability")
     if impl == "EXTERNAL_SYSTEM" and v != "EXTERNAL":
         p.append("implementability EXTERNAL_SYSTEM과 경계 값이 다릅니다")

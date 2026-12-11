@@ -61,8 +61,9 @@ def read_json(p: str | os.PathLike, default=None):
     return json.loads(p.read_text(encoding="utf-8-sig"))
 
 
-def dumps(obj) -> str:
-    return json.dumps(obj, ensure_ascii=False, indent=1, sort_keys=False) + "\n"
+def dumps(obj, ascii_only: bool = False) -> str:
+    """ascii_only: Korean as \\uXXXX escapes, for a console whose code page (cp949) would garble UTF-8."""
+    return json.dumps(obj, ensure_ascii=ascii_only, indent=1, sort_keys=False) + "\n"
 
 
 def write_if_changed(p: str | os.PathLike, text: str) -> bool:
@@ -70,7 +71,7 @@ def write_if_changed(p: str | os.PathLike, text: str) -> bool:
     if p.exists() and p.read_text(encoding="utf-8") == text:
         return False
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")  # two processes writing the same file never share a tmp
     tmp.write_text(text, encoding="utf-8", newline="\n")
     os.replace(tmp, p)
     return True

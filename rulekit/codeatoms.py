@@ -144,6 +144,8 @@ def scan_java(src: bytes, rel: str) -> dict:
                     val = d.child_by_field_name("value")
                     if const and val is not None:
                         lit = _literal_value(src, val)
+                        if lit is None:
+                            lit = _collection_value(src, val)
                         if lit is not None:
                             out.setdefault("constants", {})[f"{cname}.{fname}"] = lit
         out["classes"].append({"name": cname, "kind": cls.type.split("_")[0], "supers": supers,
@@ -381,6 +383,31 @@ def _literal_value(src, n):
     return None
 
 
+_COLLECTION_FACTORY = {"asList", "of", "copyOf", "unmodifiableList", "unmodifiableSet", "newHashSet", "newArrayList"}
+
+
+def _collection_value(src, n):
+    """A constant list of literals (Arrays.asList("01", "02"), List.of(..), Set.of(..), {"01", "02"},
+    new String[]{"01", "02"}): its literal values, so a rule citing CODES.contains(x) can name them."""
+    t = n.type
+    if t == "array_creation_expression":
+        n = next((c for c in n.named_children if c.type == "array_initializer"), None)
+        if n is None:
+            return None
+        t = n.type
+    if t == "array_initializer":
+        items = n.named_children
+    elif t == "method_invocation" and _text(src, n.child_by_field_name("name")) in _COLLECTION_FACTORY:
+        args = n.child_by_field_name("arguments")
+        items = args.named_children if args is not None else []
+        if len(items) == 1 and items[0].type in ("method_invocation", "array_creation_expression", "array_initializer"):
+            return _collection_value(src, items[0])  # unmodifiableList(Arrays.asList(..))
+    else:
+        return None
+    vals = [_literal_value(src, i) for i in items]
+    return vals if vals and all(v is not None for v in vals) else None
+
+
 # ------------------------------------------------------------------ JavaScript (eXBuilder6 scripts)
 def scan_js(src: bytes, rel: str) -> dict:
     tree = _jsparse.parse(src)
@@ -527,13 +554,46 @@ def _split_top(expr: str, words=("AND", "OR")) -> list[str]:
     return [x for x in out if x]
 
 
+_CLAUSE_START = re.compile(r"\b(WHERE|ON|HAVING)\b", re.I)
+_CLAUSE_STOP = re.compile(r"\bGROUP\s+BY\b|\bORDER\s+BY\b|\bHAVING\b|\bUNION\b|\bMINUS\b|\bINTERSECT\b|"
+                          r"\b(?:LEFT|RIGHT|INNER|FULL|CROSS)?\s*(?:OUTER\s+)?JOIN\b|\bWHERE\b|\bCONNECT\s+BY\b|"
+                          r"\bSTART\s+WITH\b|\bFOR\s+UPDATE\b", re.I)
+
+
+def _depths(sql: str) -> list[int]:
+    """Parenthesis depth at each character; quoted strings do not count."""
+    out, d, q = [], 0, False
+    for ch in sql:
+        if ch == "'":
+            q = not q
+        elif not q and ch == "(":
+            d += 1
+        elif not q and ch == ")":
+            d -= 1
+        out.append(d)
+    return out
+
+
 def _clauses(sql: str) -> list[str]:
-    """Predicate texts of WHERE / ON / HAVING clauses (top level of each clause)."""
+    """Predicate texts of WHERE / ON / HAVING clauses, each at its own parenthesis depth: a sub-query's WHERE is
+    its own clause, and the outer clause runs past the sub-query to its own end (review C2)."""
+    depth = _depths(sql)
+    stops = [(m.start(), m.end()) for m in _CLAUSE_STOP.finditer(sql)]
     preds = []
-    rx = re.compile(r"\b(WHERE|ON|HAVING)\b(.*?)(?=\bGROUP\s+BY\b|\bORDER\s+BY\b|\bHAVING\b|\bUNION\b|\b(?:LEFT|RIGHT|INNER|FULL|CROSS)?\s*JOIN\b|\bWHERE\b|\)\s*$|$)", re.I | re.S)
-    for m in rx.finditer(sql):
-        body = m.group(2)
-        for p in _split_top(body):
+    for m in _CLAUSE_START.finditer(sql):
+        if m.start() > 0 and sql[m.start() - 1] in ".#{$":
+            continue
+        d, i = depth[m.start()], m.end()
+        end = len(sql)
+        for j in range(i, len(sql)):
+            if depth[j] < d:  # the ')' that closes the group this clause is in
+                end = j
+                break
+        for a, b in stops:
+            if i <= a < end and depth[a] == d and a != m.start():
+                end = a
+                break
+        for p in _split_top(sql[i:end]):
             p = re.sub(r"\s+", " ", p).strip()
             if p and p.upper() not in ("1=1",) and re.search(r"[<>=!]|\bIN\b|\bLIKE\b|\bBETWEEN\b|\bIS\b|\bEXISTS\b", p, re.I):
                 preds.append(p)
@@ -690,6 +750,41 @@ def _plsql_blank(text: str) -> str:
     return re.sub(r"'(?:[^']|'')*'", lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", t)
 
 
+_PLSQL_COND = re.compile(r"\b(IF|ELSIF|WHEN)\b", re.I)
+_PLSQL_STMT = re.compile(r"\b(SELECT|UPDATE|DELETE|INSERT|MERGE)\b", re.I)
+
+
+def _plsql_conditions(code: str) -> list[tuple[int, int]]:
+    """(start, end) of each IF / ELSIF / WHEN condition up to its THEN. 'END IF' is not a condition, and a WHEN
+    whose condition is one bare name is an exception handler (WHEN NO_DATA_FOUND THEN), not a business test."""
+    out = []
+    for m in _PLSQL_COND.finditer(code):
+        if re.search(r"\bEND\s*$", code[max(0, m.start() - 12):m.start()], re.I):
+            continue
+        t = re.compile(r"\bTHEN\b", re.I).search(code, m.end())
+        if t is None or ";" in code[m.end():t.start()]:
+            continue
+        cond = code[m.end():t.start()]
+        if m.group(1).upper() == "WHEN" and re.fullmatch(r"\s*[A-Za-z_][\w$#.]*(?:\s+OR\s+[A-Za-z_][\w$#.]*)*\s*", cond):
+            continue
+        out.append((m.end(), t.start()))
+    return out
+
+
+def _plsql_statements(code: str) -> list[tuple[int, int]]:
+    """(start, end) of each SQL statement in a PL/SQL body, ending at its own semicolon (strings are blanked in
+    code, so a ';' inside a literal does not end it); a sub-query stays inside its statement."""
+    out, pos = [], 0
+    while True:
+        m = _PLSQL_STMT.search(code, pos)
+        if m is None:
+            return out
+        end = code.find(";", m.start())
+        end = len(code) if end < 0 else end
+        out.append((m.start(), end))
+        pos = end + 1
+
+
 def scan_plsql(src: bytes, rel: str) -> dict:
     text = src.decode("utf-8", "replace")
     code = _plsql_blank(text)  # for finding units and keywords: comments and string contents blanked
@@ -721,13 +816,16 @@ def scan_plsql(src: bytes, rel: str) -> dict:
         out["plsql_units"].append({"id": nid, "kind": kind, "file": rel, "line": ln, "tables": facts["tables"],
                                    "writes": writes, "columns": facts["columns"], "calls": calls,
                                    "entry": "trigger" if kind == "TRIGGER" else None})
-        for i, m in enumerate(re.finditer(r"\b(?:IF|ELSIF|WHEN)\b(.*?)\bTHEN\b", body, re.I | re.S)):
-            cond = nocomment[a + m.start(1):a + m.end(1)]  # same offsets, string literals kept
+        for i, (cs, ce) in enumerate(_plsql_conditions(body)):
+            cond = nocomment[a + cs:a + ce]  # same offsets, string literals kept
             for k, pred in enumerate(_split_top(cond)):
-                pl = line_of(len(text[:a + m.start()].encode("utf-8")))
+                pl = line_of(len(text[:a + cs].encode("utf-8")))
                 _sql_atom(out, rel, pl, nid, "plsql_condition", pred, 1000 * i + k)
-        for i, p in enumerate(_clauses(nocomment[a:b])):
-            _sql_atom(out, rel, ln, nid, "sql_predicate", p, 5000 + i)
+        n = 0
+        for ss, se in _plsql_statements(body):
+            for p in _clauses(nocomment[a + ss:a + se]):
+                _sql_atom(out, rel, line_of(len(text[:a + ss].encode("utf-8"))), nid, "sql_predicate", p, 5000 + n)
+                n += 1
     for m in re.finditer(r"job_action\s*=>\s*'([^']+)'", text, re.I):
         action = re.sub(r"^\s*(?:BEGIN\s+)?|;?\s*(?:END;?)?\s*$", "", m.group(1), flags=re.I)
         target = re.match(r"([\w$#]+(?:\.[\w$#]+)?)", action)

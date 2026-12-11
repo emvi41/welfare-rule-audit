@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -28,6 +29,8 @@ def _load_rows(p: str):
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="rulekit", description="지침·코드 규칙 장부와 대조 도구")
     ap.add_argument("--work", required=True, help="작업 폴더(장부가 저장되는 곳)")
+    ap.add_argument("--ascii", action="store_true",
+                    help="출력의 한글을 \\uXXXX로(코드 페이지 949 콘솔에서 깨지지 않게). 환경 변수 RULEKIT_ASCII=1도 같음")
     sub = ap.add_subparsers(dest="group", required=True)
 
     t = sub.add_parser("terms", help="공통 용어 사전").add_subparsers(dest="cmd", required=True)
@@ -175,6 +178,11 @@ def dispatch(ns) -> dict:
 def run(argv=None) -> int:
     ap = build_parser()
     ns = ap.parse_args(argv)
+    asc = ns.ascii or os.environ.get("RULEKIT_ASCII") == "1"
+
+    def out(obj):
+        print(store.dumps(obj, ascii_only=asc))
+
     if ns.group == "mcp":
         from . import mcp_server
         mcp_server.serve(ns.work)
@@ -184,7 +192,7 @@ def run(argv=None) -> int:
         try:
             res = dispatch(ap.parse_args(["--work", ns.work, *args]))
             jobs.finish(ns.work, ns.id, True, res)
-            print(store.dumps(res))
+            out(res)
             return 0
         except BaseException as e:  # record every failure in the job file
             jobs.finish(ns.work, ns.id, False, {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]})
@@ -192,12 +200,12 @@ def run(argv=None) -> int:
     try:
         res = dispatch(ns)
     except (FileNotFoundError, ValueError, KeyError) as e:
-        print(store.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+        out({"ok": False, "error": f"{type(e).__name__}: {e}"})
         return 2
     except Exception as e:  # noqa: BLE001
-        print(store.dumps({"ok": False, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]}))
+        out({"ok": False, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]})
         return 1
-    print(store.dumps(res))
+    out(res)
     return 0
 
 

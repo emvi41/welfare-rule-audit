@@ -301,6 +301,32 @@ class CodeTest(Base):
         cov = api.code_coverage(self.work)
         self.assertTrue(cov["complete"], cov)
         self.assertFalse(api.code_mark(self.work, [{"atom": SERVICE_ATOM, "reason": " "}])["ok"])
+        bad = api.code_mark(self.work, [{"atom": "atom:없는파일.java:1:x", "reason": "있는 이유"}])
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["unknown"], 1)
+
+    def test_screen_script_needs_the_exact_name(self):
+        src = self.tmp / "src"
+        shutil.copytree(FIX, src)
+        (src / "ui" / "Income2.js").write_text("function other(){ return 1; }\n", encoding="utf-8")
+        out = api.code_scan(self.work, src)
+        self.assertIn("files_excluded_by_pattern", out)
+        graph = store.read_json(store.path(self.work, "code_graph"))
+        scripts = sorted(e["to"] for e in graph["edges"]
+                         if e["via"] == "screen_script" and e["from"] == "screen:ui/Income.clx")
+        self.assertEqual(scripts, ["js:ui/Income.clx.js", "js:ui/Income.js"])
+
+
+class JobTest(Base):
+    def test_a_fast_job_keeps_its_result(self):
+        from rulekit import jobs
+        jid = "fast-job"
+        d = jobs._dir(self.work)
+        store.write_json(d / f"{jid}.json", {"id": jid, "state": "running"})
+        jobs.finish(self.work, jid, True, {"n": 1})
+        (d / f"{jid}.pid").write_text("12345", encoding="utf-8")
+        st = jobs.status(self.work, jid)
+        self.assertEqual((st["state"], st["result"], st["pid"]), ("done", {"n": 1}, 12345))
 
 
 class CompareTest(Base):
@@ -313,6 +339,8 @@ class CompareTest(Base):
         self.assertEqual(diff["sample"], {"input": "3044848", "guideline": True, "code": False})
         self.assertEqual(v["G-0001"]["values"][0]["values"]["code"]["queried_at"], SNAPSHOT[0]["queried_at"])
         self.assertEqual(v["G-0002"]["verdict"], "미구현 후보")
+        self.assertEqual(v["G-0002"]["scope_searched"]["mode"], "entries")  # where it was looked for (design §8)
+        self.assertGreater(v["G-0002"]["scope_searched"]["programs"], 0)
         self.assertEqual(v["G-0003"]["verdict"], "적용 제외(연계 시스템: 금융정보시스템)")
         self.assertEqual(v["C-0001"]["verdict"], "대응 있음")
         self.assertEqual(v["C-0002"]["verdict"], "지침 근거 없음 후보")
@@ -323,6 +351,18 @@ class CompareTest(Base):
         self.assertIn("적용 제외", html)
         self.assertIn("3044848", html)
 
+    def test_incomplete_run_is_marked_in_the_report(self):
+        self.build_all()
+        rows = store.read_jsonl(store.path(self.work, "guideline_assign"))
+        store.write_jsonl(store.path(self.work, "guideline_assign"), rows[1:])
+        self.assertFalse(compare.run(self.work)["ok"])
+        summary = compare.run(self.work, allow_incomplete=True)
+        self.assertTrue(summary["incomplete"])
+        html = Path(api.report_build(self.work)["report"]).read_text(encoding="utf-8")
+        self.assertIn("미완료 상태의 대조", html)
+        self.assertIn("배정 안 된 조각 1", html)
+        self.assertIn("C-0001: ", html)  # per-pair result column
+
     def test_missing_db_value_is_not_guessed(self):
         self.build_all(snapshot=False)
         v = {r["rule_id"]: r for r in store.read_jsonl(store.path(self.work, "compare"))}
@@ -332,8 +372,27 @@ class CompareTest(Base):
         self.build_all()
         rows = store.read_jsonl(store.path(self.work, "code_rules"))
         rows[0]["atoms"][0]["op"] = "<="
+        # the code says '<': a code rule that says '<=' is refused before any comparison (review M2)
+        r = api.rules_put(self.work, [rows[0]])
+        self.assertFalse(r["ok"])
+        self.assertIn("인용한 원자의 비교", r["problems"][0]["problem"])
         store.write_jsonl(store.path(self.work, "code_rules"), rows)
-        compare.run(self.work)
+        self.assertFalse(compare.run(self.work)["ok"])  # the stored rule fails rules_check: no comparison
+        # the same rule over code that really says '<=' matches
+        fix = self.tmp / "fix"
+        shutil.copytree(FIX, fix)
+        java = fix / "server/IncomeService.java"
+        java.write_text(java.read_text(encoding="utf-8").replace("recognizedIncome < limit", "recognizedIncome <= limit"),
+                        encoding="utf-8")
+        api.code_scan(self.work, fix)
+        atom = next(a["id"] for a in store.read_jsonl(store.path(self.work, "code_atoms"))
+                    if a.get("text") == "recognizedIncome <= limit")
+        rows[0]["source"] = {"atoms": [atom]}
+        self.assertTrue(api.rules_put(self.work, [rows[0]])["ok"])
+        api.code_scope(self.work, entries=["Income.clx"], terms=["STD:T001"])
+        self.assertTrue(api.code_mark(self.work, [{"atom": DATE_KEY_ATOM, "reason": "결과 행을 찾는 결정일자 키"}])["ok"])
+        res = compare.run(self.work)
+        self.assertTrue(res.get("ok", True), res)
         v = {r["rule_id"]: r for r in store.read_jsonl(store.path(self.work, "compare"))}
         self.assertEqual(v["G-0001"]["verdict"], "일치")
 
@@ -346,6 +405,9 @@ class CompareTest(Base):
         rows = store.read_jsonl(store.path(self.work, "guideline_rules"))
         rows[0]["system_boundary"] = {"value": "UNKNOWN", "evidence": {"fragment": F[0], "quote": "소득인정액이"},
                                       "reason": "어느 시스템인지 문장에 없음"}
+        store.write_jsonl(store.path(self.work, "guideline_rules"), rows)
+        self.assertFalse(compare.run(self.work)["ok"])  # UNKNOWN without candidates fails rules_check (M7)
+        rows[0]["system_boundary"]["candidates"] = ["TARGET", "EXTERNAL"]
         store.write_jsonl(store.path(self.work, "guideline_rules"), rows)
         compare.run(self.work)
         v = {r["rule_id"]: r for r in store.read_jsonl(store.path(self.work, "compare"))}
@@ -368,6 +430,14 @@ class InterfaceTest(Base):
         self.assertIn("ingest", out["error"])
         code, out, _ = self.rk("status")
         self.assertEqual((code, out["terms_count"]["standard"]), (0, 4))
+
+    def test_ascii_output_for_a_cp949_console(self):
+        self.build_all()
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        p = subprocess.run([sys.executable, "-X", "utf8", str(KIT / "rk.py"), "--work", str(self.work), "--ascii",
+                            "guideline", "coverage"], capture_output=True, env=env, timeout=60)
+        self.assertTrue(all(b < 128 for b in p.stdout), p.stdout[:200])
+        self.assertTrue(json.loads(p.stdout.decode("ascii"))["complete"])
 
     def test_job_runs_in_background(self):
         code, out, _ = self.rk("job", "start", "--", "code", "scan", "--root", str(FIX))
@@ -425,6 +495,16 @@ class BundleTest(unittest.TestCase):
                     str(tmp / "kit" / "tests" / "fixtures" / "income"))
             self.assertEqual(json.loads(p.stdout)["atoms"], 7, p.stderr)
             self.assertGreater(info["files"], 20)
+            p = run(str(tmp / "rulekit-bundle.txt"), "check", str(tmp / "kit"))
+            self.assertEqual(p.returncode, 0, p.stdout)
+            (tmp / "kit" / "rulekit" / "cli.py").write_text("# edited\n", encoding="utf-8")
+            (tmp / "kit" / "rulekit" / "store.py").unlink()
+            p = run(str(tmp / "rulekit-bundle.txt"), "check", str(tmp / "kit"))
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("DIFFERENT rulekit/cli.py", p.stdout)
+            self.assertIn("MISSING rulekit/store.py", p.stdout)
+            p = run(str(tmp / "rulekit-bundle.txt"), "install", str(tmp / "kit"))
+            self.assertEqual(p.returncode, 0, p.stdout)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

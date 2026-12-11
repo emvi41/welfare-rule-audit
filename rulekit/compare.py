@@ -15,6 +15,7 @@ Candidates only: a person confirms.
 """
 from __future__ import annotations
 
+import re
 from fractions import Fraction
 
 from . import boundary as B, store, terms as T
@@ -82,8 +83,12 @@ def _resolve(d, atom, snap, bind):
     if ref is None:
         v, u = _num(atom.get("value"), unit)
         return (v if v is not None else atom.get("value")), u, {"kind": "literal"}
+    mult = _multiplier(ref)
     if ref.get("kind") == "item":
-        return ("item", _canon(d, ref["item"])), unit, {"kind": "item"}
+        # an item times a factor ('기준중위소득의 30%'): equal only when both the item and the factor are
+        return ("item", _canon(d, ref["item"]), str(mult)), unit, {"kind": "item", "multiplier": str(mult)}
+    if ref.get("kind") == "expr":
+        return ("expr", normalize_expr(d, ref.get("expr", ""))), unit, {"kind": "expr", "expr": ref.get("expr")}
     if ref.get("kind") == "db":
         key = {}
         for k, v in (ref.get("key") or {}).items():
@@ -99,9 +104,39 @@ def _resolve(d, atom, snap, bind):
             why = "스냅샷에 행이 없습니다" if not hits else f"행이 {len(hits)}개입니다"
             return None, unit, {"kind": "db", "table": ref["table"], "column": ref["column"], "key": key, "missing": why}
         v, u = _num(hits[0].get("value"), ref.get("unit", unit))
-        return v, u, {"kind": "db", "table": ref["table"], "column": ref["column"], "key": key,
-                      "queried_at": hits[0].get("queried_at")}
+        prov = {"kind": "db", "table": ref["table"], "column": ref["column"], "key": key,
+                "queried_at": hits[0].get("queried_at")}
+        if v is not None and mult != 1:
+            v = v * mult
+            prov["multiplier"] = str(mult)
+        return v, u, prov
     return None, unit, {"kind": ref.get("kind"), "missing": "알 수 없는 value_ref"}
+
+
+def _multiplier(ref: dict) -> Fraction:
+    m = ref.get("multiplier", 1)
+    try:
+        return Fraction(str(m))
+    except (ValueError, ZeroDivisionError):
+        return Fraction(1)
+
+
+_EXPR_TOKEN = re.compile(r"(STD:[^\s()*/+\-]+|PRJ-\d{4,})|(\d[\d,]*(?:\.\d+)?)|([()*/+\-])|(\S)")
+
+
+def normalize_expr(d, expr: str) -> str:
+    """Spacing, thousands commas, number spelling (0.30 = 0.3) and term aliases taken out of a formula, so the
+    same formula written two ways compares equal. Algebra (a*0.3 vs 0.3*a) is not normalized: a different
+    spelling is left to a person, never called a mismatch (compare_atom)."""
+    out = []
+    for term, num, sym, other in _EXPR_TOKEN.findall(expr or ""):
+        if term:
+            out.append(_canon(d, term))
+        elif num:
+            out.append(str(Fraction(num.replace(",", ""))))
+        else:
+            out.append(sym or other)
+    return " ".join(out)
 
 
 def _match_score(d, ga, ca):
@@ -144,6 +179,14 @@ def compare_atom(d, ga, ca, snap):
             field = "값" if gv != cv else "경계"
             diffs.append({"field": field, "guideline": [ga.get("op"), str(gv)], "code": [ca.get("op"), str(cv)],
                           "sample": rows[0], "samples": rows})
+    elif (isinstance(gv, tuple) and gv[0] == "expr") or (isinstance(cv, tuple) and cv[0] == "expr"):
+        if ga.get("op") != ca.get("op"):
+            diffs.append({"field": "조건", "guideline": [ga.get("op"), str(gv)], "code": [ca.get("op"), str(cv)]})
+        elif gv != cv:
+            # two spellings of a formula may still be the same arithmetic: a person decides
+            return diffs, [{"side": "both", "reason": "산식이 글자로 달라 같은 계산인지 사람이 확인합니다",
+                            "ref": {"kind": "expr", "guideline": gprov.get("expr"), "code": cprov.get("expr")}}], \
+                {"guideline": gprov, "code": cprov}
     else:
         if ga.get("op") != ca.get("op") or str(gv) != str(cv):
             diffs.append({"field": "값", "guideline": [ga.get("op"), str(gv)], "code": [ca.get("op"), str(cv)]})
@@ -226,6 +269,17 @@ def compare_pair(d, g, c, snap) -> dict:
     return out
 
 
+def scope_searched(work) -> dict:
+    """What a '미구현 후보' was looked for in (design §8 scope_searched): no code rule names its items within
+    this scope, which says nothing about code outside it."""
+    sc = store.read_json(store.path(work, "code_scope")) or {}
+    at = sc.get("atoms") or {}
+    return {"mode": sc.get("mode"), "programs": sc.get("scope_nodes"), "entries_reached": len(sc.get("entries_reached") or []),
+            "entries_in_source": sc.get("entries_in_source"), "business_atoms_in_scope": at.get("business_in_scope"),
+            "business_atoms_out_of_scope": at.get("business_out_of_scope"),
+            "touching_unreached": len(sc.get("touching_unreached") or [])}
+
+
 def run(work, allow_incomplete: bool = False) -> dict:
     d = T.Dictionary.load(work)
     g_rules = store.read_jsonl(store.path(work, "guideline_rules"))
@@ -236,6 +290,7 @@ def run(work, allow_incomplete: bool = False) -> dict:
                 "readiness": gate}
     snap = Snapshot(store.read_json(store.path(work, "compare").parent / "db_snapshot.json", []))
     quality = page_quality(work)
+    searched = scope_searched(work)
     by_item = {}
     for c in c_rules:
         for a in c.get("atoms", []):
@@ -263,7 +318,7 @@ def run(work, allow_incomplete: bool = False) -> dict:
             if impl == "UNKNOWN" or impl is None:
                 verdicts.append(row | {"verdict": "판단 불가(구현 가능성 미확정)", "code_rules": []})
             elif impl in ("SYSTEM", "PARTIAL_SYSTEM") and g.get("modality") != "PERMISSION":
-                verdicts.append(row | {"verdict": "미구현 후보", "code_rules": []})
+                verdicts.append(row | {"verdict": "미구현 후보", "code_rules": [], "scope_searched": searched})
             else:
                 verdicts.append(row | {"verdict": "적용 제외(재량·비시스템, 구현 없음)", "code_rules": []})
             if held:
@@ -275,6 +330,7 @@ def run(work, allow_incomplete: bool = False) -> dict:
             v = ("미구현 후보" if impl in ("SYSTEM", "PARTIAL_SYSTEM") and g.get("modality") != "PERMISSION"
                  else "판단 불가(구현 가능성 미확정)" if impl in ("UNKNOWN", None) else "적용 제외(재량·비시스템, 구현 없음)")
             verdicts.append(row | {"verdict": v, "code_rules": cands, "pairs": pairs,
+                                   **({"scope_searched": searched} if v == "미구현 후보" else {}),
                                    "note": "같은 항목을 쓰는 코드 규칙은 있으나 모두 다른 효과를 정합니다"}
                             | ({"ocr_quality": held} if held else {}))
             continue

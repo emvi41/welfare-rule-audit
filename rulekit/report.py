@@ -48,12 +48,51 @@ def build(work) -> str:
         s = v.get("source") or {}
         return ", ".join(s.get("fragments", []) or s.get("atoms", []))
 
+    def pair_text(v):
+        out = []
+        for p in v.get("pairs", []) or []:
+            d = len(p.get("differences") or [])
+            out.append(f"{p.get('code_rule')}: {p.get('verdict', '')}"
+                       + (f", 효과 {p['effect']}" if p.get("effect") not in (None, "same") else "")
+                       + (f", 차이 {d}" if d else ""))
+        return "; ".join(out)
+
+    def ocr_text(v):
+        return ", ".join(f"p.{q.get('page')} {q.get('gate', '')}" for q in v.get("ocr_quality", []) or [])
+
     g_table = rows(g, [("규칙", lambda v: v["rule_id"]), ("판정", lambda v: v["verdict"]),
                        ("내용", lambda v: v.get("statement")), ("차이·사유", diff_text),
-                       ("지침 위치", src), ("코드 규칙", lambda v: ", ".join(v.get("code_rules", []) or []))])
+                       ("지침 위치", src), ("코드 규칙", lambda v: ", ".join(v.get("code_rules", []) or [])),
+                       ("짝별 결과", pair_text), ("OCR 품질", ocr_text)])
     c_table = rows(c, [("규칙", lambda v: v["rule_id"]), ("판정", lambda v: v["verdict"]),
                        ("내용", lambda v: v.get("statement")), ("코드 위치", src),
                        ("지침 규칙", lambda v: ", ".join(v.get("guideline_rules", []) or []))])
+
+    rd = summary.get("readiness") or {}
+    open_ = rd.get("open") or {}
+    banner = ""
+    if summary.get("incomplete"):
+        lines = []
+        gl = open_.get("guideline")
+        if isinstance(gl, dict):
+            lines.append(f"지침: 배정 안 된 조각 {gl.get('open_fragments_count', 0)}, 닫히지 않은 표지 {gl.get('open_markers_count', 0)}, "
+                         f"풀리지 않은 참조 {gl.get('open_references_count', 0)}, 문제 {gl.get('problems_count', 0)}")
+            for k, name in (("missing_source_pages", "원문 미확보 쪽"), ("held_pages", "OCR 보류 쪽"),
+                            ("unmeasured_pages", "글자 수를 잴 수 없는 쪽"), ("char_accounting_mismatch_pages", "글자 수 불일치 쪽")):
+                if gl.get(k):
+                    lines.append(f"{name}: {', '.join(map(str, gl[k][:30]))}")
+        elif gl:
+            lines.append(f"지침: {gl}")
+        cd = open_.get("code")
+        if isinstance(cd, dict):
+            lines.append(f"코드: 배정 안 된 범위 안 원자 {cd.get('open_atoms', 0)}, 진입점에서 닿지 않는 데이터 접근 {cd.get('touching_unreached', 0)}")
+        elif cd:
+            lines.append(f"코드: {cd}")
+        if open_.get("rules"):
+            lines.append(f"규칙 검사: 문제 {open_['rules'].get('problems', 0)}, 용어 문제 {open_['rules'].get('term_problems', 0)}")
+        banner = ('<div style="background:#fff3cd;border:2px solid #d39e00;padding:8px 12px;margin:8px 0">'
+                  "<b>미완료 상태의 대조입니다. 아래 항목이 닫히기 전의 판정은 확정할 수 없습니다.</b><ul>"
+                  + "".join(f"<li>{_e(x)}</li>" for x in lines) + "</ul></div>")
 
     def counts(s):
         return " · ".join(f"{_e(k)} {n}" for k, n in sorted((s.get("verdicts") or {}).items()))
@@ -63,6 +102,7 @@ def build(work) -> str:
 td,th{{border:1px solid #bbb;padding:4px 6px;vertical-align:top}}th{{background:#f3f3f3}}.n{{font-size:20px;font-weight:bold}}</style></head><body>
 <h1>지침·코드 대조 결과</h1>
 <p>판정은 도구의 후보이며 확정은 담당자가 한다.</p>
+{banner}
 <h2>지침 → 코드</h2><p class="n">대상 규칙 {gs.get('denominator', 0)}건</p><p>{counts(gs)}</p>
 <p>적용 제외 {gs.get('excluded', 0)}건(연계 시스템·수작업·재량): {counts({'verdicts': gs.get('excluded_verdicts', {})})}</p>
 {g_table}

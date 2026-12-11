@@ -225,7 +225,12 @@ def code_next(work, programs=5):
 
 def code_mark(work, atoms):
     rows = []
-    for a in _list(atoms):
+    items = _list(atoms)
+    with codeatoms.AtomIndex(work) as index:
+        unknown = [a.get("atom") for a in items if a.get("atom") not in index]
+    if unknown:
+        return {"ok": False, "error": f"원자 장부에 없는 원자 ID: {unknown[:10]}", "unknown": len(unknown)}
+    for a in items:
         if not (a.get("reason") or "").strip():
             return {"ok": False, "error": f"{a.get('atom')}: reason이 필요합니다"}
         rows.append({"atom": a["atom"], "class": "non_business", "reason": a["reason"]})
@@ -255,7 +260,8 @@ def rules_put(work, rules):
     for r in rows:
         r["fingerprint"] = R.fingerprint(r, by_id)
         mine = [{"rule_id": r.get("rule_id"), "problem": p}
-                for p in R.check(r, dictionary=d, fragments=by_id, atom_ids=atom_index, cfg=cfg)]
+                for p in R.check(r, dictionary=d, fragments=by_id, atom_ids=atom_index, cfg=cfg,
+                        atom_get=atom_index.get if atom_index is not None else None)]
         tp = T.check_rules(d, [r])["problems"]
         if mine or tp:
             problems += mine
