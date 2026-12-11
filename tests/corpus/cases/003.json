@@ -224,8 +224,372 @@
   },
   "db": {
    "stage": "M2",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "db-case-1",
+    "spec": {
+     "table": "RK_TEST.CRIT_AMT",
+     "columns": [
+      {
+       "name": "BIZ_CD",
+       "type": "VARCHAR2",
+       "data_length": 10
+      },
+      {
+       "name": "YEAR_CD",
+       "type": "VARCHAR2",
+       "data_length": 4
+      },
+      {
+       "name": "HHLD_CNT",
+       "type": "NUMBER",
+       "data_length": 22
+      },
+      {
+       "name": "AMT",
+       "type": "NUMBER",
+       "data_length": 22
+      }
+     ],
+     "keys": [
+      "BIZ_CD",
+      "YEAR_CD",
+      "HHLD_CNT"
+     ],
+     "unique_key": true,
+     "where": "",
+     "page_size": 500
+    },
+    "replies": [
+     {
+      "rows": [
+       {
+        "PARAMETER": "NLS_CHARACTERSET",
+        "VALUE": "KO16MSWIN949"
+       },
+       {
+        "PARAMETER": "NLS_NCHAR_CHARACTERSET",
+        "VALUE": "AL16UTF16"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "SCN": "48151623"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 28,
+        "HSUM": "3083789146021145"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1013700",
+        "RH": "2A4CD5CF8DF5A1DC6D2418A7800BBF8E871000A19C0BF9B349F1B7BAE0BB2A73",
+        "RID": "AAAR3sAAEAAAABkAAY",
+        "RN": 25
+       },
+       {
+        "C1": "B001",
+        "C2": "2024",
+        "C3": "5",
+        "C4": "1015070",
+        "RH": "3E336F55AC4823555BFB1F9FC3146AA6235E555ED3246A918D0CDC5AE92C8FD0",
+        "RID": "AAAR3sAAEAAAABkAAL",
+        "RN": 12
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1009590",
+        "RH": "32B4BEB931B1330BDE9F648ADE6841D6665A6218C715F5EBCD5B6F0D312F926C",
+        "RID": "AAAR3sAAEAAAABkAAV",
+        "RN": 22
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1016440",
+        "RH": "D52F339CD3067A18A6C63AD1C237562D362413630D3DE8CBC8EF7CFE29D5D69F",
+        "RID": "AAAR3sAAEAAAABkAAa",
+        "RN": 27
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1008220",
+        "RH": "6870F63736554D7685B6646E5A55A40624E16DCAC22E0BC3A4AF4A6712B8D801",
+        "RID": "AAAR3sAAEAAAABkAAU",
+        "RN": 21
+       },
+       {
+        "C1": "B000",
+        "C2": "2024",
+        "C3": "2",
+        "C4": "1001370",
+        "RH": "95F1D2AC15F149FDBA0890B8627B63EA39284960B0F8312019DEC06D3E738BB6",
+        "RID": "AAAR3sAAEAAAABkAAB",
+        "RN": 2
+       },
+       {
+        "C1": "B001",
+        "C2": "2024",
+        "C3": "2",
+        "C4": "1010960",
+        "RH": "05280660E56B9F5E96EFBD47030AF194DAE907799A0B3CEC827F83772A34B4A8",
+        "RID": "AAAR3sAAEAAAABkAAI",
+        "RN": 9
+       },
+       {
+        "C1": "B000",
+        "C2": "2024",
+        "C3": "1",
+        "C4": "1000000",
+        "RH": "73DF95BA6297CEE8B1111ECA6664A980E09AD78C2513BA9126D35864096FDFA1",
+        "RID": "AAAR3sAAEAAAABkAAA",
+        "RN": 1
+       },
+       {
+        "C1": "B001",
+        "C2": "2024",
+        "C3": "4",
+        "C4": "1013700",
+        "RH": "CFFE4D2DEC3EFCADABF3764389F5B9F2FAB5888185685A84939665B7D99B3E4D",
+        "RID": "AAAR3sAAEAAAABkAAK",
+        "RN": 11
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1017810",
+        "RH": "3D500D7EC786F68A977AF07AD0F2EBB570E700C4778F90CF7C2C17DE4C73D3BC",
+        "RID": "AAAR3sAAEAAAABkAAb",
+        "RN": 28
+       },
+       {
+        "C1": "B001",
+        "C2": "2024",
+        "C3": "3",
+        "C4": "1012330",
+        "RH": "4EB8455CC85C8EF60FDF367532A1EB132AF5E1030074D1C72F9BFC5F2B09FF5F",
+        "RID": "AAAR3sAAEAAAABkAAJ",
+        "RN": 10
+       },
+       {
+        "C1": "B001",
+        "C2": "2024",
+        "C3": "6",
+        "C4": "1016440",
+        "RH": "10390B3EDDB55709581A4755729A014A0C35FDA9B81DE12D6B3C2EDAEC93A59B",
+        "RID": "AAAR3sAAEAAAABkAAM",
+        "RN": 13
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1005480",
+        "RH": "84FAB09F11CE43070FDDB9C5CE3D424B6DAE9373CFAEE8F0396692A5A2EA96C7",
+        "RID": "AAAR3sAAEAAAABkAAS",
+        "RN": 19
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1001370",
+        "RH": "22CA051E474E27059F53C9D759C87FF79D653C7CC8D5B51C94B19249979145A3",
+        "RID": "AAAR3sAAEAAAABkAAP",
+        "RN": 16
+       },
+       {
+        "C1": "B000",
+        "C2": "2024",
+        "C3": "3",
+        "C4": "1002740",
+        "RH": "75F2661CF522660A4CAF0496A98C88E181150505AB0D30527E908F266297FF68",
+        "RID": "AAAR3sAAEAAAABkAAC",
+        "RN": 3
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1002740",
+        "RH": "52252E89747FE8A2DBBCF414BAFE0410BF6153546040B208D86A8BD7CF455156",
+        "RID": "AAAR3sAAEAAAABkAAQ",
+        "RN": 17
+       },
+       {
+        "C1": "B000",
+        "C2": "2024",
+        "C3": "7",
+        "C4": "1008220",
+        "RH": "476B75FF9C4E7EB1DEA5D82D1AF7C3A7D52282EC224C0B5C674CD62848689417",
+        "RID": "AAAR3sAAEAAAABkAAG",
+        "RN": 7
+       },
+       {
+        "C1": "B001",
+        "C2": "2024",
+        "C3": "7",
+        "C4": "1017810",
+        "RH": "240B5352B20DF1302F46332E9EE5E115071B5E64FB595075BAA9487978BFE98F",
+        "RID": "AAAR3sAAEAAAABkAAN",
+        "RN": 14
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1000000",
+        "RH": "B9B1E46370DF3ADE7DDFDB956A9FF92C3BFB93B9DFDB57233EC77051AC19C0A0",
+        "RID": "AAAR3sAAEAAAABkAAO",
+        "RN": 15
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1015070",
+        "RH": "8227B26D1831960A4C08C0D6B4E85DF08155982FD90D6BF295CC3D0BFEADCA8B",
+        "RID": "AAAR3sAAEAAAABkAAZ",
+        "RN": 26
+       },
+       {
+        "C1": "B001",
+        "C2": "2024",
+        "C3": "1",
+        "C4": "1009590",
+        "RH": "557CE0B5034A82ACEC62FAA96C342225012F536BD2AC26A3D817B971A8FB6C41",
+        "RID": "AAAR3sAAEAAAABkAAH",
+        "RN": 8
+       },
+       {
+        "C1": "B000",
+        "C2": "2024",
+        "C3": "6",
+        "C4": "1006850",
+        "RH": "E37F7634900D64FFEE184B5BCE1DFE82C838C3027BBF33D6BF9F86CA2257EFC7",
+        "RID": "AAAR3sAAEAAAABkAAF",
+        "RN": 6
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1010960",
+        "RH": "2312CF0755184A2E2757FCE514EC328692C429B808B7E3FBDD03C24627B83280",
+        "RID": "AAAR3sAAEAAAABkAAW",
+        "RN": 23
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1006850",
+        "RH": "29A5912F6C51ACDA48606401AE6CD930B7CFCCA81118DA5EE93B2971AFB9090D",
+        "RID": "AAAR3sAAEAAAABkAAT",
+        "RN": 20
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1004110",
+        "RH": "6CD5512289190544BB57C3FA85BD7EFA293B65E4B383501EA3AA7D1DE41E9C40",
+        "RID": "AAAR3sAAEAAAABkAAR",
+        "RN": 18
+       },
+       {
+        "C1": "B000",
+        "C2": "2024",
+        "C3": "5",
+        "C4": "1005480",
+        "RH": "33412D3D42FAF4EF4821C2D136BE4746A2DA7E3E72C3EB3737B398E78067F708",
+        "RID": "AAAR3sAAEAAAABkAAE",
+        "RN": 5
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1012330",
+        "RH": "81CDC7A52E10FF8FFDBD9DE222AEFA48CCBF8089903A3CF52E3FBA21FEC25BDC",
+        "RID": "AAAR3sAAEAAAABkAAX",
+        "RN": 24
+       },
+       {
+        "C1": "B000",
+        "C2": "2024",
+        "C3": "4",
+        "C4": "1004110",
+        "RH": "E1DCAD2E46FD53A0950A6A50FA0CCCA3D4F6A627A7A060D11001F02BE9E79547",
+        "RID": "AAAR3sAAEAAAABkAAD",
+        "RN": 4
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 28,
+        "HSUM": "3083789146021145"
+       }
+      ]
+     }
+    ],
+    "lookups": [
+     {
+      "YEAR_CD": "2026"
+     },
+     {
+      "YEAR_CD": "2025",
+      "BIZ_CD": "B001"
+     }
+    ]
+   },
+   "expect": {
+    "verdict": "accepted",
+    "warnings": [],
+    "value": {
+     "rows": 28,
+     "pages": 1,
+     "attempts": 1,
+     "groups": 1,
+     "cursors": [],
+     "first_page_cond": false,
+     "distinct_hashes": 28,
+     "lookups": [
+      {
+       "equals": {
+        "YEAR_CD": "2026"
+       },
+       "rows": 0
+      },
+      {
+       "equals": {
+        "YEAR_CD": "2025",
+        "BIZ_CD": "B001"
+       },
+       "rows": 7
+      }
+     ]
+    }
+   }
   }
  }
 }

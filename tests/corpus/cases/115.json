@@ -4,8 +4,123 @@
  "layers": {
   "db": {
    "stage": "M2",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "db-case-1",
+    "spec": {
+     "table": "RK_TEST.CRIT_AMT",
+     "columns": [
+      {
+       "name": "BIZ_CD",
+       "type": "VARCHAR2",
+       "data_length": 10
+      },
+      {
+       "name": "YEAR_CD",
+       "type": "VARCHAR2",
+       "data_length": 4
+      },
+      {
+       "name": "HHLD_CNT",
+       "type": "NUMBER",
+       "data_length": 22
+      },
+      {
+       "name": "AMT",
+       "type": "NUMBER",
+       "data_length": 22
+      }
+     ],
+     "keys": [
+      "BIZ_CD",
+      "YEAR_CD",
+      "HHLD_CNT"
+     ],
+     "unique_key": true,
+     "where": "",
+     "page_size": 500
+    },
+    "replies": [
+     {
+      "rows": [
+       {
+        "PARAMETER": "NLS_CHARACTERSET",
+        "VALUE": "KO16MSWIN949"
+       },
+       {
+        "PARAMETER": "NLS_NCHAR_CHARACTERSET",
+        "VALUE": "AL16UTF16"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "SCN": "48151623"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 3,
+        "HSUM": "332744404708524"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1001370",
+        "RH": "22CA051E474E27059F53C9D759C87FF79D653C7CC8D5B51C94B19249979145A3",
+        "RID": "AAAR3sAAEAAAABkAAB",
+        "RN": 2
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1002740",
+        "RH": "52252E89747FE8A2DBBCF414BAFE0410BF6153546040B208D86A8BD7CF455156",
+        "RID": "AAAR3sAAEAAAABkAAC",
+        "RN": 3
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1000000",
+        "RH": "B9B1E46370DF3ADE7DDFDB956A9FF92C3BFB93B9DFDB57233EC77051AC19C0A0",
+        "RID": "AAAR3sAAEAAAABkAAA",
+        "RN": 1
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 3,
+        "HSUM": "332744404708524"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "verdict": "accepted",
+    "warnings": [],
+    "value": {
+     "rows": 3,
+     "pages": 1,
+     "attempts": 1,
+     "groups": 1,
+     "cursors": [],
+     "first_page_cond": false,
+     "distinct_hashes": 3
+    }
+   }
   }
  }
 }

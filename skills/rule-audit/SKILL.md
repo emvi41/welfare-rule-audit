@@ -154,7 +154,8 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    기준값의 배수면 `"multiplier": 0.3`(기준중위소득의 30%), 다른 용어의 배수면 `{"kind": "item", "item": "STD:...", "multiplier": 0.3}`, 산식이면 `{"kind": "expr", "expr": "STD:A * 0.3 + 1000"}`(용어 ID·숫자·`+ - * / ( )`만). 산식은 글자가 다르면 같은 계산인지 사람이 본다.
    지침 규칙이 값 표(`kind: table`)면 코드 쪽은 기준 테이블을 읽는 원자 하나에 `value_ref(kind: db)`로 쓰고 `key`에 표의 키를 모두 잇는다(연도 컬럼 포함). 도구가 두 층으로 본다: 구조(항목·연산자·조회 키), 값(지침 표의 행마다 DB 행).
    코드가 가구원수별 값을 `if`·`case`로 박아 두었으면(하드코딩) 분기마다 코드 규칙을 쓰고 `context.when`에 그 키를 쓴다. 도구가 지침 표의 행과 짝짓는다.
-6. 기준값 조회: `oracle19c-mcp`로 `check-sql`을 통과한 SELECT만 실행한다(0.1). 결과를 `{"table","column","key","value","queried_at","sql"}` 행으로 파일에 쓰고 `RK db put --from <파일>`. 지침의 적용 시점(기준일)에 맞는 행을 고른다. 값 표면 그 연도의 **모든 행**을 조회한다(지침에 없는 DB 행도 보고서에 나온다). 테이블 명세(컬럼·주석)가 필요하면 `oracle19c-mcp`의 명세 도구를 쓴다.
+6. 기준 테이블 스냅샷(검증된 받기): 테이블 명세(`ALL_TAB_COLUMNS`의 열 이름·형식·DATA_LENGTH·CHAR_LENGTH, 기본 키·유일 키)를 먼저 읽어 `{"table","columns","keys","where","page_size"}` 파일로 쓰고 `RK db snap-start --spec <파일>`. 결과의 `next.sql`을 **고치지 않고** `oracle19c-mcp`로 실행해, 결과 행을 파일로 쓰고 `RK db snap-put --id <id> --from <파일>`. 조회가 오류면 `--failed "<오류 글>"`. `status`가 `accepted`가 될 때까지 되풀이한다. `rejected`·`failed`·`error`면 그 사유를 보고하고, 그 값을 쓰는 판정은 판단 불가(스냅샷 실패)다. `flags`(시점 미고정·약한 검사)는 보고서에 그대로 남는다.
+   예전 방식: `oracle19c-mcp`로 `check-sql`을 통과한 SELECT만 실행한다(0.1). 결과를 `{"table","column","key","value","queried_at","sql"}` 행으로 파일에 쓰고 `RK db put --from <파일>`. 지침의 적용 시점(기준일)에 맞는 행을 고른다. 값 표면 그 연도의 **모든 행**을 조회한다(지침에 없는 DB 행도 보고서에 나온다). 테이블 명세(컬럼·주석)가 필요하면 `oracle19c-mcp`의 명세 도구를 쓴다.
 7. `RK code coverage`가 `complete: true`가 될 때까지 3~6.
 
 ## 4. 3단계: 대조·보고

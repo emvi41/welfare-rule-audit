@@ -4,6 +4,8 @@ Each function takes the work folder first and returns a JSON-serialisable dict.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import time
 from pathlib import Path
@@ -501,6 +503,59 @@ def db_snapshot_put(work, rows):
         cur.append(r)
     store.write_json(p, cur)
     return {"ok": True, "rows": len(cur)}
+
+
+def db_snap_start(work, spec, settings=None):
+    """Design §9.9 snapshot of one table: the tool writes each read-only SELECT, Qwen runs it with the Oracle MCP and
+    hands the rows back with db_snap_put, until the snapshot is accepted, rejected or failed (table kept changing)."""
+    from . import dbsnap
+    try:
+        s = dbsnap.Session(spec, settings)
+        nxt = s.next()
+    except dbsnap.SnapshotError as e:
+        return {"ok": False, "error": str(e)}
+    sid = "dbs-" + hashlib.sha256(json.dumps([spec, time.time()], ensure_ascii=False, default=str).encode()).hexdigest()[:12]
+    store.write_json(_snap_state(work, sid), {"settings": settings or {}, "state": s.state})
+    return {"ok": True, "id": sid, "next": nxt}
+
+
+def db_snap_put(work, id, rows=None, failed=None):
+    from . import dbsnap
+    try:
+        p = _snap_state(work, id)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    saved = store.read_json(p)
+    if not saved:
+        return {"ok": False, "error": f"받기 {id}가 없습니다"}
+    s = dbsnap.Session(None, saved["settings"], saved["state"])
+    if s.state["status"] != "open":
+        return {"ok": False, "error": f"이미 끝난 받기입니다({s.state['status']})"}
+    try:
+        nxt = s.put(_list(rows), failed)
+    except dbsnap.SnapshotError as e:
+        s.state["status"], s.state["reason"] = "error", str(e)
+        store.write_json(p, {"settings": saved["settings"], "state": s.state})
+        return {"ok": False, "error": str(e), "status": "error"}
+    out = {"ok": True, "id": id, "status": s.state["status"]}
+    if s.state["status"] == "accepted":
+        snap = s.state.pop("snapshot")
+        f = store.path(work, "compare").parent / "db_snapshots" / (snap["id"].replace(":", "_") + ".json")
+        store.write_json(f, snap)
+        s.state["snapshot_id"] = snap["id"]
+        out |= {"snapshot_id": snap["id"], "snapshot_file": str(f), "rows": snap["count"], "flags": snap["flags"]}
+    elif s.state["status"] != "open":
+        out["reason"] = s.state.get("reason")
+    else:
+        out["next"] = nxt
+    store.write_json(p, {"settings": saved["settings"], "state": s.state})
+    return out
+
+
+def _snap_state(work, sid):
+    if not re.fullmatch(r"dbs-[0-9a-f]{12}", str(sid)):
+        raise ValueError(f"받기 ID 형식이 아닙니다: {sid!r}")
+    return store.path(work, "compare").parent / "db_snap" / f"{sid}.json"
 
 
 def sql_check(sql):

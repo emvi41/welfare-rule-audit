@@ -139,6 +139,12 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("db", help="오라클 조회 결과 스냅샷").add_subparsers(dest="cmd", required=True)
     x = d.add_parser("put")
     x.add_argument("--from", dest="src", required=True)
+    x = d.add_parser("snap-start", help="기준 테이블 스냅샷 받기 시작(검증된 쪽 나누기·행 해시, 설계도 §9.9)")
+    x.add_argument("--spec", required=True, help="{table, columns:[{name,type,data_length,char_length}], keys, unique_key, where, page_size}")
+    x = d.add_parser("snap-put", help="도구가 낸 조회문의 결과를 넘기고 다음 조회문을 받음")
+    x.add_argument("--id", required=True)
+    x.add_argument("--from", dest="src", help="조회 결과 행 JSON/JSONL")
+    x.add_argument("--failed", help="조회가 오류로 끝났으면 그 오류 글(SCN 조회 권한 없음 등)")
     x = d.add_parser("check-sql", help="oracle19c-mcp에 보내기 전: 읽기 전용 SELECT 한 문장인지")
     x.add_argument("--sql")
     x.add_argument("--sql-file", help="조회문이 든 파일(cmd에서 따옴표가 번거로울 때)")
@@ -226,6 +232,10 @@ def dispatch(ns) -> dict:
     if g == "boundary":
         return api.boundary_hints(w, ns.text)
     if g == "db":
+        if c == "snap-start":
+            return api.db_snap_start(w, json.loads(Path(ns.spec).read_text(encoding="utf-8-sig")))
+        if c == "snap-put":
+            return api.db_snap_put(w, ns.id, _load_rows(ns.src) if ns.src else [], ns.failed)
         if c == "check-sql":
             sql = ns.sql if ns.sql is not None else (Path(ns.sql_file).read_text(encoding="utf-8") if ns.sql_file else "")
             return api.sql_check(sql)

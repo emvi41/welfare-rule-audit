@@ -4,8 +4,271 @@
  "layers": {
   "db": {
    "stage": "M2",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "db-case-1",
+    "spec": {
+     "table": "RK_TEST.CRIT_AMT",
+     "columns": [
+      {
+       "name": "BIZ_CD",
+       "type": "VARCHAR2",
+       "data_length": 10
+      },
+      {
+       "name": "YEAR_CD",
+       "type": "VARCHAR2",
+       "data_length": 4
+      },
+      {
+       "name": "HHLD_CNT",
+       "type": "NUMBER",
+       "data_length": 22
+      },
+      {
+       "name": "AMT",
+       "type": "NUMBER",
+       "data_length": 22
+      }
+     ],
+     "keys": [
+      "BIZ_CD",
+      "YEAR_CD",
+      "HHLD_CNT"
+     ],
+     "unique_key": true,
+     "where": "",
+     "page_size": 500
+    },
+    "replies": [
+     {
+      "rows": [
+       {
+        "PARAMETER": "NLS_CHARACTERSET",
+        "VALUE": "KO16MSWIN949"
+       },
+       {
+        "PARAMETER": "NLS_NCHAR_CHARACTERSET",
+        "VALUE": "AL16UTF16"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "SCN": "48151623"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 20,
+        "HSUM": "1949420045585794"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1016440",
+        "RH": "81CDC7A52E10FF8FFDBD9DE222AEFA48CCBF8089903A3CF52E3FBA21FEC25BDC",
+        "RID": "AAAR3sAAEAAAABkAAJ",
+        "RN": 10
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1012330",
+        "RH": "D52F339CD3067A18A6C63AD1C237562D362413630D3DE8CBC8EF7CFE29D5D69F",
+        "RID": "AAAR3sAAEAAAABkAAM",
+        "RN": 13
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1019180",
+        "RH": "13654352BC01D6324AEAB2F39A5E9D6771816C3AB38C1E1B36EC3AD1A49D0AD1",
+        "RID": "AAAR3sAAEAAAABkAAO",
+        "RN": 15
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1021920",
+        "RH": "18F095439C2754B56DBB31012ABEA4D8033985516D4F22F3CB4BCBF9E1914717",
+        "RID": "AAAR3sAAEAAAABkAAQ",
+        "RN": 17
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1024660",
+        "RH": "6F3CE05E39659E921320130CF40610504F256BC85B0DC06DFD07470E90D64A04",
+        "RID": "AAAR3sAAEAAAABkAAS",
+        "RN": 19
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1023290",
+        "RH": "F3BA7ECD0293C13768511BA44F5B0C20F3C1A2F66E6FBF1BB8E77DBAE8B1DA01",
+        "RID": "AAAR3sAAEAAAABkAAR",
+        "RN": 18
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1026030",
+        "RH": "0765FED9596770CF598947C3648AF391BD35E73B0DD653CB418356B32BDD9A05",
+        "RID": "AAAR3sAAEAAAABkAAT",
+        "RN": 20
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1009590",
+        "RH": "32B4BEB931B1330BDE9F648ADE6841D6665A6218C715F5EBCD5B6F0D312F926C",
+        "RID": "AAAR3sAAEAAAABkAAH",
+        "RN": 8
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1020550",
+        "RH": "0D38C2C980379927034B8084552851A593BDD7683E25BED9711D36B595DB09FE",
+        "RID": "AAAR3sAAEAAAABkAAP",
+        "RN": 16
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1002740",
+        "RH": "52252E89747FE8A2DBBCF414BAFE0410BF6153546040B208D86A8BD7CF455156",
+        "RID": "AAAR3sAAEAAAABkAAC",
+        "RN": 3
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1015070",
+        "RH": "8227B26D1831960A4C08C0D6B4E85DF08155982FD90D6BF295CC3D0BFEADCA8B",
+        "RID": "AAAR3sAAEAAAABkAAL",
+        "RN": 12
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1001370",
+        "RH": "22CA051E474E27059F53C9D759C87FF79D653C7CC8D5B51C94B19249979145A3",
+        "RID": "AAAR3sAAEAAAABkAAB",
+        "RN": 2
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1017810",
+        "RH": "3D500D7EC786F68A977AF07AD0F2EBB570E700C4778F90CF7C2C17DE4C73D3BC",
+        "RID": "AAAR3sAAEAAAABkAAN",
+        "RN": 14
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1008220",
+        "RH": "6870F63736554D7685B6646E5A55A40624E16DCAC22E0BC3A4AF4A6712B8D801",
+        "RID": "AAAR3sAAEAAAABkAAG",
+        "RN": 7
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1000000",
+        "RH": "B9B1E46370DF3ADE7DDFDB956A9FF92C3BFB93B9DFDB57233EC77051AC19C0A0",
+        "RID": "AAAR3sAAEAAAABkAAA",
+        "RN": 1
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1006850",
+        "RH": "29A5912F6C51ACDA48606401AE6CD930B7CFCCA81118DA5EE93B2971AFB9090D",
+        "RID": "AAAR3sAAEAAAABkAAF",
+        "RN": 6
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1013700",
+        "RH": "2A4CD5CF8DF5A1DC6D2418A7800BBF8E871000A19C0BF9B349F1B7BAE0BB2A73",
+        "RID": "AAAR3sAAEAAAABkAAK",
+        "RN": 11
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1004110",
+        "RH": "6CD5512289190544BB57C3FA85BD7EFA293B65E4B383501EA3AA7D1DE41E9C40",
+        "RID": "AAAR3sAAEAAAABkAAD",
+        "RN": 4
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1010960",
+        "RH": "2312CF0755184A2E2757FCE514EC328692C429B808B7E3FBDD03C24627B83280",
+        "RID": "AAAR3sAAEAAAABkAAI",
+        "RN": 9
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1005480",
+        "RH": "84FAB09F11CE43070FDDB9C5CE3D424B6DAE9373CFAEE8F0396692A5A2EA96C7",
+        "RID": "AAAR3sAAEAAAABkAAE",
+        "RN": 5
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 20,
+        "HSUM": "1949420045585794"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "verdict": "rejected",
+    "subtype": "행 해시 불일치(중계 중 값이 바뀜)",
+    "warnings": [],
+    "value": {
+     "attempts": 1
+    }
+   }
   }
  }
 }

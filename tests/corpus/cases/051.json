@@ -4,8 +4,96 @@
  "layers": {
   "db": {
    "stage": "M2",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "db-case-1",
+    "spec": {
+     "table": "RK_TEST.CRIT_AMT",
+     "columns": [
+      {
+       "name": "NOTE1",
+       "type": "VARCHAR2",
+       "data_length": 20
+      },
+      {
+       "name": "NOTE2",
+       "type": "VARCHAR2",
+       "data_length": 20
+      }
+     ],
+     "keys": [],
+     "unique_key": false,
+     "where": "",
+     "page_size": 500
+    },
+    "replies": [
+     {
+      "rows": [
+       {
+        "PARAMETER": "NLS_CHARACTERSET",
+        "VALUE": "KO16MSWIN949"
+       },
+       {
+        "PARAMETER": "NLS_NCHAR_CHARACTERSET",
+        "VALUE": "AL16UTF16"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "SCN": "48151623"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 2,
+        "HSUM": "268782271320789"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "C1": "a",
+        "C2": "b|c",
+        "RH": "03CAA3C875C96075E58E247D83F4126849F367803DFA5DC0E8159108602661A3",
+        "RID": "AAAR3sAAEAAAABkAAB",
+        "RN": 2
+       },
+       {
+        "C1": "a|b",
+        "C2": "c",
+        "RH": "F0AA1C055D0C6B57E68A861F8C4E7BC7EF675F543A99C66A90D598BEA71A3F0E",
+        "RID": "AAAR3sAAEAAAABkAAA",
+        "RN": 1
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 2,
+        "HSUM": "268782271320789"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "verdict": "accepted",
+    "warnings": [],
+    "value": {
+     "rows": 2,
+     "pages": 1,
+     "attempts": 1,
+     "groups": 1,
+     "cursors": [],
+     "first_page_cond": false,
+     "distinct_hashes": 2
+    }
+   }
   }
  }
 }

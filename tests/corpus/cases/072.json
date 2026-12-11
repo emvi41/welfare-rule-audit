@@ -4,8 +4,454 @@
  "layers": {
   "db": {
    "stage": "M2",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "db-case-1",
+    "spec": {
+     "table": "RK_TEST.CRIT_AMT",
+     "columns": [
+      {
+       "name": "ID",
+       "type": "NUMBER",
+       "data_length": 22
+      },
+      {
+       "name": "D1",
+       "type": "VARCHAR2",
+       "data_length": 1800
+      },
+      {
+       "name": "D2",
+       "type": "VARCHAR2",
+       "data_length": 1800
+      },
+      {
+       "name": "D3",
+       "type": "VARCHAR2",
+       "data_length": 1800
+      }
+     ],
+     "keys": [
+      "ID"
+     ],
+     "unique_key": true,
+     "where": "",
+     "page_size": 500
+    },
+    "replies": [
+     {
+      "rows": [
+       {
+        "PARAMETER": "NLS_CHARACTERSET",
+        "VALUE": "KO16MSWIN949"
+       },
+       {
+        "PARAMETER": "NLS_NCHAR_CHARACTERSET",
+        "VALUE": "AL16UTF16"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "SCN": "48151623"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 40,
+        "HSUM": "4766384188784690"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "C1": "3",
+        "C2": "가가가",
+        "C3": null,
+        "C4": "xxx",
+        "RH": "1336CD672C09453D5A9ECDBD8FBC11A294685E708CDB5A127DC1A23E948F2E56",
+        "RID": "AAAR3sAAEAAAABkAAD",
+        "RN": 4
+       },
+       {
+        "C1": "7",
+        "C2": "가가가가가가가",
+        "C3": "내용7",
+        "C4": "xxxxxxx",
+        "RH": "0AA706779360E269B30E4B45DA51AB82B00C9D432DCE94CC9A28558043E7C7FA",
+        "RID": "AAAR3sAAEAAAABkAAH",
+        "RN": 8
+       },
+       {
+        "C1": "38",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용38",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "E2885BDED0CD558DA01044D1EEC663D8D8AA0D6519D6CC7D1DB56E7DFE21B9DB",
+        "RID": "AAAR3sAAEAAAABkAAm",
+        "RN": 39
+       },
+       {
+        "C1": "9",
+        "C2": "가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxx",
+        "RH": "323622D81A59093C597F6F4AA45A2F828D8E89A606A11752DE92F960E5EAF6E3",
+        "RID": "AAAR3sAAEAAAABkAAJ",
+        "RN": 10
+       },
+       {
+        "C1": "12",
+        "C2": "가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxx",
+        "RH": "0AAE71585BF51C9F01D2B8F17FB243D68B6DEFC14BF2831BDED2728E08263534",
+        "RID": "AAAR3sAAEAAAABkAAM",
+        "RN": 13
+       },
+       {
+        "C1": "11",
+        "C2": "가가가가가가가가가가가",
+        "C3": "내용11",
+        "C4": "xxxxxxxxxxx",
+        "RH": "8D2AE96F4EDD21FEECBE90B417AD3FDAF1CBCC36A2DFD5BFB2C4CCD12FEA45A9",
+        "RID": "AAAR3sAAEAAAABkAAL",
+        "RN": 12
+       },
+       {
+        "C1": "25",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용25",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "00B96ADDF516397631A5BB9B839B578B970BFB5DD2E040758F9F6CF3AE8342FD",
+        "RID": "AAAR3sAAEAAAABkAAZ",
+        "RN": 26
+       },
+       {
+        "C1": "19",
+        "C2": "가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용19",
+        "C4": "xxxxxxxxxxxxxxxxxxx",
+        "RH": "C2795FA43599F389F857284573751569064184B887E602FB798A1B5EFE27A1A8",
+        "RID": "AAAR3sAAEAAAABkAAT",
+        "RN": 20
+       },
+       {
+        "C1": "34",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용34",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "CBE9AA33AE4AAE41A05BEE3B8020E4BAB1E9727A14573F8F4266AE43CF7F233F",
+        "RID": "AAAR3sAAEAAAABkAAi",
+        "RN": 35
+       },
+       {
+        "C1": "35",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용35",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "B0CD830D8FA358C45A4CB13CB383290F536C9E9D0D6307C7484BE4D4C004FA9D",
+        "RID": "AAAR3sAAEAAAABkAAj",
+        "RN": 36
+       },
+       {
+        "C1": "30",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "79BB6B95E4DFDA6C7E67FC3622276CA27462E8BE8D25790C376BF622D8965488",
+        "RID": "AAAR3sAAEAAAABkAAe",
+        "RN": 31
+       },
+       {
+        "C1": "36",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "EE7FC395F7CE15B9711C76E1CDCBBB6E857F84FFCA2F2157D83793C3CC50DDAC",
+        "RID": "AAAR3sAAEAAAABkAAk",
+        "RN": 37
+       },
+       {
+        "C1": "24",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "35402E49BB60738F0A785A6298744EBE0427C668BFDB3F6A5F22AB603EE68377",
+        "RID": "AAAR3sAAEAAAABkAAY",
+        "RN": 25
+       },
+       {
+        "C1": "31",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용31",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "0091BF662B4D5C52FFD6C0DC9ECA9D3762876EE40B7B862D70A64D0F259774C1",
+        "RID": "AAAR3sAAEAAAABkAAf",
+        "RN": 32
+       },
+       {
+        "C1": "17",
+        "C2": "가가가가가가가가가가가가가가가가가",
+        "C3": "내용17",
+        "C4": "xxxxxxxxxxxxxxxxx",
+        "RH": "01CFEA54FEFDF6F673D777E539369DE01529D59D44B849A8329C4F623BF9CE8B",
+        "RID": "AAAR3sAAEAAAABkAAR",
+        "RN": 18
+       },
+       {
+        "C1": "10",
+        "C2": "가가가가가가가가가가",
+        "C3": "내용10",
+        "C4": "xxxxxxxxxx",
+        "RH": "59738A6B42C1BF1B9652C00B6331DAE7E0CB3E267C4E9C584052C7589DB7E68C",
+        "RID": "AAAR3sAAEAAAABkAAK",
+        "RN": 11
+       },
+       {
+        "C1": "5",
+        "C2": "가가가가가",
+        "C3": "내용5",
+        "C4": "xxxxx",
+        "RH": "317BA4B5BAE2A836A7DE84E81A3D95519440A45E1893C9FAB5B8EAD203DD7413",
+        "RID": "AAAR3sAAEAAAABkAAF",
+        "RN": 6
+       },
+       {
+        "C1": "21",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxxxxx",
+        "RH": "FC50C7723EA3A0958FFB3050C16A249C3C303C436FE4CF25DEB882E9F15A2172",
+        "RID": "AAAR3sAAEAAAABkAAV",
+        "RN": 22
+       },
+       {
+        "C1": "27",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "23F6EAC78715614E98423E97C4F4D38AB519E0299B72A4FF46CDE0EA0A6391EA",
+        "RID": "AAAR3sAAEAAAABkAAb",
+        "RN": 28
+       },
+       {
+        "C1": "6",
+        "C2": "가가가가가가",
+        "C3": null,
+        "C4": "xxxxxx",
+        "RH": "AA96134FA849406022617B91B245738F9F2957951DD92948BB424D87ACD2A3E6",
+        "RID": "AAAR3sAAEAAAABkAAG",
+        "RN": 7
+       },
+       {
+        "C1": "20",
+        "C2": "가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용20",
+        "C4": "xxxxxxxxxxxxxxxxxxxx",
+        "RH": "45BB31533A574B8A3ED7CDC2EB5417FA81BE2C5EB6AC726EB65553FAF676CCB4",
+        "RID": "AAAR3sAAEAAAABkAAU",
+        "RN": 21
+       },
+       {
+        "C1": "1",
+        "C2": "가",
+        "C3": "내용1",
+        "C4": "x",
+        "RH": "5ADD2A5C4DF1C6ED7499E8F19F47DB7D668DB36D035BA89EF412AAFAB969A0DE",
+        "RID": "AAAR3sAAEAAAABkAAB",
+        "RN": 2
+       },
+       {
+        "C1": "4",
+        "C2": "가가가가",
+        "C3": "내용4",
+        "C4": "xxxx",
+        "RH": "429DEE3C1E7F9D31FED6FD2F746507F092FDC8076F9AB88ECAA56104B595EF23",
+        "RID": "AAAR3sAAEAAAABkAAE",
+        "RN": 5
+       },
+       {
+        "C1": "39",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "D7B3EAC3487E3F1C14D96E46307EAA8D330C1D572F9071F4C2003ACE2C573685",
+        "RID": "AAAR3sAAEAAAABkAAn",
+        "RN": 40
+       },
+       {
+        "C1": "16",
+        "C2": "가가가가가가가가가가가가가가가가",
+        "C3": "내용16",
+        "C4": "xxxxxxxxxxxxxxxx",
+        "RH": "F0DF15E2955AAC840914A3F5956F848ED30F9AA2C35A114C08A1A572E637ED1B",
+        "RID": "AAAR3sAAEAAAABkAAQ",
+        "RN": 17
+       },
+       {
+        "C1": "0",
+        "C2": "",
+        "C3": null,
+        "C4": "",
+        "RH": "6B87218AA5E7C6D6F9570E84D68F6D75FB1706B4D1A46B078FB613A7FF345DBA",
+        "RID": "AAAR3sAAEAAAABkAAA",
+        "RN": 1
+       },
+       {
+        "C1": "26",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용26",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "44DBBE75ECDCDD3FCC4935921CD0E9F3848BDAEF769E2F557C92718536B1232A",
+        "RID": "AAAR3sAAEAAAABkAAa",
+        "RN": 27
+       },
+       {
+        "C1": "14",
+        "C2": "가가가가가가가가가가가가가가",
+        "C3": "내용14",
+        "C4": "xxxxxxxxxxxxxx",
+        "RH": "55EDDAD23F9E47197570FB3D7130DA95B3A48A0DF59336DE3667C074A95966C3",
+        "RID": "AAAR3sAAEAAAABkAAO",
+        "RN": 15
+       },
+       {
+        "C1": "23",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용23",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "250D2D6A6C1A63962CFEC5CAE36F87FAEC27B62C16DD4BC89CE6B13DD650852C",
+        "RID": "AAAR3sAAEAAAABkAAX",
+        "RN": 24
+       },
+       {
+        "C1": "28",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용28",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "D913D10082D9496B25451C83B1C360C5B06EB406CC07BBAB55A000EF99E18478",
+        "RID": "AAAR3sAAEAAAABkAAc",
+        "RN": 29
+       },
+       {
+        "C1": "32",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용32",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "1C46BFB3BBA9426BEC52AB360C7ED264E1C7AC65725939F40295556724C93552",
+        "RID": "AAAR3sAAEAAAABkAAg",
+        "RN": 33
+       },
+       {
+        "C1": "22",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용22",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "F63EF81F9758CF1C0AEC3369A42E3DB5C005FE03FAD57766132C286C7F1BC62E",
+        "RID": "AAAR3sAAEAAAABkAAW",
+        "RN": 23
+       },
+       {
+        "C1": "8",
+        "C2": "가가가가가가가가",
+        "C3": "내용8",
+        "C4": "xxxxxxxx",
+        "RH": "36A7BCFBC52052BF6B7B66E9DABC881D84AF39FA971097BC8A8184BCC0AD6A40",
+        "RID": "AAAR3sAAEAAAABkAAI",
+        "RN": 9
+       },
+       {
+        "C1": "13",
+        "C2": "가가가가가가가가가가가가가",
+        "C3": "내용13",
+        "C4": "xxxxxxxxxxxxx",
+        "RH": "773018827E550290F9EBE444A54D76A7913A19E1F3A563C6F72F56F3A12AE79B",
+        "RID": "AAAR3sAAEAAAABkAAN",
+        "RN": 14
+       },
+       {
+        "C1": "18",
+        "C2": "가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxx",
+        "RH": "787082385A6BE72751DA72C9730EC9A4BC8F1C30F8C5BBDA94707B024D4B8AA2",
+        "RID": "AAAR3sAAEAAAABkAAS",
+        "RN": 19
+       },
+       {
+        "C1": "15",
+        "C2": "가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxx",
+        "RH": "723D9FB72CBB06863EB9706F958A5C48CC442B6B57A9F5153F6C0930D5119837",
+        "RID": "AAAR3sAAEAAAABkAAP",
+        "RN": 16
+       },
+       {
+        "C1": "2",
+        "C2": "가가",
+        "C3": "내용2",
+        "C4": "xx",
+        "RH": "2C2E335F8419107713C8D0BC9F194F102CF9B973AC7140F27C2A088DA527C963",
+        "RID": "AAAR3sAAEAAAABkAAC",
+        "RN": 3
+       },
+       {
+        "C1": "33",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": null,
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "E62CF1F38FC35F448FABF9EC0B5058A3D0F2C785DECA8D17E0A8A3AC40CCFC62",
+        "RID": "AAAR3sAAEAAAABkAAh",
+        "RN": 34
+       },
+       {
+        "C1": "37",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용37",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "6EFD4A94DF84F3621F999DB0F768DC4E8388E13E9B04930740EF41144F28F7FD",
+        "RID": "AAAR3sAAEAAAABkAAl",
+        "RN": 38
+       },
+       {
+        "C1": "29",
+        "C2": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+        "C3": "내용29",
+        "C4": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "RH": "1257887B3D4B9CC32567EE9501318B5300F3D1337E9FAD6F7D2964B831A2CC6D",
+        "RID": "AAAR3sAAEAAAABkAAd",
+        "RN": 30
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 40,
+        "HSUM": "4766384188784690"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "verdict": "accepted",
+    "warnings": [],
+    "value": {
+     "rows": 40,
+     "pages": 1,
+     "attempts": 1,
+     "groups": 2,
+     "cursors": [],
+     "first_page_cond": false,
+     "distinct_hashes": 40
+    }
+   }
   }
  }
 }

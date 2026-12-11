@@ -4,8 +4,141 @@
  "layers": {
   "db": {
    "stage": "M2",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "gitlab-relay-1",
+     "root_tree_sha": "4f9a88e207eb32a072167b8387bf54a12a0274a4",
+     "root_tree_sha_check": "4f9a88e207eb32a072167b8387bf54a12a0274a4",
+     "tree": [
+      {
+       "path": "src",
+       "name": "src",
+       "type": "tree",
+       "mode": "040000",
+       "id": "b5557de5dd73bb6672e67f1594ff814d94298eea"
+      },
+      {
+       "path": "README.md",
+       "name": "README.md",
+       "type": "blob",
+       "mode": "100644",
+       "id": "ef6eace1e15d549c940cb5e24a13912f0b68edfb"
+      },
+      {
+       "path": "src/A.java",
+       "name": "A.java",
+       "type": "blob",
+       "mode": "100644",
+       "id": "3fd79b11627f082548fd99a81da1fcd93b9d1acc"
+      },
+      {
+       "path": "src/B.java",
+       "name": "B.java",
+       "type": "blob",
+       "mode": "100644",
+       "id": "54f422b56a181ff20b26178b57d19406ab166524"
+      }
+     ],
+     "files": [
+      {
+       "path": "README.md",
+       "content": "안내\n"
+      },
+      {
+       "path": "src/A.java",
+       "content": "class A { int amt = 1000000; }\n"
+      },
+      {
+       "path": "src/B.java",
+       "content": "class B { int amt = 2000000; }\n"
+      }
+     ]
+    },
+    {
+     "format": "gitlab-relay-1",
+     "root_tree_sha": "4f9a88e207eb32a072167b8387bf54a12a0274a4",
+     "root_tree_sha_check": "4f9a88e207eb32a072167b8387bf54a12a0274a4",
+     "tree": [
+      {
+       "path": "src",
+       "name": "src",
+       "type": "tree",
+       "mode": "040000",
+       "id": "b5557de5dd73bb6672e67f1594ff814d94298eea"
+      },
+      {
+       "path": "README.md",
+       "name": "README.md",
+       "type": "blob",
+       "mode": "100644",
+       "id": "ef6eace1e15d549c940cb5e24a13912f0b68edfb"
+      },
+      {
+       "path": "src/A.java",
+       "name": "A.java",
+       "type": "blob",
+       "mode": "100644",
+       "id": "54f422b56a181ff20b26178b57d19406ab166524"
+      },
+      {
+       "path": "src/B.java",
+       "name": "B.java",
+       "type": "blob",
+       "mode": "100644",
+       "id": "3fd79b11627f082548fd99a81da1fcd93b9d1acc"
+      }
+     ],
+     "files": [
+      {
+       "path": "README.md",
+       "content": "안내\n"
+      },
+      {
+       "path": "src/A.java",
+       "content": "class A { int amt = 1000000; }\n"
+      },
+      {
+       "path": "src/B.java",
+       "content": "class B { int amt = 2000000; }\n"
+      }
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "verdict": "rejected",
+      "warnings": [],
+      "value": {
+       "accepted": [
+        "README.md"
+       ],
+       "refused": [
+        "src/A.java",
+        "src/B.java"
+       ],
+       "dirs_rejected": [
+        "src"
+       ]
+      }
+     }
+    ],
+    [
+     {
+      "verdict": "accepted",
+      "warnings": [],
+      "value": {
+       "accepted": [
+        "README.md",
+        "src/A.java",
+        "src/B.java"
+       ],
+       "refused": [],
+       "dirs_rejected": []
+      }
+     }
+    ]
+   ]
   }
  }
 }

@@ -2,7 +2,8 @@
 
 - `ir`: IR 묶음(`pipeline` 형식) 하나 또는 변형 목록. 결과는 결정 함수마다 판정 하나(`function` 이름으로 맞춤).
 - `e2e`: 지침 문장·대역 답표·소스 조각 입력(`e2e-1`) 하나 또는 변형 목록(M3.5, `e2e.run`).
-- 다른 층(code·guideline·align·db·report)은 그 단계(M2~M7)에서 더한다.
+- `db`: 오라클 MCP 중계 기록(`db-case-1`, `dbsnap.run_transcript`) 또는 GitLab 트리·파일 중계(`gitlab-relay-1`) (M2).
+- 다른 층(code·guideline·align·report)은 그 단계(M3~M7)에서 더한다.
 """
 from __future__ import annotations
 
@@ -20,7 +21,26 @@ def run(layer: str, data):
         return pipeline.run(data)
     if layer == "e2e":
         return e2e.run(data)
+    if layer == "db":
+        if isinstance(data, list):
+            return [[_db(x)] for x in data]
+        return _db(data)
     raise NotYet(f"{layer} 층 실행기는 아직 없음")
+
+
+def _db(data):
+    from .. import acquire, dbsnap
+    if data.get("format") == "gitlab-relay-1":
+        try:
+            ver = acquire.verify_listing(data["tree"], data["root_tree_sha"], data["root_tree_sha_check"])
+        except acquire.AcquireError as e:
+            return {"verdict": "rejected", "subtypes": [str(e)], "warnings": []}
+        ok, bad = [], []
+        for f in data["files"]:
+            (ok if acquire.accept(f, ver["blobs"])[0] is not None else bad).append(f["path"])
+        return {"verdict": "rejected" if bad else "accepted", "warnings": [],
+                "value": {"accepted": sorted(ok), "refused": sorted(bad), "dirs_rejected": sorted(r["dir"] for r in ver["rejected"])}}
+    return dbsnap.run_transcript(data)
 
 
 __all__ = ["run", "NotYet"]

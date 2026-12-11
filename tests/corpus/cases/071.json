@@ -4,8 +4,401 @@
  "layers": {
   "db": {
    "stage": "M2",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "db-case-1",
+    "spec": {
+     "table": "RK_TEST.CRIT_AMT",
+     "columns": [
+      {
+       "name": "BIZ_CD",
+       "type": "VARCHAR2",
+       "data_length": 10
+      },
+      {
+       "name": "YEAR_CD",
+       "type": "VARCHAR2",
+       "data_length": 4
+      },
+      {
+       "name": "HHLD_CNT",
+       "type": "NUMBER",
+       "data_length": 22
+      },
+      {
+       "name": "AMT",
+       "type": "NUMBER",
+       "data_length": 22
+      },
+      {
+       "name": "BIZ_NM",
+       "type": "VARCHAR2",
+       "data_length": 100
+      }
+     ],
+     "keys": [
+      "BIZ_CD",
+      "YEAR_CD",
+      "HHLD_CNT"
+     ],
+     "unique_key": true,
+     "where": "",
+     "page_size": 500
+    },
+    "replies": [
+     {
+      "rows": [
+       {
+        "PARAMETER": "NLS_CHARACTERSET",
+        "VALUE": "KO16MSWIN949"
+       },
+       {
+        "PARAMETER": "NLS_NCHAR_CHARACTERSET",
+        "VALUE": "AL16UTF16"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "SCN": "48151623"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 30,
+        "HSUM": "3830715609057784"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "C1": "B004",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1039730",
+        "C5": "기초연금 29차 지급 기준(가구원 2인)",
+        "RH": "FA43A4BB4200F624096CC4A49E9AACCCEB3DABE3FFEE8346D8607500BDEB003F",
+        "RID": "AAAR3sAAEAAAABkAAd",
+        "RN": 30
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1024660",
+        "C5": "기초연금 18차 지급 기준(가구원 5인)",
+        "RH": "2B72FBB201D29AA32DD7A7835104F939C61C834B34AF07E032F7DE09632F7DD6",
+        "RID": "AAAR3sAAEAAAABkAAS",
+        "RN": 19
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1013700",
+        "C5": "기초연금 10차 지급 기준(가구원 4인)",
+        "RH": "29117ABB35DA47AFAF03CD21E77B1913D5A87BBB5305C3528926CD0A5A427897",
+        "RID": "AAAR3sAAEAAAABkAAK",
+        "RN": 11
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1015070",
+        "C5": "기초연금 11차 지급 기준(가구원 5인)",
+        "RH": "34088B05BB2CFF1A6F900DF585E3974D75F61F10A01D29094F50C402020EB828",
+        "RID": "AAAR3sAAEAAAABkAAL",
+        "RN": 12
+       },
+       {
+        "C1": "B003",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1036990",
+        "C5": "기초연금 27차 지급 기준(가구원 7인)",
+        "RH": "B9846AD926495CC7B4ECA91EB25C1B4938953C8D97C998EAB5F2698518133ED4",
+        "RID": "AAAR3sAAEAAAABkAAb",
+        "RN": 28
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1006850",
+        "C5": "기초연금 5차 지급 기준(가구원 6인)",
+        "RH": "BBD96917FEDC203B4FD0CC4D28FE3BC419AD3417BE260AF0BD3240095C73EC4D",
+        "RID": "AAAR3sAAEAAAABkAAF",
+        "RN": 6
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1009590",
+        "C5": "기초연금 7차 지급 기준(가구원 1인)",
+        "RH": "8C0DE02D90AC82570178D24B32684F18B3CC82BD706F9732750CB8291E56DE1E",
+        "RID": "AAAR3sAAEAAAABkAAH",
+        "RN": 8
+       },
+       {
+        "C1": "B003",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1030140",
+        "C5": "기초연금 22차 지급 기준(가구원 2인)",
+        "RH": "D9D838F13D16CC489E4D99483277AFEE1490B45C76766B50CBF6F33667754D8C",
+        "RID": "AAAR3sAAEAAAABkAAW",
+        "RN": 23
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1017810",
+        "C5": "기초연금 13차 지급 기준(가구원 7인)",
+        "RH": "092DC14FD0A779C86C2404E3E4BDDEC751DBAFB725B405154CC7FD8B94FF8C04",
+        "RID": "AAAR3sAAEAAAABkAAN",
+        "RN": 14
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1021920",
+        "C5": "기초연금 16차 지급 기준(가구원 3인)",
+        "RH": "3224994D8B4DB0943B2C26499F601C543F63DBA9D58AC84B824CE823B0159615",
+        "RID": "AAAR3sAAEAAAABkAAQ",
+        "RN": 17
+       },
+       {
+        "C1": "B003",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1031510",
+        "C5": "기초연금 23차 지급 기준(가구원 3인)",
+        "RH": "A58587CA785DB4D5E0501C81327EE6D44CA87CD223A74BDA2BABAE27555CF426",
+        "RID": "AAAR3sAAEAAAABkAAX",
+        "RN": 24
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1020550",
+        "C5": "기초연금 15차 지급 기준(가구원 2인)",
+        "RH": "70D2D3C4FC32B72BFDEEAE526A8BA6AE04CB454AFED88137F842ED13BA6277EB",
+        "RID": "AAAR3sAAEAAAABkAAP",
+        "RN": 16
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1004110",
+        "C5": "기초연금 3차 지급 기준(가구원 4인)",
+        "RH": "0A2CEB66AC2D865FDED2A1D26E62E8EAB60322CB615A05911CF5F1C8E2181903",
+        "RID": "AAAR3sAAEAAAABkAAD",
+        "RN": 4
+       },
+       {
+        "C1": "B003",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1028770",
+        "C5": "기초연금 21차 지급 기준(가구원 1인)",
+        "RH": "C1F84AFAA5F8DFBD86C86750DF8BC79A7B3F8B817A8C4271CEB7BFCA736AC7FF",
+        "RID": "AAAR3sAAEAAAABkAAV",
+        "RN": 22
+       },
+       {
+        "C1": "B004",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1038360",
+        "C5": "기초연금 28차 지급 기준(가구원 1인)",
+        "RH": "C5F03616D98B32CD0F17B42CDBAC7BB8BB00BF30476CE36699837DCBA9B2EC05",
+        "RID": "AAAR3sAAEAAAABkAAc",
+        "RN": 29
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1019180",
+        "C5": "기초연금 14차 지급 기준(가구원 1인)",
+        "RH": "0A8A06FB83C4AE7C1CF8DD484C2419ACA54A0EDB1532604786ED74E4BB3D8457",
+        "RID": "AAAR3sAAEAAAABkAAO",
+        "RN": 15
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1002740",
+        "C5": "기초연금 2차 지급 기준(가구원 3인)",
+        "RH": "4CD2635CD86C7BA0F37BC6F129C2B81BA8005B85E1F9237DBDEADE3C7887B239",
+        "RID": "AAAR3sAAEAAAABkAAC",
+        "RN": 3
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1005480",
+        "C5": "기초연금 4차 지급 기준(가구원 5인)",
+        "RH": "804F13EE0D8392FBAD41526EA7ECAEC1155BA08FF0DF0F14A24D218F5A5246AD",
+        "RID": "AAAR3sAAEAAAABkAAE",
+        "RN": 5
+       },
+       {
+        "C1": "B003",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1032880",
+        "C5": "기초연금 24차 지급 기준(가구원 4인)",
+        "RH": "F6BDDB47139ECDFA9BD3056BBF34B7A33656155C818D1807A68B59320DE02281",
+        "RID": "AAAR3sAAEAAAABkAAY",
+        "RN": 25
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1016440",
+        "C5": "기초연금 12차 지급 기준(가구원 6인)",
+        "RH": "99759705F6A50FAB4D62ED4010EB5C28E5545CD0E85BFA2C40A26EB82D96E42F",
+        "RID": "AAAR3sAAEAAAABkAAM",
+        "RN": 13
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1001370",
+        "C5": "기초연금 1차 지급 기준(가구원 2인)",
+        "RH": "7DEC2ECE68AC55C37C8F1F1F6A7902D8E22DC3A18B984C4275265A396048C757",
+        "RID": "AAAR3sAAEAAAABkAAB",
+        "RN": 2
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "2",
+        "C4": "1010960",
+        "C5": "기초연금 8차 지급 기준(가구원 2인)",
+        "RH": "9BDF395C22962EB8BFD1715D1230FCFB1DCF3EBE8DD34B19AB22D8D9A8570D86",
+        "RID": "AAAR3sAAEAAAABkAAI",
+        "RN": 9
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1008220",
+        "C5": "기초연금 6차 지급 기준(가구원 7인)",
+        "RH": "4BDDE7CEF163EE4D05A3FCEB1B3BF33E420D46495A498A49C1EEF155F5D50F92",
+        "RID": "AAAR3sAAEAAAABkAAG",
+        "RN": 7
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "7",
+        "C4": "1027400",
+        "C5": "기초연금 20차 지급 기준(가구원 7인)",
+        "RH": "3650A344B842CE08452C564B268F3E61BAFD3751855D18736F54E311586A257E",
+        "RID": "AAAR3sAAEAAAABkAAU",
+        "RN": 21
+       },
+       {
+        "C1": "B003",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1035620",
+        "C5": "기초연금 26차 지급 기준(가구원 6인)",
+        "RH": "3CFC2DBA8FEC5DDD3BD397B4E9773B3711793CF1D4574F04114C820C56330D59",
+        "RID": "AAAR3sAAEAAAABkAAa",
+        "RN": 27
+       },
+       {
+        "C1": "B000",
+        "C2": "2025",
+        "C3": "1",
+        "C4": "1000000",
+        "C5": "기초연금 0차 지급 기준(가구원 1인)",
+        "RH": "52B673C5F0F1CC0DF31C9F5F90771A4CDE1441811A1524C27CD92D2C10FB5B6D",
+        "RID": "AAAR3sAAEAAAABkAAA",
+        "RN": 1
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "6",
+        "C4": "1026030",
+        "C5": "기초연금 19차 지급 기준(가구원 6인)",
+        "RH": "8648308D7A940D39A2932AEC6CFF3C81EFE4DC50F8CF81A87ABBCE01BF141ACE",
+        "RID": "AAAR3sAAEAAAABkAAT",
+        "RN": 20
+       },
+       {
+        "C1": "B001",
+        "C2": "2025",
+        "C3": "3",
+        "C4": "1012330",
+        "C5": "기초연금 9차 지급 기준(가구원 3인)",
+        "RH": "B22A41577761DD1AB790DD2B601746A0A8F8B42DD4488D3DE15BB33A7CD0CB09",
+        "RID": "AAAR3sAAEAAAABkAAJ",
+        "RN": 10
+       },
+       {
+        "C1": "B003",
+        "C2": "2025",
+        "C3": "5",
+        "C4": "1034250",
+        "C5": "기초연금 25차 지급 기준(가구원 5인)",
+        "RH": "1E35FA54DABAA31906759DE58FB37DC1C07ABDA52171AB53A6F0D395B6374C8A",
+        "RID": "AAAR3sAAEAAAABkAAZ",
+        "RN": 26
+       },
+       {
+        "C1": "B002",
+        "C2": "2025",
+        "C3": "4",
+        "C4": "1023290",
+        "C5": "기초연금 17차 지급 기준(가구원 4인)",
+        "RH": "6FFB53ADEF9D15177A9D496E277BC767CD0AA177A827DBA885CF0DD29AE5CA50",
+        "RID": "AAAR3sAAEAAAABkAAR",
+        "RN": 18
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "CNT": 30,
+        "HSUM": "3830715609057784"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "verdict": "accepted",
+    "warnings": [],
+    "value": {
+     "rows": 30,
+     "pages": 1,
+     "attempts": 1,
+     "groups": 1,
+     "cursors": [],
+     "first_page_cond": false,
+     "distinct_hashes": 30
+    }
+   }
   }
  }
 }

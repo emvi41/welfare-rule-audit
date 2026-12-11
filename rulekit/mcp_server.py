@@ -149,6 +149,14 @@ TOOLS = [
           {"server": S, "tools": SL, "chosen": {"type": "object"}, "listed_at": S}, ["server", "tools", "chosen", "listed_at"],
           lambda w, a: api.mcp_tools_put(w, a["server"], a["tools"], a["chosen"], a.get("listed_at", ""))),
     _tool("mcp_tools_get", "기록된 사내 MCP 도구 선택과 서버별 역할.", {}, [], lambda w, a: api.mcp_tools_get(w)),
+    _tool("db_snap_start", "기준 테이블 하나의 검증된 스냅샷 받기를 시작한다(설계도 §9.9). spec: {table, columns:[{name, type, "
+          "data_length, char_length}](ALL_TAB_COLUMNS), keys(기본 키·유일 키 열), unique_key, where(대상 행 조건), page_size}. "
+          "결과 next.sql을 oracle19c-mcp로 그대로 실행하고, 그 결과 행을 db_snap_put에 넘긴다. 조회문을 고치지 않는다.",
+          {"spec": {"type": "object"}}, ["spec"], lambda w, a: api.db_snap_start(w, a["spec"])),
+    _tool("db_snap_put", "db_snap_start·db_snap_put이 낸 next.sql의 결과 행을 넘긴다. 다음 조회문(next) 또는 끝(status: "
+          "accepted·rejected·failed)을 돌려준다. 조회가 오류면 rows 대신 failed에 오류 글(SCN 조회 권한 없음은 시점 미고정으로 계속).",
+          {"id": S, "rows": OBJ_LIST, "file": S, "failed": S}, ["id"],
+          lambda w, a: api.db_snap_put(w, a["id"], _rows(a, "rows"), a.get("failed"))),
     _tool("db_snapshot_put", "오라클 MCP로 조회한 기준값 저장. 각 행 {table, column, key:{컬럼:값}, value, queried_at, sql}. "
           "sql이 없거나 읽기 전용 SELECT가 아니면 아무것도 저장하지 않는다.",
           {"rows": OBJ_LIST, "file": S}, [], lambda w, a: api.db_snapshot_put(w, _rows(a, "rows"))),

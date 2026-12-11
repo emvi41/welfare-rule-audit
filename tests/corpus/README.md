@@ -14,3 +14,4 @@
 - 사례를 더하면 §13.2에도 같은 번호로 더한다. 검토가 찾은 반례는 사례로 고정한다(§18).
 - IR층의 `input`·`expect`는 `ir_cases.py`가 만든다(사례마다 만드는 함수와 그 사례 문장을 옮긴 설명). JSON을 손으로 고치지 않는다: `python3 -m tests.corpus.ir_cases`로 다시 쓰고, `tests/test_corpus.py`가 JSON과 만드는 함수의 결과가 같은지 본다. IR 묶음 형식은 `contracts/ir-1.schema.json`이다.
 - 한 사례의 IR층은 묶음 하나이거나 변형 목록이다(변형마다 정답 목록). 반례는 모양(무엇, 진입점, 가구원 수, 본인 값)만 대조한다. 엔진은 가장 작은 반례 가구를 낸다.
+- db층의 `input`·`expect`는 `db_cases.py`가 만든다. 입력은 도구가 낸 조회문마다 오라클 MCP가 돌려줄 결과를 차례로 적은 기록(`db-case-1`)이고, 그 결과는 `db_cases.FakeOracle`(도구의 `rulekit.dbsnap`을 쓰지 않는 따로 만든 계산)가 만들며 중계 오류를 고쳐 넣는다. GitLab 중계는 `gitlab-relay-1`이다. 다시 쓰기: `python3 -m tests.corpus.db_cases`.

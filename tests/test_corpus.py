@@ -156,6 +156,18 @@ class CorpusBuilderTest(unittest.TestCase):
             self.assertEqual(lay["input"], inp, n)
             self.assertEqual(lay["expect"], exp, n)
 
+    def test_db_cases_match_builder(self):
+        try:
+            from tests.corpus import db_cases
+        except ImportError:
+            self.skipTest("만드는 스크립트가 없는 설치(반입본)")
+        cases = dict((c["id"], c) for _, c in load_cases())
+        for n in sorted(db_cases.CASE_FNS):
+            inp, exp = db_cases.build(n)
+            lay = cases[n]["layers"]["db"]
+            self.assertEqual(lay["input"], inp, n)
+            self.assertEqual(lay["expect"], exp, n)
+
     def test_e2e_cases_match_builder(self):
         try:
             from tests.corpus import e2e_cases
