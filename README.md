@@ -24,7 +24,7 @@
 | `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 30개) |
 | `skills/rule-audit/SKILL.md` | Qwen Code 스킬: 단계별 도구 호출법 |
 | `make_bundle.py` | 텍스트 한 파일 반입본(`dist/rulekit-bundle.txt`) 만들기 |
-| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험 124건 |
+| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험 128건 |
 | `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 | `docs/design.md` | 설계(현재 판) |
 
@@ -104,13 +104,13 @@ rulekit은 다른 MCP를 직접 부르지 않는다. Qwen Code가 아래 서버�
 
 | 검증 | 명령 | 기대 결과 |
 |---|---|---|
-| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 124 tests ... OK` |
+| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 128 tests ... OK` |
 | 반입본·설치 폴더 대조 | `py -3.14 dist\rulekit-bundle.txt check <설치 폴더>` | `ok: <설치 폴더>`, 종료 코드 0 |
 | 실행기 동작 | `RK status` (빈 작업 폴더) | 모든 장부 항목이 `false`인 JSON, 종료 코드 0 |
 | MCP 왕복 | 시험의 `InterfaceTest`가 initialize·tools/list·tools/call을 확인 | 위 시험에 포함 |
 
 시험 결과(개발 환경, Linux):
-- Python 3.14.6, 3.13, 3.12, 3.11에서 124건 통과(`-W error::ResourceWarning` 포함, 2026-12-11).
+- Python 3.14.6, 3.13, 3.12, 3.11에서 128건 통과(`-W error::ResourceWarning` 포함, 2026-12-11).
 - Windows·cmd·Qwen Code 0.21.4에서의 실행(분리 실행, MCP 등록)은 시험하지 않았다.
 - 가상 예제 결과는 도구가 설계대로 움직인다는 뜻일 뿐, 실제 지침·소스에서의 정확도가 아니다.
 
