@@ -22,7 +22,7 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 아래에서 `RK`는 `py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFrameStudio\workspace\rule-work`를 줄인 것이다. 실제 명령에는 전체를 쓴다.
 
 - 명령은 2분 안에 끝나야 한다. 오래 걸릴 수 있는 명령(전체 소스 스캔, 대조)은 뒤에서 돌린다:
-  `RK job start -- code scan --root D:\src` → 나온 `id`로 `RK job status <id> --wait 100`을 `state`가 `done`이나 `failed`가 될 때까지 되풀이한다.
+  `RK job start -- code scan --root online=<온라인 소스> --root batch=<배치 소스>` → 나온 `id`로 `RK job status <id> --wait 100`을 `state`가 `done`이나 `failed`가 될 때까지 되풀이한다.
   MCP에서는 같은 도구에 `"background": true`를 넣고 `job_status`로 확인한다.
 - 많은 항목(규칙, 배정, 스냅샷)은 작업 폴더 안 파일(JSON 목록 또는 한 줄에 하나)로 쓰고 `--from <파일>`로 넘긴다.
 - 매 세션 시작 때 `RK status`로 현황을 본다. 기억보다 이 결과를 믿는다.
@@ -130,7 +130,9 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 ## 3. 2단계: 소스 규칙
 
 0. 소스가 어디 있는지: 작업 공간에 내려받은 소스가 있으면 그 폴더를 쓴다. 없거나 사람이 특정 커밋을 지정하면 `gitlab` MCP의 **읽기 도구만**으로 파일을 읽어(저장소 `git.ssis.or.kr/sys/ssis`, `source.json`) `{"path", "content"}` 행으로 저장하고 `RK code source-put --from <파일> --repo sys/ssis --commit <읽은 커밋 SHA> --fetched-at <시각>`. 결과의 `root`가 그 커밋의 소스 폴더다. 커밋을 섞지 않는다.
-1. 전체 소스 원자 장부: `RK job start -- code scan --root <소스 최상위>` (바뀐 파일만 다시 읽는다). 결과의 `errors`가 0이 아니면 그 파일을 보고한다.
+1. 전체 소스 원자 장부: `RK job start -- code scan --root online=C:\SSISFrameStudio\workspace\ssis-ubu-online --root batch=C:\SSISFrameStudio\workspace\ssis-ubu-batch` (바뀐 파일만 다시 읽는다). 소스 폴더가 하나면 `--root <소스 최상위>` 하나만 준다. 결과의 `errors`가 0이 아니면 그 파일을 보고한다.
+   - 온라인과 배치는 따로 이어진다. 두 시스템에 같은 이름이 있으면 노드 이름 뒤에 `@online`·`@batch`가 붙는다(`java:CommonDao.select@batch`). 진입점을 줄 때 파일은 `online/…`·`batch/…`로 시작한다.
+   - 화면은 컴파일된 `*.clx.js`가 화면 진입점(`screen:online/src/main/webapp/ui/…/X.clx.js`)이다. `util.submit.send(app, "서브미션", …)`의 서브미션 이름 → `submission.action`의 URL → 컨트롤러 `@RequestMapping`, 공통 JS 객체 메서드(`util.submit.send`), 이름으로 넘긴 콜백·리스너 함수까지 도구가 잇는다. 공통 객체가 정의된 파일(`cpr-lib/user-modules.js`나 공통 JS)이 소스 폴더에 없으면 그 호출은 `calls_to_library_types`로만 세어진다. 그 수가 크면 공통 JS 위치를 사람에게 묻는다.
    - `db_objects_without_source`: SQL이 부르는데 소스 파일이 없는 FUNCTION·PROCEDURE·PACKAGE. `oracle19c-mcp`로 `ALL_SOURCE`를 조회해(`check-sql` 통과한 SELECT, `ORDER BY LINE`) `RK code db-source --from <행 파일> --queried-at <시각> --query "<조회문>"`으로 저장하고 scan을 다시 돌린다. 그 함수 안의 조건도 원자가 된다.
    - `unresolved_includes`(`<include refid>`를 못 찾음), `dao_calls_unresolved`(commonDao 문자열 ID를 못 읽음), `dao_calls_statement_not_found`(그 ID의 SQL 문이 없음), `actions_to_mappings.unmatched`(화면 action에 맞는 컨트롤러가 없음): 마지막 매퍼 쿼리까지 이어지지 않는 경로다. 보고한다.
 2. 범위: `RK code scope --all-terms` (사전에 물리명이 있는 모든 용어의 컬럼을 읽고 쓰는 코드에서 진입점을 역추적). 사람이 진입점 목록을 줬으면 `--entries-file <파일>`도 함께 준다.

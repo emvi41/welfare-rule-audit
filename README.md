@@ -12,20 +12,21 @@
 | 위치 | 내용 |
 |---|---|
 | `rk.py` | 실행기. `py -3.14 rk.py --work <작업폴더> <명령>` |
-| `rulekit/terms.py` | 공통 용어 사전: 와이즈메타 표준용어·표준단어 가져오기, 낱말·컬럼명·변수명 → 용어 ID, 임시 용어(PRJ-), 승격·자동 흡수 |
+| `rulekit/terms.py` | 공통 용어 사전: 와이즈메타(ssis-api) 표준용어·표준단어·공통코드 가져오기, 낱말·컬럼명·변수명 → 용어 ID, 공통코드 값 → 뜻, 임시 용어(PRJ-), 승격·자동 흡수 |
 | `rulekit/guideline.py` | 1단계 조각 장부: 내용 기반 조각 ID, 표지(수량·비교어·예외·양태·참조), 쪽별 글자 회계(local-ocr `pages-1`), 쪽 상태·사람 확인, 배정 닫힘, 이전 판 재사용 |
-| `rulekit/codeatoms.py` | 2단계 원자 장부: Java·JS·MyBatis XML·eXBuilder6 화면·PL/SQL·배치 XML의 비교·조건·SQL 조건, 상수, 호출 그래프, 파일 지문 캐시, 원자 색인(sqlite) |
+| `rulekit/codeatoms.py` | 2단계 원자 장부: Java·JS·MyBatis XML(`<include>` 펼침)·eXBuilder6 화면(`.clx`, 컴파일된 `.clx.js`)·PL/SQL·배치 XML의 비교·조건·SQL 조건, 상수, 호출 그래프(`commonDao.select*("ns.id")`, 공통 JS 객체 `util.submit.send`, 콜백), 온라인·배치 따로 연결, 파일 지문 캐시, 원자 색인(sqlite) |
 | `rulekit/scope.py` | 규칙화 범위: 지정 진입점 ∪ 용어(컬럼·테이블)에서 역추적한 진입점, 차이 보고, 넓은 컬럼 경고, `--all-code` |
 | `rulekit/boundary.py` | 시스템 경계: TARGET/EXTERNAL/MANUAL/UNKNOWN 검사, 적용 제외 |
-| `rulekit/rules.py` | 두 단계 공통 규칙 형식과 검사(코드 규칙은 인용한 원자의 비교·값과 대조) |
-| `rulekit/compare.py` | 3단계 대조: 용어 ID로 짝짓기, 정확한 분수, 단위 환산, 경계 ±1 시험, 기준 테이블 값(스냅샷) |
-| `rulekit/report.py` | 정적 HTML 보고서 |
+| `rulekit/rules.py` | 두 단계 공통 규칙 형식과 검사(코드 규칙은 인용한 원자의 비교·값과 대조), 값 표의 산식 행(8인 이상 가구 등) 계산 |
+| `rulekit/compare.py` | 3단계 대조: 용어 ID로 짝짓기, 정확한 분수, 단위 환산, 경계 ±1 시험, 기준 테이블 값(스냅샷), 공통코드 뜻 비교, 값 목록 집합 비교 |
+| `rulekit/report.py` | 외부 파일 없는 한 파일 HTML 보고서: 판정 분포·깔때기·쪽 띠·열지도·업무 영역 그림, 규칙별 근거 펼침 |
 | `rulekit/jobs.py` | 2분 제한을 넘는 명령을 뒤에서 실행 |
-| `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 24개) |
+| `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 30개) |
 | `skills/rule-audit/SKILL.md` | Qwen Code 스킬: 단계별 도구 호출법 |
 | `make_bundle.py` | 텍스트 한 파일 반입본(`dist/rulekit-bundle.txt`) 만들기 |
-| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험 61건 |
-| `docs/review-39f41d8.md` | 독립 검토(39f41d8) 항목별 반영·반박 기록 |
+| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험 124건 |
+| `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
+| `docs/design.md` | 설계(현재 판) |
 
 ## 2. 설치
 
@@ -65,6 +66,22 @@ python -X utf8 make_bundle.py
    }
    ```
 
+6. 쪽 확인을 Qwen이 실행하지 않게(사람이 직접 추가, 선택): `guideline confirm-page`는 콘솔에서 사람이 보이는 숫자를 입력해야 기록되지만, 한 겹 더 막으려면 작업 공간 `.qwen\settings.json`의 `permissions.deny`에 다음을 더한다. Qwen Code 0.21.4에서 이 형식이 그대로 먹는지는 확인하지 않았다[미확인]. 더한 뒤 Qwen에게 그 명령을 시켜 거절되는지 한 번 본다.
+   ```json
+   "Bash(py -3.14 * guideline confirm-page*)"
+   ```
+
+### 2.3 함께 쓰는 MCP 서버
+
+rulekit은 다른 MCP를 직접 부르지 않는다. Qwen Code가 아래 서버로 조회하고, 그 결과를 rulekit 명령에 넣는다.
+
+| MCP 이름 | 쓰는 단계 | 쓰는 일 | 지킬 것 |
+|---|---|---|---|
+| local-ocr-mcp | 1단계 | 지침 PDF 쪽 → 텍스트(`pages-1`) | 반입·실행은 보안팀 승인 범위 안에서 |
+| ssis-api(와이즈메타) | 1·2·3단계 | 표준용어·표준단어, 공통코드 그룹·코드값의 뜻 | 조회만 |
+| gitlab | 2단계 | 소스 내려받기·이력·파일 확인 | 읽기만(만들기·병합·댓글·푸시 금지) |
+| oracle19c-mcp | 2·3단계 | 기준 테이블 행(연도별), 테이블 명세, `ALL_SOURCE`의 함수·프로시저 원문 | SELECT만. `db put`·`code db-source`는 조회문이 읽기 전용 SELECT 하나가 아니면 거절한다 |
+
 ## 3. 실행
 
 `RK`는 `py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFrameStudio\workspace\rule-work`를 줄인 것이다. 출력은 JSON 하나이고, 종료 코드는 0 정상·2 입력 오류·1 예상 밖 오류다. 코드 페이지 949 콘솔에서 한글이 깨지면 `RK --ascii …`(또는 환경 변수 `RULEKIT_ASCII=1`)로 한글을 `\uXXXX`로 낸다.
@@ -72,13 +89,14 @@ python -X utf8 make_bundle.py
 | 순서 | 할 일 | 명령(예) |
 |---|---|---|
 | 0 | 현황 | `RK status` |
-| 1 | 용어 사전: 와이즈메타 결과 가져오기, 낱말·식별자 → 용어 ID | `RK terms import --file std_terms.json` · `RK terms resolve 소득인정액 incmRcgnAmt INCM_RCGN_AMT` · `RK terms check` |
+| 1 | 용어 사전: 와이즈메타 결과 가져오기(용어·낱말·공통코드), 낱말·식별자 → 용어 ID | `RK terms import --file std_terms.json` · `RK terms import --kind code --file codes.json` · `RK terms resolve 소득인정액 incmRcgnAmt INCM_RCGN_AMT` · `RK terms codes --group INCM_SE_CD` · `RK terms check` |
 | 2 | 1단계 지침: 쪽 텍스트 넣기 → 조각 받기 → 규칙 넣기 → 배정 → 닫힘 확인(사람이 확인한 쪽은 기록) | `RK guideline ingest --pages pages.json` · `RK guideline next --limit 20` · `RK rules put --from g_rules.json` · `RK guideline assign --from assign.json` · `RK guideline coverage` · `RK guideline confirm-page --page 77 --kind checked --reason … --by <이름>` |
-| 3 | 2단계 소스: 원자 장부(뒤에서) → 범위 → 원자 받기 → 규칙 넣기 → 닫힘 확인 | `RK job start -- code scan --root D:\src` · `RK code scope --all-terms` · `RK code next --limit 20` · `RK rules put --from c_rules.json` · `RK code coverage` |
+| 3 | 2단계 소스: 원자 장부(뒤에서) → 범위 → 원자 받기 → 규칙 넣기 → 닫힘 확인 | `RK job start -- code scan --root online=C:\SSISFrameStudio\workspace\ssis-ubu-online --root batch=C:\SSISFrameStudio\workspace\ssis-ubu-batch` · `RK code scope --all-terms` · `RK code next --limit 20` · `RK rules put --from c_rules.json` · `RK code coverage` |
 | 4 | 기준 테이블 값: 오라클 MCP(SELECT만) 결과를 스냅샷으로 | `RK db put --from snapshot.json` |
 | 5 | 3단계 대조와 보고서 | `RK job start -- compare run` · `RK report` |
 | - | 뒤에서 돌린 명령 확인(2분 제한 회피) | `RK job status <id> --wait 100` |
 
+- 소스 최상위가 하나면 `--root D:\src`, 따로 배포되는 시스템이 여럿이면 `--root 이름=경로`를 되풀이한다. 시스템마다 따로 잇기 때문에 두 시스템에 같은 이름의 클래스·SQL ID가 있으면 `java:CommonDao.select@online`처럼 뒤에 시스템 이름이 붙는다. DB 원문(`code db-source`)은 두 시스템이 함께 쓴다.
 - 명령 전체 목록은 `RK --help`, 그룹별은 `RK code --help` 처럼 본다.
 - Qwen Code에서는 스킬 `rule-audit`가 위 순서를 단계별로 안내한다(`skills/rule-audit/SKILL.md`). 판정(대응 있음, 미구현 후보, 지침 근거 없음 후보, 적용 제외, 판단 불가)은 모두 후보이고 사람이 확정한다.
 
@@ -86,13 +104,13 @@ python -X utf8 make_bundle.py
 
 | 검증 | 명령 | 기대 결과 |
 |---|---|---|
-| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 61 tests ... OK` |
+| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 124 tests ... OK` |
 | 반입본·설치 폴더 대조 | `py -3.14 dist\rulekit-bundle.txt check <설치 폴더>` | `ok: <설치 폴더>`, 종료 코드 0 |
 | 실행기 동작 | `RK status` (빈 작업 폴더) | 모든 장부 항목이 `false`인 JSON, 종료 코드 0 |
 | MCP 왕복 | 시험의 `InterfaceTest`가 initialize·tools/list·tools/call을 확인 | 위 시험에 포함 |
 
 시험 결과(개발 환경, Linux):
-- Python 3.14.6, 3.13, 3.12, 3.11에서 61건 통과(검토 반영 2부 기준, `-W error::ResourceWarning` 포함).
+- Python 3.14.6, 3.13, 3.12, 3.11에서 124건 통과(`-W error::ResourceWarning` 포함, 2026-12-11).
 - Windows·cmd·Qwen Code 0.21.4에서의 실행(분리 실행, MCP 등록)은 시험하지 않았다.
 - 가상 예제 결과는 도구가 설계대로 움직인다는 뜻일 뿐, 실제 지침·소스에서의 정확도가 아니다.
 
