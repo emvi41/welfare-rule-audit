@@ -1,0 +1,1440 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "rulekit/ir-1",
+ "title": "공통 규칙 표현 IR-1(설계도 §6·§9.7)과 IR 묶음(ir-case-1)",
+ "description": "규칙·용어 형식·상태 쓰기·이탈 경로·상태 읽기·효과 짝을 담는 IR 묶음. 맨 위는 묶음(`$defs/bundle`)이고, 다른 계약은 `$defs`의 규칙(rule)·조건식(cond)·용어(term)·경로(path)를 따로 참조한다. 값 없음(⊥)은 값 목록 안에서 null이다. 검사기는 rulekit.engine.schema(표준 라이브러리)이고, 열거 값은 rulekit.engine.ir의 상수와 같아야 한다(시험이 대조).",
+ "$ref": "#/$defs/bundle",
+ "$defs": {
+  "scalar": {
+   "anyOf": [
+    {
+     "type": [
+      "string",
+      "number",
+      "boolean",
+      "null"
+     ]
+    },
+    {
+     "$ref": "#/$defs/decimal"
+    }
+   ]
+  },
+  "decimal": {
+   "type": "object",
+   "required": [
+    "$dec"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "$dec": {
+     "type": "string",
+     "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+    }
+   },
+   "description": "정확한 소수(10진). 표준 JSON 수 대신 쓸 때"
+  },
+  "nonempty": {
+   "type": "string",
+   "pattern": "\\S"
+  },
+  "rel": {
+   "type": "string",
+   "pattern": "^rel:[^\\s:|]+$",
+   "description": "관계 코드 rel:c"
+  },
+  "subject": {
+   "type": "string",
+   "pattern": "^(self|household|any|all|(any|all):rel:[^\\s:|]+)$",
+   "description": "술어의 주체(§6 subject)"
+  },
+  "row": {
+   "type": "object",
+   "required": [
+    "role"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "role": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "select": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "description": "행 결속: 행 역할 + 행 선택 술어(정규화한 글자 집합)"
+  },
+  "origin": {
+   "type": "object",
+   "required": [
+    "source"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "source": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "row": {
+     "$ref": "#/$defs/row"
+    }
+   },
+   "description": "데이터 흐름 출처: 원천 + 행 결속"
+  },
+  "pred": {
+   "type": "object",
+   "required": [
+    "term",
+    "subject",
+    "op"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "term": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "subject": {
+     "$ref": "#/$defs/subject"
+    },
+    "op": {
+     "enum": [
+      "=",
+      "!=",
+      "<",
+      "<=",
+      ">",
+      ">=",
+      "in",
+      "not_in",
+      "between",
+      "is_null",
+      "not_null",
+      "like"
+     ]
+    },
+    "value": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/scalar"
+      },
+      {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/scalar"
+       }
+      }
+     ]
+    },
+    "ref": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "unit": {
+     "type": "string"
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "required": [
+       "op"
+      ],
+      "properties": {
+       "op": {
+        "enum": [
+         "is_null",
+         "not_null"
+        ]
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": false,
+       "ref": false
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "op"
+      ],
+      "properties": {
+       "op": {
+        "enum": [
+         "in",
+         "not_in"
+        ]
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "value"
+      ],
+      "properties": {
+       "value": {
+        "type": "array",
+        "minItems": 1
+       },
+       "ref": false
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "op"
+      ],
+      "properties": {
+       "op": {
+        "const": "between"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "value"
+      ],
+      "properties": {
+       "value": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2
+       },
+       "ref": false
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "op"
+      ],
+      "properties": {
+       "op": {
+        "const": "like"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "value"
+      ],
+      "properties": {
+       "value": {
+        "$ref": "#/$defs/scalar"
+       },
+       "ref": false
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "op"
+      ],
+      "properties": {
+       "op": {
+        "enum": [
+         "=",
+         "!=",
+         "<",
+         "<=",
+         ">",
+         ">="
+        ]
+       }
+      }
+     },
+     "then": {
+      "oneOf": [
+       {
+        "required": [
+         "value"
+        ],
+        "properties": {
+         "value": {
+          "$ref": "#/$defs/scalar"
+         },
+         "ref": false
+        }
+       },
+       {
+        "required": [
+         "ref"
+        ],
+        "properties": {
+         "value": false
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "description": "술어: (용어, 주체) op 값. ref는 값 표 ID(values의 키)"
+  },
+  "exists": {
+   "type": "object",
+   "required": [
+    "subject"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "subject": {
+     "type": "string",
+     "pattern": "^exists:rel:[^\\s:|]+$"
+    }
+   },
+   "description": "관계 가구원 존재(exists:rel:c)"
+  },
+  "count": {
+   "type": "object",
+   "required": [
+    "subject",
+    "op",
+    "value"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "subject": {
+     "type": "string",
+     "pattern": "^count(:rel:[^\\s:|]+)?$"
+    },
+    "op": {
+     "enum": [
+      "=",
+      "!=",
+      "<",
+      "<=",
+      ">",
+      ">="
+     ]
+    },
+    "value": {
+     "type": "integer"
+    },
+    "where": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/pred"
+      },
+      {
+       "properties": {
+        "subject": {
+         "const": "self"
+        }
+       }
+      }
+     ]
+    }
+   },
+   "description": "인원 술어(count, count:rel:c, where = 그 가구원 자신의 단일 술어)"
+  },
+  "atom": {
+   "type": "object",
+   "required": [
+    "opaque"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "opaque": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "const": true
+      }
+     ]
+    },
+    "kind": {
+     "enum": [
+      "unknown",
+      "choice",
+      "context",
+      "row",
+      "timing"
+     ]
+    },
+    "text": {
+     "type": "string"
+    },
+    "origin": {
+     "$ref": "#/$defs/origin"
+    },
+    "site": {
+     "type": "string"
+    },
+    "side": {
+     "enum": [
+      "guide",
+      "code"
+     ]
+    },
+    "reason": {
+     "enum": [
+      "구성원 정의 다름",
+      "행 미결정"
+     ]
+    }
+   },
+   "anyOf": [
+    {
+     "properties": {
+      "opaque": {
+       "type": "string",
+       "pattern": "^U-[0-9a-f]+$"
+      }
+     }
+    },
+    {
+     "required": [
+      "origin"
+     ]
+    },
+    {
+     "required": [
+      "site"
+     ]
+    }
+   ],
+   "description": "미분류 원자(opaque). opaque가 true면 ID를 출처나 위치로 만든다"
+  },
+  "and": {
+   "type": "object",
+   "required": [
+    "and"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "and": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cond"
+     }
+    }
+   }
+  },
+  "or": {
+   "type": "object",
+   "required": [
+    "or"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "or": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cond"
+     }
+    }
+   }
+  },
+  "not": {
+   "type": "object",
+   "required": [
+    "not"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "not": {
+     "$ref": "#/$defs/cond"
+    }
+   }
+  },
+  "cond": {
+   "anyOf": [
+    {
+     "type": "boolean"
+    },
+    {
+     "$ref": "#/$defs/and"
+    },
+    {
+     "$ref": "#/$defs/or"
+    },
+    {
+     "$ref": "#/$defs/not"
+    },
+    {
+     "$ref": "#/$defs/atom"
+    },
+    {
+     "$ref": "#/$defs/exists"
+    },
+    {
+     "$ref": "#/$defs/count"
+    },
+    {
+     "$ref": "#/$defs/pred"
+    }
+   ],
+   "description": "조건식. true·false는 상수"
+  },
+  "effect": {
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "enum": [
+      "decide",
+      "assign",
+      "compute",
+      "transition",
+      "require",
+      "notify",
+      "reject"
+     ]
+    },
+    "term": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "value": {},
+    "expr": {},
+    "from": {},
+    "to": {}
+   },
+   "description": "효과(then). value는 값·opaque 원자·값 표 참조일 수 있다"
+  },
+  "context": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "program": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "program_level": {
+     "type": "boolean"
+    },
+    "stage": {
+     "enum": [
+      "APPLY",
+      "INVESTIGATE",
+      "DECIDE",
+      "PAY",
+      "CHANGE",
+      "SUSPEND",
+      "RECOVER",
+      "MANAGE",
+      null
+     ]
+    },
+    "system": {
+     "type": "string"
+    },
+    "period": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "properties": {
+      "year": {
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "param": {
+       "type": "boolean"
+      }
+     }
+    },
+    "derived_from": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "key": {
+   "type": "object",
+   "required": [
+    "term"
+   ],
+   "properties": {
+    "term": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "kind": {
+     "enum": [
+      "ELIGIBILITY",
+      "EXCLUSION",
+      "CALCULATION",
+      "PARAMETER",
+      "LIMIT",
+      "DEADLINE",
+      "STATE_TRANSITION",
+      "PROCEDURE",
+      "DOCUMENT",
+      "NOTIFICATION",
+      "VALIDATION",
+      "DEFINITION",
+      "REFERENCE",
+      "INFO"
+     ]
+    }
+   },
+   "description": "효과 열쇠(depends_on)"
+  },
+  "values_entry": {
+   "type": "object",
+   "required": [
+    "source"
+   ],
+   "properties": {
+    "kind": {
+     "type": "string"
+    },
+    "keys": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "value": {},
+    "rows": {
+     "type": "array"
+    },
+    "open_key": {
+     "type": "object"
+    },
+    "source": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/nonempty"
+      },
+      {
+       "type": "object",
+       "minProperties": 1
+      }
+     ]
+    }
+   },
+   "description": "값·값 표. source 필수(§6)"
+  },
+  "premise": {
+   "type": "object",
+   "required": [
+    "confirmed_by"
+   ],
+   "properties": {
+    "term": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "op": {
+     "enum": [
+      "=",
+      "!=",
+      "<",
+      "<=",
+      ">",
+      ">=",
+      "in",
+      "not_in",
+      "between",
+      "is_null",
+      "not_null",
+      "like"
+     ]
+    },
+    "value": {},
+    "category": {
+     "enum": [
+      "business",
+      "procedure",
+      "technical",
+      "permission"
+     ]
+    },
+    "confirmed_by": {
+     "$ref": "#/$defs/nonempty"
+    }
+   }
+  },
+  "rule": {
+   "type": "object",
+   "required": [
+    "id",
+    "side",
+    "kind",
+    "role"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "side": {
+     "enum": [
+      "guide",
+      "code"
+     ]
+    },
+    "ir": {
+     "const": 1
+    },
+    "kind": {
+     "enum": [
+      "ELIGIBILITY",
+      "EXCLUSION",
+      "CALCULATION",
+      "PARAMETER",
+      "LIMIT",
+      "DEADLINE",
+      "STATE_TRANSITION",
+      "PROCEDURE",
+      "DOCUMENT",
+      "NOTIFICATION",
+      "VALIDATION",
+      "DEFINITION",
+      "REFERENCE",
+      "INFO"
+     ]
+    },
+    "role": {
+     "enum": [
+      "GRANT",
+      "REQUIRE",
+      "EXCLUDE",
+      "SET",
+      "EXCEPTION"
+     ]
+    },
+    "exception_of": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/nonempty"
+      },
+      {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/nonempty"
+       },
+       "minItems": 1
+      }
+     ]
+    },
+    "overrides": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/nonempty"
+     }
+    },
+    "specificity": {
+     "enum": [
+      "general",
+      "special"
+     ]
+    },
+    "independent": {
+     "type": "boolean"
+    },
+    "closed_group": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "extends": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "depends_on": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/key"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "target": {
+     "type": "object",
+     "required": [
+      "value"
+     ],
+     "properties": {
+      "value": {
+       "enum": [
+        "SYSTEM",
+        "PARTIAL",
+        "MANUAL",
+        "EXTERNAL",
+        "INFO"
+       ]
+      },
+      "reason": {
+       "type": "string"
+      },
+      "evidence": {}
+     }
+    },
+    "context": {
+     "$ref": "#/$defs/context"
+    },
+    "entry": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "population": {
+     "$ref": "#/$defs/cond"
+    },
+    "when": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/cond"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "then": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/effect"
+     }
+    },
+    "values": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/values_entry"
+     }
+    },
+    "evidence": {
+     "type": "object"
+    },
+    "premises": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/premise"
+     }
+    },
+    "group": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "canonical": {
+     "type": "object"
+    },
+    "status": {
+     "enum": [
+      "draft",
+      "validated",
+      "confirmed"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "required": [
+       "role"
+      ],
+      "properties": {
+       "role": {
+        "const": "EXCEPTION"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "exception_of"
+      ]
+     }
+    }
+   ],
+   "description": "IR-1 규칙. entry는 코드 규칙의 진입점"
+  },
+  "term": {
+   "type": "object",
+   "required": [
+    "id",
+    "domain"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "domain": {
+     "enum": [
+      "int",
+      "decimal",
+      "money",
+      "date",
+      "code",
+      "bool",
+      "str"
+     ]
+    },
+    "unit": {
+     "type": "string"
+    },
+    "eps": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "$ref": "#/$defs/decimal"
+      }
+     ]
+    },
+    "codes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/scalar"
+     }
+    },
+    "category": {
+     "enum": [
+      "business",
+      "procedure",
+      "technical",
+      "permission"
+     ]
+    },
+    "default_subject": {
+     "$ref": "#/$defs/subject"
+    },
+    "null": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "nullable": {
+       "type": "boolean"
+      },
+      "default": {}
+     },
+     "if": {
+      "required": [
+       "default"
+      ]
+     },
+     "then": {
+      "required": [
+       "nullable"
+      ],
+      "properties": {
+       "nullable": {
+        "const": true
+       }
+      }
+     }
+    },
+    "count": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "rels": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "where": {
+       "allOf": [
+        {
+         "$ref": "#/$defs/pred"
+        },
+        {
+         "properties": {
+          "subject": {
+           "const": "self"
+          }
+         }
+        }
+       ]
+      }
+     }
+    }
+   },
+   "description": "용어 형식(§6 끝)"
+  },
+  "path": {
+   "type": "object",
+   "required": [
+    "id",
+    "column"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "column": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "action": {
+     "enum": [
+      "write",
+      "delete",
+      "end_current"
+     ]
+    },
+    "values": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/scalar"
+     }
+    },
+    "value_origin": {
+     "$ref": "#/$defs/origin"
+    },
+    "via": {
+     "enum": [
+      "const",
+      "expr",
+      "default",
+      "trigger",
+      "choice"
+     ]
+    },
+    "cond": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/cond"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "source_state": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/scalar"
+     }
+    },
+    "keys": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "additionalProperties": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "$ref": "#/$defs/scalar"
+      }
+     }
+    },
+    "key_origins": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "additionalProperties": {
+      "$ref": "#/$defs/origin"
+     }
+    },
+    "current": {
+     "enum": [
+      "new_latest",
+      "same_current",
+      "all_by_key",
+      "filter",
+      "unknown",
+      "none"
+     ]
+    },
+    "current_filter": {
+     "$ref": "#/$defs/cond"
+    },
+    "row_subject": {
+     "enum": [
+      "self",
+      "member",
+      "household"
+     ]
+    },
+    "resolved": {
+     "type": "boolean"
+    },
+    "sites": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "inserts": {
+     "type": "boolean"
+    },
+    "context": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/context"
+      }
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "required": [
+       "current"
+      ],
+      "properties": {
+       "current": {
+        "const": "filter"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "current_filter"
+      ]
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "action": {
+        "const": "write"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "values": {
+        "type": [
+         "array",
+         "null"
+        ],
+        "minItems": 1
+       }
+      }
+     }
+    }
+   ],
+   "description": "상태 쓰기·이탈 경로(§9.7). context는 묶음에서 그 경로의 코드 효과 지점 맥락"
+  },
+  "read": {
+   "type": "object",
+   "required": [
+    "id",
+    "column",
+    "op",
+    "pred"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "column": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "op": {
+     "enum": [
+      "=",
+      "!=",
+      "in",
+      "not_in",
+      "is_null",
+      "not_null"
+     ]
+    },
+    "value": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/scalar"
+      },
+      {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/scalar"
+       }
+      }
+     ]
+    },
+    "term": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "mode": {
+     "enum": [
+      "row",
+      "exists",
+      "not_exists"
+     ]
+    },
+    "rel": {
+     "$ref": "#/$defs/rel"
+    },
+    "keys": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "additionalProperties": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "$ref": "#/$defs/scalar"
+      }
+     }
+    },
+    "current": {
+     "$ref": "#/$defs/cond"
+    },
+    "row_subject": {
+     "enum": [
+      "self",
+      "household"
+     ]
+    },
+    "members": {
+     "type": "boolean"
+    },
+    "pred": {
+     "$ref": "#/$defs/pred"
+    },
+    "rules": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/nonempty"
+     }
+    },
+    "of_path": {
+     "$ref": "#/$defs/nonempty"
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "required": [
+       "op"
+      ],
+      "properties": {
+       "op": {
+        "enum": [
+         "in",
+         "not_in"
+        ]
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "value"
+      ],
+      "properties": {
+       "value": {
+        "type": "array"
+       }
+      }
+     }
+    }
+   ],
+   "description": "코드가 상태를 읽는 곳(§9.7). of_path는 그 경로 자신의 원래 상태 조건일 때 그 경로 ID"
+  },
+  "pair_side": {
+   "type": "object",
+   "required": [
+    "term"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "term": {
+     "$ref": "#/$defs/nonempty"
+    },
+    "value": {},
+    "paths": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/nonempty"
+     }
+    }
+   }
+  },
+  "pair": {
+   "type": "object",
+   "required": [
+    "guide",
+    "code"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "guide": {
+     "$ref": "#/$defs/pair_side"
+    },
+    "code": {
+     "$ref": "#/$defs/pair_side"
+    }
+   },
+   "description": "효과 짝(정렬 결과)"
+  },
+  "align_status": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "object",
+     "required": [
+      "status"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "status": {
+       "type": "string"
+      },
+      "rule": {
+       "$ref": "#/$defs/nonempty"
+      }
+     }
+    }
+   ],
+   "description": "done·none·technical·outside는 닫힘, 나머지는 미완"
+  },
+  "config": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "confirmed_groups": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "confirmed_extends": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "single_rels": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/rel"
+     }
+    },
+    "menu": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/cond"
+     }
+    },
+    "business_keys": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/nonempty"
+     }
+    },
+    "observed": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/scalar"
+      }
+     }
+    },
+    "volatile_terms": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/nonempty"
+     }
+    },
+    "depth": {
+     "type": "integer",
+     "minimum": 0
+    }
+   }
+  },
+  "bundle": {
+   "type": "object",
+   "required": [
+    "format",
+    "terms",
+    "rules"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "format": {
+     "const": "ir-case-1"
+    },
+    "terms": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/term"
+     }
+    },
+    "rules": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/rule"
+     }
+    },
+    "paths": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/path"
+     }
+    },
+    "reads": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/read"
+     }
+    },
+    "pairs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/pair"
+     }
+    },
+    "align": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "object",
+      "additionalProperties": {
+       "$ref": "#/$defs/align_status"
+      }
+     }
+    },
+    "config": {
+     "$ref": "#/$defs/config"
+    },
+    "checks": {
+     "type": "array",
+     "items": {
+      "enum": [
+       "judge",
+       "merge"
+      ]
+     }
+    }
+   },
+   "description": "IR 묶음(rulekit.engine.pipeline.load의 입력)"
+  }
+ }
+}
