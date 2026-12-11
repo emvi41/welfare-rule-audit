@@ -192,10 +192,12 @@ class RegionMatchesEvaluation(unittest.TestCase):
         p = Pred("T:AGE", "any:rel:child", "between", (60, 70))
         reg, conv = region(p, "code", space)
         self.assertEqual(len(conv.bundles), 1)
-        a = sj.bundle_atom(p, "code")
+        a = sj.bundle_atom(p, "code", TERMS)
         self.assertIn(a.id, conv.bundles)
-        self.assertEqual(a.id, sj.bundle_atom(Pred("T:AGE", "any:rel:child", "between", (60, 70)), "code").id)
-        self.assertNotEqual(a.id, sj.bundle_atom(p, "guide").id)   # 쪽이 다르면 의미가 다르다
+        self.assertEqual(a.id, sj.bundle_atom(Pred("T:AGE", "any:rel:child", "between", (60, 70)), "code", TERMS).id)
+        self.assertEqual(a.id, sj.bundle_atom(p, "guide", TERMS).id)    # ⊥ 없는 용어: 두 쪽 의미가 같다
+        q = Pred("T:INC", "any:rel:child", "between", (60, 70))
+        self.assertNotEqual(sj.bundle_atom(q, "code", TERMS).id, sj.bundle_atom(q, "guide", TERMS).id)  # ⊥ 허용: 다르다
 
     def test_negated_quantifier_flips(self):
         c = Not(Pred("T:AGE", "any:rel:child", ">=", 65))

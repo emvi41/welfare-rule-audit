@@ -8494,6 +8494,618 @@ if __name__ == "__main__":
 #|    if pos and has_bot:
 #|        s = s.union(_bottom_only(dom))
 #|    return s
+#@FILE rulekit/engine/decision.py d8f54ab2f5f05d0663c2b2f9bda39063a64dd692c30e01bed0c6f6c9467da510
+#|"""결정 함수 만들기(설계도 4.8판 §10.0.2~10.0.5, §10.0.7 진입점 대상, §10.0.8 전제, §10.1, §10.2 3-1).
+#|
+#|- 열쇠(`function_key`): 불리언·열거형 효과는 (효과 용어, 효과 종류, 값, 사업, 단계, 기간), 값 효과는 값을 뺀 열쇠.
+#|- 지침 불리언 함수(`build_guide_bool`): 예외(eff·need·guard·Den, 재귀), 특칙 가족(overrides 추이 폐포)과
+#|  우선 관계 ≻(명시 + 구체성, 추이), 선택 영역 sel_r과 특칙 충돌 K, 대체 후 식, 사업 수준 상속, N·Ex·Den·Cl,
+#|  하한 L·상한 U, 하한 없음·상한 열림, 결합 해석, 독립 허용 확인 후보, 지침 충돌 L ∧ ¬U.
+#|- 지침 값 함수(`build_guide_value`): 대체·예외를 반영한 guard와 값.
+#|- 코드 함수(`build_code_bool`, `build_code_value`): 진입점별 경로 조건의 합, 진입점 대상 P_i(경로 조건·메뉴 근거,
+#|  모든 진입점 근거·서로소·메뉴 근거의 코드 포함 검사), 맥락 원자 진입점.
+#|- 전제 조합(`split_premises`), 중간 술어 펼침(`expand`), 치환 수준 맞춤(`choose_level`), 통합 대기(`hold`).
+#|
+#|판정은 `verdict`가 한다. 이 모듈은 규칙에서 식을 만들고, 증명이 필요한 곳(구체성, 서로소)만 `verdict.Judge`를 쓴다.
+#|"""
+#|from __future__ import annotations
+#|
+#|from dataclasses import dataclass, field
+#|
+#|from . import verdict as vd
+#|from .ir import FALSE, TRUE, And, Atom, Cond, IRError, Not, Or, Pred, Rule, canon_json, walk
+#|from .substitute import W_MANUAL, Substitution
+#|
+#|BOOL_ROLES = ("GRANT", "REQUIRE", "EXCLUDE")
+#|VALUE_ROLES = ("SET",)
+#|NOT_COMPARED = ("MANUAL", "EXTERNAL", "INFO")
+#|
+#|R_CYCLE = "예외·우선 관계 순환"
+#|R_UNRESOLVED = "단계 간 미해석"
+#|R_HOLD = "통합 대기(효과 정렬 미완)"
+#|C_SPECIAL = "특칙 충돌"
+#|C_GUIDE = "지침 충돌"
+#|N_INDEPENDENT = "독립 허용 확인 후보"
+#|N_UNCONFIRMED = "특칙 관계 미확인"
+#|
+#|
+#|class DecisionError(IRError):
+#|    pass
+#|
+#|
+#|class Cycle(DecisionError):
+#|    pass
+#|
+#|
+#|def _and(*xs):
+#|    return vd._and(*xs)
+#|
+#|
+#|def _or(*xs):
+#|    return vd._or(*xs)
+#|
+#|
+#|def _neg(x):
+#|    return vd._neg(x)
+#|
+#|
+#|# ---------------------------------------------------------------- 열쇠와 모으기
+#|
+#|def _ctx(r: Rule) -> dict:
+#|    return (r.data or {}).get("context") or {}
+#|
+#|
+#|def is_value_rule(r: Rule) -> bool:
+#|    return r.role in VALUE_ROLES
+#|
+#|
+#|def function_key(r: Rule, e) -> tuple:
+#|    """결정 함수의 열쇠(§10.1). 값 효과는 값을 넣지 않는다."""
+#|    ctx = _ctx(r)
+#|    period = canon_json(ctx.get("period")) if ctx.get("period") is not None else None
+#|    value = None if is_value_rule(r) else (e.value if e.value is not None else e.to)
+#|    return (e.term, e.type, canon_json(value) if value is not None else None, ctx.get("program"), ctx.get("stage"),
+#|            period)
+#|
+#|
+#|def _target(r: Rule):
+#|    t = (r.data or {}).get("target")
+#|    return t.get("value") if isinstance(t, dict) else None
+#|
+#|
+#|@dataclass
+#|class Grouped:
+#|    bool_fns: dict = field(default_factory=dict)       # 열쇠 → [규칙]
+#|    value_fns: dict = field(default_factory=dict)
+#|    not_compared: list = field(default_factory=list)   # (규칙 ID, target) 적용 제외
+#|    exceptions: dict = field(default_factory=dict)     # 부모 규칙 ID → [예외 규칙]
+#|
+#|
+#|def group_rules(rules) -> Grouped:
+#|    """한 쪽 규칙을 열쇠로 모은다. EXCEPTION은 부모 색인으로, 사업 수준 EXCLUDE·REQUIRE는 같은 사업의 불리언 함수에 더한다."""
+#|    out = Grouped()
+#|    program_level = []
+#|    for r in rules:
+#|        if r.role == "EXCEPTION":
+#|            for p in (r.data or {}).get("exception_of") or ():
+#|                out.exceptions.setdefault(p, []).append(r)
+#|            continue
+#|        if _target(r) in NOT_COMPARED:
+#|            out.not_compared.append((r.id, _target(r)))
+#|            continue
+#|        for e in r.then:
+#|            k = function_key(r, e)
+#|            dst = out.value_fns if is_value_rule(r) else out.bool_fns
+#|            lst = dst.setdefault(k, [])
+#|            if r not in lst:
+#|                lst.append(r)
+#|        if _ctx(r).get("program_level") and r.role in ("EXCLUDE", "REQUIRE"):
+#|            program_level.append(r)
+#|    for k, lst in out.bool_fns.items():
+#|        for r in program_level:
+#|            if _ctx(r).get("program") == k[3] and r not in lst:
+#|                lst.append(r)
+#|    return out
+#|
+#|
+#|# ---------------------------------------------------------------- 규칙 하나: 유효 조건과 예외(§10.0.2)
+#|
+#|def pop(r: Rule) -> Cond:
+#|    return r.population if r.population is not None else TRUE
+#|
+#|
+#|class _Exc:
+#|    """예외 색인과 재귀 eff(e). 순환이면 Cycle."""
+#|
+#|    def __init__(self, exceptions: dict):
+#|        self.ix = exceptions
+#|        self._memo: dict = {}
+#|
+#|    def of(self, r: Rule) -> list:
+#|        return list(self.ix.get(r.id, ()))
+#|
+#|    def any_eff(self, r: Rule, stack=()) -> Cond:
+#|        return _or(*(self.eff(e, stack + (r.id,)) for e in self.of(r)))
+#|
+#|    def eff(self, e: Rule, stack=()) -> Cond:
+#|        if e.id in stack:
+#|            raise Cycle(f"예외 순환: {' → '.join(stack + (e.id,))}")
+#|        if e.id not in self._memo:
+#|            self._memo[e.id] = _and(pop(e), e.when, _neg(self.any_eff(e, stack)))
+#|        return self._memo[e.id]
+#|
+#|
+#|def eff_rule(r: Rule, x: _Exc) -> Cond:
+#|    """GRANT·EXCLUDE의 유효 조건, SET의 guard."""
+#|    return _and(pop(r), r.when, _neg(x.any_eff(r)))
+#|
+#|
+#|def den_rule(r: Rule, x: _Exc) -> Cond:
+#|    """GRANT 예외 거부 영역 Den(g) = pop ∧ c ∧ (∨ eff(e))."""
+#|    ex = x.any_eff(r)
+#|    return FALSE if ex == FALSE else _and(pop(r), r.when, ex)
+#|
+#|
+#|def need_rule(r: Rule, x: _Exc) -> Cond:
+#|    """REQUIRE: pop → (c ∨ (∨ eff(e)))."""
+#|    return _or(_neg(pop(r)), r.when, x.any_eff(r))
+#|
+#|
+#|# ---------------------------------------------------------------- 특칙 가족과 우선 관계(§10.0.3)
+#|
+#|@dataclass
+#|class Family:
+#|    general: Rule
+#|    members: list                     # general 포함
+#|    sel: dict                         # 규칙 ID → 선택 영역 식
+#|    conflict: Cond = FALSE            # 특칙 충돌 K
+#|    order: tuple = ()                 # (상위, 하위) 쌍(추이 폐포)
+#|
+#|
+#|def _overrides(r: Rule) -> tuple:
+#|    return tuple((r.data or {}).get("overrides") or ())
+#|
+#|
+#|def _closure(pairs: set) -> set:
+#|    rel = set(pairs)
+#|    changed = True
+#|    while changed:
+#|        changed = False
+#|        for a, b in list(rel):
+#|            for c, d in list(rel):
+#|                if b == c and (a, d) not in rel:
+#|                    rel.add((a, d))
+#|                    changed = True
+#|    return rel
+#|
+#|
+#|def families(rules: list, judge: vd.Judge | None, notes: list) -> list:
+#|    """같은 역할 규칙의 특칙 가족. 대체 순환·우선 순환이면 Cycle."""
+#|    ids = {r.id: r for r in rules}
+#|    edges = {(r.id, t) for r in rules for t in _overrides(r) if t in ids}
+#|    for r in rules:
+#|        for t in _overrides(r):
+#|            if t not in ids:
+#|                notes.append(f"{r.id}: 대체 대상 {t}가 같은 효과·역할에 없음")
+#|    clo = _closure(edges)
+#|    if any(a == b for a, b in clo):
+#|        raise Cycle("대체(overrides) 순환")
+#|    generals = [r for r in rules if not any(t in ids for t in _overrides(r))]
+#|    out = []
+#|    for g in generals:
+#|        specials = [ids[a] for a, b in clo if b == g.id]
+#|        specials = sorted({s.id: s for s in specials}.values(), key=lambda s: s.id)
+#|        members = [g] + specials
+#|        mids = {m.id for m in members}
+#|        order = {(a, b) for a, b in clo if a in mids and b in mids}
+#|        explicit = _closure(order)
+#|        if judge is not None:
+#|            for i, s1 in enumerate(specials):
+#|                for s2 in specials[i + 1:]:
+#|                    if (s1.id, s2.id) in explicit or (s2.id, s1.id) in explicit:
+#|                        continue
+#|                    if _strict_subset(judge, pop(s1), pop(s2)):
+#|                        order.add((s1.id, s2.id))
+#|                    elif _strict_subset(judge, pop(s2), pop(s1)):
+#|                        order.add((s2.id, s1.id))
+#|        order = _closure(order)
+#|        if any(a == b for a, b in order) or any((b, a) in order for a, b in order):
+#|            raise Cycle("우선 관계(≻) 순환")
+#|        in_a = {m.id: (TRUE if m is g else pop(m)) for m in members}
+#|        sel = {}
+#|        for m in members:
+#|            others = [_neg(in_a[o.id]) for o in members if o is not m and (m.id, o.id) not in order]
+#|            sel[m.id] = _and(in_a[m.id], *others)
+#|        conflict = FALSE if len(members) == 1 else _neg(_or(*sel.values()))
+#|        out.append(Family(g, members, sel, conflict, tuple(sorted(order))))
+#|    return out
+#|
+#|
+#|def _strict_subset(judge: vd.Judge, a: Cond, b: Cond) -> bool:
+#|    A, B = vd.Bound.of("guide", a), vd.Bound.of("guide", b)
+#|    if judge.subset(((A, "hi"),), ((B, "lo"),)).ok is not True:
+#|        return False
+#|    return judge.subset(((B, "hi"),), ((A, "lo"),)).ok is False
+#|
+#|
+#|def unconfirmed_specials(fams: list, judge: vd.Judge | None) -> list:
+#|    """대체 관계 없이 대상 포함 관계로 겹치는 같은 역할 규칙(특칙 관계 미확인 후보)."""
+#|    out = []
+#|    if judge is None:
+#|        return out
+#|    gens = [f.general for f in fams]
+#|    for i, a in enumerate(gens):
+#|        for b in gens[i + 1:]:
+#|            if a.population is None and b.population is None:
+#|                continue
+#|            A, B = vd.Bound.of("guide", pop(a)), vd.Bound.of("guide", pop(b))
+#|            if judge.subset(((A, "hi"),), ((B, "lo"),)).ok is True:
+#|                out.append(f"{N_UNCONFIRMED}: {a.id}의 대상이 {b.id}의 대상에 듦")
+#|            elif judge.subset(((B, "hi"),), ((A, "lo"),)).ok is True:
+#|                out.append(f"{N_UNCONFIRMED}: {b.id}의 대상이 {a.id}의 대상에 듦")
+#|    return out
+#|
+#|
+#|# ---------------------------------------------------------------- 지침 불리언 함수(§10.0.4)
+#|
+#|@dataclass
+#|class GuideConfig:
+#|    confirmed_groups: frozenset = frozenset()      # 사람이 확인한 closed_group 묶음 ID
+#|    confirmed_extends: frozenset = frozenset()     # 확인된 extends 규칙 ID
+#|    expand: dict | None = None                     # 중간 술어 → Bound(§10.1 2, 펼침)
+#|    max_depth: int = 4
+#|
+#|
+#|def build_guide_bool(rules: list, exceptions: dict, judge: vd.Judge | None = None,
+#|                     cfg: GuideConfig | None = None) -> vd.GuideBool:
+#|    cfg = cfg or GuideConfig()
+#|    notes: list = []
+#|    side = "guide"
+#|    try:
+#|        x = _Exc(exceptions)
+#|        by_role = {k: [r for r in rules if r.role == k] for k in BOOL_ROLES}
+#|        fams = {k: families(v, judge, notes) for k, v in by_role.items()}
+#|    except Cycle as e:
+#|        return vd.GuideBool(vd.Bound.of(side, FALSE), vd.Bound.of(side, TRUE), True, True, undecidable=R_CYCLE,
+#|                            notes=(str(e),))
+#|    for k in BOOL_ROLES:
+#|        notes.extend(unconfirmed_specials(fams[k], judge))
+#|    try:
+#|        grant = [(f, _or(*(_and(f.sel[m.id], eff_rule(m, x)) for m in f.members)),
+#|                  _or(*(_and(f.sel[m.id], den_rule(m, x)) for m in f.members))) for f in fams["GRANT"]]
+#|        excl = [_or(*(_and(f.sel[m.id], eff_rule(m, x)) for m in f.members)) for f in fams["EXCLUDE"]]
+#|        need = [_and(*(_or(_neg(f.sel[m.id]), need_rule(m, x)) for m in f.members)) for f in fams["REQUIRE"]]
+#|    except Cycle as e:
+#|        return vd.GuideBool(vd.Bound.of(side, FALSE), vd.Bound.of(side, TRUE), True, True, undecidable=R_CYCLE,
+#|                            notes=(str(e),))
+#|    indep = lambda f: bool((f.general.data or {}).get("independent"))  # noqa: E731
+#|    G = [e for f, e, _ in grant if not indep(f)]
+#|    Gs = [e for f, e, _ in grant if indep(f)]
+#|    N = _and(*need)
+#|    Ex = _or(*excl)
+#|    Den = _or(*(d for _, _, d in grant))
+#|    groups: dict = {}
+#|    for f, e, _ in grant:
+#|        d = f.general.data or {}
+#|        b = d.get("closed_group")
+#|        if b in cfg.confirmed_groups:
+#|            groups.setdefault(b, []).append(e)
+#|        ext = d.get("extends")
+#|        if ext in cfg.confirmed_groups and f.general.id in cfg.confirmed_extends:
+#|            groups.setdefault(ext, []).append(e)
+#|    Cl = _and(*(_or(*es) for es in groups.values()))
+#|    L = _and(_or(_and(_or(*G), N), *Gs), _neg(Ex))
+#|    U = _and(_or(_and(N, Cl), *Gs), _neg(Ex), _neg(Den))
+#|    no_lower = not grant
+#|    open_upper = not fams["REQUIRE"] and not groups
+#|    warnings = []
+#|    if G and fams["REQUIRE"]:
+#|        # 결합 해석은 일반 허용 영역이 필요 조건 밖으로 나갈 때만 결과를 바꾼다(그때만 근사 경고).
+#|        joint = None if judge is None else judge.nonempty(((vd.Bound.of(side, _and(_or(*G), _neg(N))), "hi"),)).ok
+#|        if joint is not False:
+#|            warnings.append(vd.W_JOINT)
+#|    Lb, Ub = vd.Bound.of(side, L), vd.Bound.of(side, U)
+#|    if cfg.expand:
+#|        Lb, Ub = expand(Lb, cfg.expand, cfg.max_depth), expand(Ub, cfg.expand, cfg.max_depth)
+#|    if Gs and judge is not None and N != TRUE:
+#|        chk = judge.nonempty(((vd.Bound.of(side, _and(_or(*Gs), _neg(N))), "hi"),))
+#|        if chk.ok:
+#|            notes.append(N_INDEPENDENT)
+#|    exclude = [(C_SPECIAL, vd.Bound.of(side, f.conflict)) for k in BOOL_ROLES for f in fams[k] if f.conflict != FALSE]
+#|    exclude.append((C_GUIDE, Lb.and_(Ub.neg())))
+#|    return vd.GuideBool(Lb, Ub, no_lower, open_upper, tuple(exclude), tuple(warnings), tuple(notes))
+#|
+#|
+#|# ---------------------------------------------------------------- 지침 값 함수(§10.0.5)
+#|
+#|def effect_value(r: Rule):
+#|    for e in r.then:
+#|        if e.expr is not None:
+#|            return e.expr
+#|        if e.value is not None:
+#|            return e.value
+#|        if e.to is not None:
+#|            return e.to
+#|    return None
+#|
+#|
+#|def build_guide_value(rules: list, exceptions: dict, judge: vd.Judge | None = None,
+#|                      cfg: GuideConfig | None = None) -> vd.GuideValue:
+#|    cfg = cfg or GuideConfig()
+#|    notes: list = []
+#|    side = "guide"
+#|    try:
+#|        x = _Exc(exceptions)
+#|        fams = families([r for r in rules if r.role == "SET"], judge, notes)
+#|        items = []
+#|        for f in fams:
+#|            for m in f.members:
+#|                b = vd.Bound.of(side, _and(f.sel[m.id], eff_rule(m, x)))
+#|                if cfg.expand:
+#|                    b = expand(b, cfg.expand, cfg.max_depth)
+#|                items.append((b, effect_value(m), m.id))
+#|    except Cycle as e:
+#|        return vd.GuideValue((), undecidable=R_CYCLE, notes=(str(e),))
+#|    exclude = tuple((C_SPECIAL, vd.Bound.of(side, f.conflict)) for f in fams if f.conflict != FALSE)
+#|    return vd.GuideValue(tuple(items), exclude, (), tuple(notes))
+#|
+#|
+#|# ---------------------------------------------------------------- 코드 함수(§10.0.7, §10.0.8)
+#|
+#|def entry_of(r: Rule) -> str:
+#|    d = r.data or {}
+#|    if d.get("entry"):
+#|        return d["entry"]
+#|    for ev in (d.get("evidence") or {}).get("code") or ():
+#|        path = ev.get("path") or ()
+#|        if path:
+#|            return path[0]
+#|    return r.id
+#|
+#|
+#|def _conjuncts(c: Cond) -> list:
+#|    if isinstance(c, And):
+#|        out = []
+#|        for x in c.items:
+#|            out.extend(_conjuncts(x))
+#|        return out
+#|    return [c]
+#|
+#|
+#|def _pop_lit(c: Cond, pop_terms) -> bool:
+#|    p = c.item if isinstance(c, Not) else c
+#|    return isinstance(p, Pred) and p.term in pop_terms
+#|
+#|
+#|def population_terms(guide_rules, terms: dict) -> set:
+#|    """대상 구분 용어: 같은 효과의 지침 population에 쓰인 업무 범주 용어(§10.0.7)."""
+#|    out = set()
+#|    for r in guide_rules:
+#|        if r.population is None:
+#|            continue
+#|        for x in walk(r.population):
+#|            if isinstance(x, Pred):
+#|                t = terms.get(x.term)
+#|                if t is None or t.category == "business":
+#|                    out.add(x.term)
+#|    return out
+#|
+#|
+#|def _has_context(c: Cond) -> bool:
+#|    return any(isinstance(x, Atom) and x.kind == "context" for x in walk(c))
+#|
+#|
+#|def build_code_bool(rules: list, *, pop_terms=(), menu: dict | None = None, judge: vd.Judge | None = None,
+#|                    exceptions: dict | None = None) -> vd.CodeBool:
+#|    """진입점별 C_i = (∨ GRANT ∧ ∧ REQUIRE) ∧ ¬∨ EXCLUDE와 진입점 대상 P_i."""
+#|    side = "code"
+#|    x = _Exc(exceptions or {})
+#|    by_entry: dict = {}
+#|    for r in rules:
+#|        by_entry.setdefault(entry_of(r), []).append(r)
+#|    entries = []
+#|    paths: dict = {}
+#|    for eid in sorted(by_entry):
+#|        rs = by_entry[eid]
+#|        g = [eff_rule(r, x) for r in rs if r.role == "GRANT"]
+#|        if not g:
+#|            continue
+#|        need = [need_rule(r, x) for r in rs if r.role == "REQUIRE"]
+#|        ex = [eff_rule(r, x) for r in rs if r.role == "EXCLUDE"]
+#|        C = _and(_or(*g), *need, _neg(_or(*ex)))
+#|        entries.append(vd.Entry(eid, vd.Bound.of(side, C), None, _has_context(C)))
+#|        paths[eid] = g
+#|    P, basis = entry_populations(entries, paths, set(pop_terms), menu or {}, judge)
+#|    entries = [vd.Entry(e.id, e.C, P.get(e.id), e.context) for e in entries]
+#|    return vd.CodeBool(tuple(entries), tuple(basis))
+#|
+#|
+#|def entry_populations(entries, paths: dict, pop_terms: set, menu: dict, judge) -> tuple:
+#|    """진입점 대상 P_i(§10.0.7). 모든 진입점에 근거가 있고 서로소이고, 메뉴 근거가 코드를 덮을 때만 쓴다."""
+#|    if len(entries) < 2 or judge is None:
+#|        return {}, []
+#|    if any(e.context for e in entries):
+#|        return {}, ["진입점 분리 안 함: 맥락 원자 진입점 있음"]
+#|    P, basis = {}, []
+#|    for e in entries:
+#|        path_p = None
+#|        if pop_terms:
+#|            per = []
+#|            for pc in paths[e.id]:
+#|                lits = [c for c in _conjuncts(pc) if _pop_lit(c, pop_terms)]
+#|                if not lits:
+#|                    per = None
+#|                    break
+#|                per.append(_and(*lits))
+#|            path_p = _or(*per) if per else None
+#|        if e.id in menu:
+#|            P[e.id] = vd.Bound.of("code", menu[e.id])
+#|            basis.append(f"{e.id}: 메뉴 근거" + (" (경로 조건 근거와 다름)" if path_p is not None
+#|                                                   and path_p.key() != menu[e.id].key() else ""))
+#|        elif path_p is not None:
+#|            P[e.id] = vd.Bound.of("code", path_p)
+#|            basis.append(f"{e.id}: 경로 조건 근거")
+#|        else:
+#|            return {}, [f"진입점 분리 안 함: {e.id}에 대상 근거 없음"]
+#|    ids = [e.id for e in entries]
+#|    for i, a in enumerate(ids):
+#|        for b in ids[i + 1:]:
+#|            if judge.nonempty(((P[a], "hi"), (P[b], "hi"))).ok is not False:
+#|                return {}, [f"진입점 분리 안 함: {a}·{b} 대상이 겹치거나 모름"]
+#|    for e in entries:
+#|        if e.id in menu and judge.subset(((e.C, "hi"),), ((P[e.id], "lo"),)).ok is not True:
+#|            return {}, [f"진입점 분리 안 함: {e.id} 코드가 메뉴 대상 밖까지 부여"]
+#|    return P, basis
+#|
+#|
+#|def build_code_value(rules: list, exceptions: dict | None = None) -> vd.CodeValue:
+#|    side = "code"
+#|    x = _Exc(exceptions or {})
+#|    by_entry: dict = {}
+#|    for r in rules:
+#|        if r.role != "SET":
+#|            continue
+#|        by_entry.setdefault(entry_of(r), []).append((vd.Bound.of(side, eff_rule(r, x)), effect_value(r)))
+#|    entries = tuple(vd.ValueEntry(eid, tuple(items), any(_has_context(b.hi) for b, _ in items))
+#|                    for eid, items in sorted(by_entry.items()))
+#|    return vd.CodeValue(entries)
+#|
+#|
+#|# ---------------------------------------------------------------- 전제(§10.0.8)
+#|
+#|def _premise_key(r: Rule) -> str:
+#|    ps = sorted(canon_json({k: v for k, v in p.items() if k != "confirmed_by"}) for p in r.premises)
+#|    return canon_json(ps)
+#|
+#|
+#|def split_premises(rules: list) -> tuple:
+#|    """코드 규칙을 전제 값 조합별로 나눈다. 전제가 없는 경로는 모든 조합에 든다.
+#|    전제 용어가 when 안(OR 안 등)에도 나오면 조합으로 나뉘지 않으므로 표본 사유를 돌려준다."""
+#|    combos = sorted({_premise_key(r) for r in rules if r.premises})
+#|    terms = {p.get("term") for r in rules for p in r.premises}
+#|    reasons = []
+#|    for r in rules:
+#|        if any(isinstance(x, Pred) and x.term in terms for x in walk(r.when)):
+#|            reasons.append(f"{r.id}: 전제 용어가 조건식 안에 있음(조합으로 나뉘지 않음)")
+#|    if not combos:
+#|        return {"": list(rules)}, reasons
+#|    out = {k: [r for r in rules if not r.premises or _premise_key(r) == k] for k in combos}
+#|    return out, reasons
+#|
+#|
+#|# ---------------------------------------------------------------- 중간 술어 펼침(§10.1 2)
+#|
+#|def match_key(p: Pred) -> str:
+#|    return canon_json([p.term, p.subject, p.op, None if p.value is None else canon_json(p.value)])
+#|
+#|
+#|def expand(b: vd.Bound, mapping: dict, depth: int = 4) -> vd.Bound:
+#|    """중간 술어(match_key → Bound)를 펼친다. 긍정 자리: lo에 대상 lo, hi에 대상 hi. 부정 자리(¬ 안): 반대.
+#|    펼친 식에 다시 중간 술어가 있으면 depth까지 되풀이하고, 넘으면 DecisionError(단계 간 미해석)."""
+#|    return vd.Bound(b.side, _expand(b.lo, "lo", mapping, depth), _expand(b.hi, "hi", mapping, depth))
+#|
+#|
+#|def _expand(c: Cond, mode: str, mapping: dict, depth: int) -> Cond:
+#|    if isinstance(c, Pred):
+#|        t = mapping.get(match_key(c))
+#|        if t is None:
+#|            return c
+#|        if depth <= 0:
+#|            raise DecisionError(f"{R_UNRESOLVED}: 펼침 깊이 상한")
+#|        return _expand(t.lo if mode == "lo" else t.hi, mode, mapping, depth - 1)
+#|    if isinstance(c, Not):
+#|        return _neg(_expand(c.item, "hi" if mode == "lo" else "lo", mapping, depth))
+#|    if isinstance(c, And):
+#|        return _and(*(_expand(x, mode, mapping, depth) for x in c.items))
+#|    if isinstance(c, Or):
+#|        return _or(*(_expand(x, mode, mapping, depth) for x in c.items))
+#|    return c
+#|
+#|
+#|def guide_target(fn: vd.GuideBool, stop: vd.GuideBool | None = None) -> vd.Bound:
+#|    """지침 중간 술어를 펼칠 대상: 긍정 lo=L, hi=U. 짝지어진 중지 함수가 있으면 대칭으로 뺀다(∧ ¬stop)."""
+#|    b = vd.Bound("guide", fn.L.lo, fn.U.hi)
+#|    if stop is not None:
+#|        b = b.and_(vd.Bound("guide", stop.L.lo, stop.U.hi).neg())
+#|    return b
+#|
+#|
+#|@dataclass
+#|class Level:
+#|    level: str                        # state | expand | unresolved
+#|    warnings: list = field(default_factory=list)
+#|    reasons: list = field(default_factory=list)
+#|
+#|
+#|def choose_level(subs: list, *, aligned: bool, all_read: bool, paired_paths=frozenset(),
+#|                 guide_expandable: bool = True) -> Level:
+#|    """치환 수준 맞춤(§10.1). subs: 코드 쪽 읽는 곳마다의 `Substitution`.
+#|
+#|    상태 수준: 정렬됨, 참여하는 모든 쪽이 읽음, 모든 읽는 곳의 쓰기 경로가 짝 효과 지점 안이고 맥락·행 원자 없음,
+#|    이탈은 수동뿐. 그렇지 않으면 같은 깊이 펼침(모든 치환이 풀리고 지침 쪽도 펼칠 수 있어야 함). 둘 다 안 되면 미해석.
+#|    """
+#|    reasons = [r for s in subs for r in s.reasons if not s.ok]
+#|    state_ok = aligned and all_read and all(s.ok for s in subs)
+#|    if state_ok:
+#|        for s in subs:
+#|            if set(s.write_paths) - set(paired_paths):
+#|                state_ok = False
+#|                break
+#|            if any(role.role == "write" and set(role.atoms) & {"context", "row"} for role in s.roles):
+#|                state_ok = False
+#|                break
+#|            if set(s.exit_kinds) - {"manual"}:
+#|                state_ok = False
+#|                break
+#|    if state_ok:
+#|        w = [W_MANUAL] if any("manual" in s.exit_kinds for s in subs) else []
+#|        return Level("state", w)
+#|    if subs and all(s.ok for s in subs) and guide_expandable:
+#|        w = []
+#|        for s in subs:
+#|            for x in s.warnings:
+#|                if x not in w:
+#|                    w.append(x)
+#|        return Level("expand", w)
+#|    return Level("unresolved", [], reasons or [R_UNRESOLVED])
+#|
+#|
+#|def code_mapping(subs: dict, reads: dict) -> dict:
+#|    """읽기 술어(match_key) → 치환식 Bound. reads: 읽기 ID → 코드 식 안의 술어."""
+#|    out = {}
+#|    for rid, s in subs.items():
+#|        if s.ok and rid in reads:
+#|            out[match_key(reads[rid])] = vd.Bound.of("code", s.cond)
+#|    return out
+#|
+#|
+#|# ---------------------------------------------------------------- 통합 대기(§10.2 3-1)
+#|
+#|CLOSED_STATES = ("done", "none", "technical", "outside")
+#|
+#|
+#|def hold(dep_contexts, status: dict) -> list:
+#|    """의존 맥락 중 효과 정렬이 끝나지 않은 항목. 비어 있지 않으면 확정 판정을 통합 대기로 보류한다."""
+#|    out = []
+#|    for c in dep_contexts:
+#|        st = status.get(c, "pending")
+#|        if st not in CLOSED_STATES and c not in out:
+#|            out.append(c)
+#|    return out
+#|
+#|
+#|def held(v: vd.Verdict, blocking: list) -> vd.Verdict:
+#|    """확정 판정을 통합 대기로 바꾼다(막은 맥락을 근거에 적음)."""
+#|    if not blocking or v.kind == vd.V_UNKNOWN:
+#|        return v
+#|    return vd.Verdict(vd.V_UNKNOWN, reasons=[R_HOLD], warnings=v.warnings, proof=v.proof, excluded=v.excluded,
+#|                      notes=list(v.notes) + [f"보류 전 판정: {v.label}"] + [f"막은 맥락: {c}" for c in blocking])
+#|
+#|
+#|__all__ = ["function_key", "group_rules", "Grouped", "build_guide_bool", "build_guide_value", "build_code_bool",
+#|           "build_code_value", "GuideConfig", "families", "Family", "split_premises", "expand", "guide_target",
+#|           "choose_level", "Level", "code_mapping", "hold", "held", "match_key", "population_terms", "entry_of",
+#|           "Substitution"]
 #@FILE rulekit/engine/ir.py 181cd4866e32e0281ed690b9629d7b4db80ffd62221bb369a5fa6a12446e2b21
 #|"""공통 규칙 표현 IR-1(설계도 4.8판 §6, §9.7).
 #|
@@ -10468,7 +11080,7 @@ if __name__ == "__main__":
 #|def filter_cond(src: str, resolver: Resolver | None = None) -> Cond:
 #|    """걸러 내는 자리(WHERE·ON·HAVING·EXISTS 안·CASE WHEN)의 경로 조건: 마지막 식의 T."""
 #|    return pair(src, resolver).T
-#@FILE rulekit/engine/subject.py 9231cc5568ca6da574739ce1c70c26e6cb475b201ee75f6b9df1691787127953
+#@FILE rulekit/engine/subject.py 19d9c3bd124195c0731de05ec9bc73c2ea12a8f317a162c360e54a58d4a47232
 #|"""술어 주체와 양화(설계도 4.8판 §6 subject, §10.0.6 술어 주체와 양화·값 없음·주체 사이 제약·실현 가능성).
 #|
 #|- 구체 가구(`Household`)와 쪽별 의미로 조건식 평가(`evaluate`), 가구의 차원 값(`dim_value`).
@@ -10482,9 +11094,9 @@ if __name__ == "__main__":
 #|from __future__ import annotations
 #|
 #|import json
-#|from dataclasses import dataclass, field
+#|from dataclasses import dataclass, field, replace
 #|from . import box as bx
-#|from .ir import (BOTTOM, FALSE, TRUE, And, Atom, Cond, Const, Count, Exists, IRError, Not, Or, Origin, Pred, RowBinding,
+#|from .ir import (BOTTOM, FALSE, TRUE, And, Atom, Cond, Const, Count, Exists, IRError, Not, Or, Origin, Pred, RowBinding, walk,
 #|                 canon_json, cond_from_json, cond_to_json)
 #|
 #|QUANT = ("any", "all")
@@ -10677,10 +11289,27 @@ if __name__ == "__main__":
 #|    return _lit(dim, bx.FinSet({v}, bx.BOOL.universe))
 #|
 #|
-#|def bundle_atom(p: Pred | Count, side: str) -> Atom:
-#|    """상자로 나뉘지 않는 양화 술어의 묶음 원자. 출처 = 그 술어(쪽 포함)이므로 같은 술어는 같은 원자다."""
+#|def _side_neutral(p: Pred | Count, terms: dict | None) -> bool:
+#|    """값 없음(⊥)을 허용하는 용어가 없으면 두 쪽의 의미가 같다(§10.0.6의 쪽 차이는 ⊥에서만 생김)."""
+#|    if terms is None:
+#|        return False
+#|    ps = [p] if isinstance(p, Pred) else ([p.where] if p.where is not None else [])
+#|    for x in ps:
+#|        for y in walk(x):
+#|            if isinstance(y, Pred):
+#|                t = terms.get(y.term)
+#|                if t is None or t.nullable:
+#|                    return False
+#|    return True
+#|
+#|
+#|def bundle_atom(p: Pred | Count, side: str, terms: dict | None = None) -> Atom:
+#|    """상자로 나뉘지 않는 양화 술어의 묶음 원자. 출처 = 그 술어(쪽 포함)이므로 같은 술어는 같은 원자다.
+#|    두 쪽의 의미가 같은 술어(⊥ 허용 용어 없음)는 쪽 없이 한 원자로 두어 지침·코드가 같은 값을 갖게 한다."""
 #|    key = canon_json(cond_to_json(p))
 #|    subj = p.subject if isinstance(p, Pred) else "count"
+#|    if _side_neutral(p, terms):
+#|        return Atom("unknown", key, Origin(f"quant:*:{key}", RowBinding(subj)))
 #|    return Atom("unknown", key, Origin(f"quant:{side}:{key}", RowBinding(subj)), side=side)
 #|
 #|
@@ -10724,7 +11353,7 @@ if __name__ == "__main__":
 #|        return out
 #|
 #|    def _atom(self, p):
-#|        a = bundle_atom(p, self.side)
+#|        a = bundle_atom(p, self.side, self.terms)
 #|        self.bundles[a.id] = p
 #|        return self.sp.literal(a)
 #|
@@ -10823,9 +11452,13 @@ if __name__ == "__main__":
 #|
 #|    def _num(self, p, q, rel, t, ex, nex):
 #|        sp = self.sp
-#|        op = p.op
 #|        mx, mn = ("max", p.term, rel), ("min", p.term, rel)
 #|        dmx = sp.domain(mx)
+#|        if p.op == "in" and q == "all" and dmx.integer and isinstance(p.value, tuple):
+#|            vals = sorted(p.value) if all(isinstance(v, int) and not isinstance(v, bool) for v in p.value) else None
+#|            if vals and vals == list(range(vals[0], vals[-1] + 1)):
+#|                p = replace(p, op="between", value=(vals[0], vals[-1]))   # 연속 정수 목록 = 구간
+#|        op = p.op
 #|        bot = bx._bottom_only(dmx)
 #|
 #|        def S(o, v):
@@ -11653,6 +12286,941 @@ if __name__ == "__main__":
 #|__all__ = ["StateRead", "SubstConfig", "Substitution", "PathRole", "substitute", "substitute_all", "read_sigma",
 #|           "universe", "key_compat", "current_compat", "is_business", "exists_member", "conj", "disj", "neg",
 #|           "W_CLOSED", "W_ORDER", "W_MANUAL", "W_TIME", "R_UNRESOLVED", "R_NO_WRITER", "R_TOO_LARGE"]
+#@FILE rulekit/engine/verdict.py 64d0ce94d3a63a0ce0afaed16d699c697fb4e6c3c20821ebeb0890f53aa11ab1
+#|"""결정 함수의 판정(설계도 4.8판 §10.0.5~10.0.7, §10.3, §10.4).
+#|
+#|- `Bound`: 한 쪽의 불리언 식. 하한용 식(`lo`)과 상한용 식(`hi`)을 따로 둔다. 보통은 같은 식이고, 중간 술어를
+#|  지침 함수로 펼친 식(§10.1 치환 수준 맞춤 2)에서만 다르다(긍정 자리 lo←L, hi←U, 부정 자리는 반대).
+#|- `Judge`: 한 판정의 공간. 식 → 영역(정규형 1~6, 쪽의 ⊥ 의미), opaque 원자 차원의 투영
+#|  (hi = 어느 한 조합에서 참 = 원자 차원을 지움, lo = 모든 조합에서 참 = ¬hi(¬R)), 구체 가구 확인.
+#|- 포함 판정 `subset`: 차이 상자마다 실현 확인(§10.0.6)으로 구체 가구를 만들고, 양쪽 식을 그 가구에서 다시
+#|  평가한다(원자는 모든 조합을 돈다). 확인된 가구가 있으면 반례(포함 아님), 모든 상자가 실현 불가능하면 포함.
+#|  계산 상한을 넘거나 실현된 가구가 모두 반례가 아니면 모름(None)이다.
+#|- `judge_bool`: 판정표 11줄(§10.0.7). 줄마다 참·거짓·모름을 계산하고, 위에서부터 처음 참인 줄을 쓴다.
+#|  모름이 먼저 나오면 판단 불가(계산 상한·실현 확인 실패)다.
+#|- `judge_value`: 값 효과(§10.0.5). 합 판정(지침만 정함)과 진입점 판정(코드 내부 값 충돌, 진입점만 정함,
+#|  값 비교: 일치·불일치·미분류 의존), 비교 영역 없음.
+#|
+#|이 모듈은 결정 함수가 어떻게 만들어졌는지 모른다. 지침 함수(L·U·하한 없음·상한 열림·제외 영역)와 코드 함수
+#|(진입점 C_i·대상 P_i·맥락 원자 여부)는 `decision`이 만들어 넘긴다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import itertools
+#|from dataclasses import dataclass, field
+#|from decimal import Decimal
+#|from typing import Any
+#|
+#|from . import box as bx
+#|from . import normal
+#|from . import subject as sj
+#|from .ir import BOTTOM, FALSE, TRUE, And, Atom, Cond, Const, Count, IRError, Not, Or, Pred, canon_json, walk
+#|
+#|# 판정 이름(§10.0.7, §10.4)
+#|V_NO_EFFECT = "코드 효과 없음"
+#|V_OVERLAP = "겹침"
+#|V_WIDE = "넓음"
+#|V_NARROW = "좁음"
+#|V_ENTRY_NARROW = "진입점 좁음"
+#|V_MATCH = "일치"
+#|V_MATCH_SAMPLED = "일치(표본)"
+#|V_UPPER_OK = "상한 준수"
+#|V_LOWER_OK = "하한 준수"
+#|V_GUIDE_OPEN = "지침 조건 미정"
+#|V_MANUAL = "수동 결정"
+#|V_UNKNOWN = "판단 불가"
+#|V_VALUE_MISMATCH = "값 불일치"
+#|V_VALUE_MISMATCH_NODOM = "값 불일치(정의역 미상)"
+#|V_GUIDE_ONLY = "지침만 정함"
+#|V_ENTRY_ONLY = "진입점만 정함"
+#|V_NO_AREA = "비교 영역 없음"
+#|
+#|S_MANUAL_PATH = "수동 결정 경로(지침 상한 밖 부여 가능)"
+#|S_MANUAL_DEP = "수동 결정 의존(하한을 사람 선택에 맡김)"
+#|S_OPAQUE = "미분류 조건 의존"
+#|S_KIND = {"context": "맥락 미상 경로 의존", "row": "행 선택 미상 경로 의존", "timing": "상태 쓰기 순서 의존"}
+#|
+#|R_LIMIT = "계산 상한"
+#|R_REALIZE = "실현 확인 실패"
+#|R_VALUE_CONFLICT = "코드 내부 값 충돌"
+#|R_NO_DOMAIN = "정의역 미상"
+#|R_FORMULA = "산식 비교 전(§10.2 3-6)"
+#|
+#|W_SAMPLED = "표본"
+#|W_JOINT = "결합 해석"
+#|
+#|
+#|class VerdictError(IRError):
+#|    pass
+#|
+#|
+#|class JudgeLimit(Exception):
+#|    """한 판정의 계산 상한(절 수·상자 수·원자 수)."""
+#|
+#|
+#|# ---------------------------------------------------------------- 쪽의 식
+#|
+#|@dataclass(frozen=True)
+#|class Bound:
+#|    side: str
+#|    lo: Cond
+#|    hi: Cond
+#|
+#|    @staticmethod
+#|    def of(side: str, c: Cond) -> "Bound":
+#|        return Bound(side, c, c)
+#|
+#|    def neg(self) -> "Bound":
+#|        return Bound(self.side, _neg(self.hi), _neg(self.lo))
+#|
+#|    def and_(self, *others) -> "Bound":
+#|        return Bound(self.side, _and(self.lo, *(o.lo for o in others)), _and(self.hi, *(o.hi for o in others)))
+#|
+#|    def or_(self, *others) -> "Bound":
+#|        return Bound(self.side, _or(self.lo, *(o.lo for o in others)), _or(self.hi, *(o.hi for o in others)))
+#|
+#|    @property
+#|    def exact(self) -> bool:
+#|        return self.lo == self.hi
+#|
+#|
+#|def _and(*xs) -> Cond:
+#|    items = []
+#|    for x in xs:
+#|        if x is None or x == TRUE:
+#|            continue
+#|        if x == FALSE:
+#|            return FALSE
+#|        items.extend(x.items if isinstance(x, And) else (x,))
+#|    if not items:
+#|        return TRUE
+#|    return items[0] if len(items) == 1 else And(tuple(items))
+#|
+#|
+#|def _or(*xs) -> Cond:
+#|    items = []
+#|    for x in xs:
+#|        if x is None or x == FALSE:
+#|            continue
+#|        if x == TRUE:
+#|            return TRUE
+#|        items.extend(x.items if isinstance(x, Or) else (x,))
+#|    if not items:
+#|        return FALSE
+#|    return items[0] if len(items) == 1 else Or(tuple(items))
+#|
+#|
+#|def _neg(x: Cond) -> Cond:
+#|    if isinstance(x, Const):
+#|        return FALSE if x.value else TRUE
+#|    return x.item if isinstance(x, Not) else Not(x)
+#|
+#|
+#|def all_of(side, bounds) -> Bound:
+#|    bounds = list(bounds)
+#|    if not bounds:
+#|        return Bound.of(side, TRUE)
+#|    return bounds[0].and_(*bounds[1:])
+#|
+#|
+#|def any_of(side, bounds) -> Bound:
+#|    bounds = list(bounds)
+#|    if not bounds:
+#|        return Bound.of(side, FALSE)
+#|    return bounds[0].or_(*bounds[1:])
+#|
+#|
+#|# ---------------------------------------------------------------- 판정 공간
+#|
+#|@dataclass
+#|class JudgeConfig:
+#|    max_atoms: int = 12                       # 한 식의 opaque 원자 수 상한 k(§10.0.6)
+#|    realize: sj.RealizeLimits = field(default_factory=sj.RealizeLimits)
+#|    rel_codes: tuple = ()                     # 관계 코드 그룹
+#|    single_rels: tuple = ()                   # 1인 관계
+#|    normal_limits: normal.Limits | None = None
+#|    max_boxes: int = 20000
+#|
+#|
+#|@dataclass
+#|class Check:
+#|    """포함 판정 결과. ok: True(포함)·False(반례 있음)·None(모름)."""
+#|    ok: bool | None
+#|    household: Any = None
+#|    reason: str | None = None
+#|
+#|
+#|@dataclass
+#|class Domain:
+#|    """비교 영역: 전체에서 `include`(모두 참이어야 함)로 줄이고 `exclude`(이름, Bound)를 뺀다. 제외는 hi로 뺀다."""
+#|    include: tuple = ()          # ((Bound, "lo"|"hi"), ...)
+#|    exclude: tuple = ()          # ((사유, Bound), ...)
+#|
+#|    def with_include(self, *parts) -> "Domain":
+#|        return Domain(self.include + tuple(parts), self.exclude)
+#|
+#|
+#|@dataclass(frozen=True)
+#|class EAnd:
+#|    items: tuple
+#|
+#|
+#|@dataclass(frozen=True)
+#|class EOr:
+#|    items: tuple
+#|
+#|
+#|@dataclass(frozen=True)
+#|class ENot:
+#|    item: Any
+#|
+#|
+#|def _is_leaf(x) -> bool:
+#|    return isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], Bound) and x[1] in ("lo", "hi")
+#|
+#|
+#|def domain_expr(D: Domain):
+#|    """비교 영역의 영역 식. 제외는 hi(어느 원자 조합에서든 걸리면 뺌)."""
+#|    parts = tuple(D.include) + tuple(ENot((b, "hi")) for _, b in D.exclude)
+#|    return EAnd(parts)
+#|
+#|
+#|class Judge:
+#|    """판정 하나의 공간. 지침·코드 식이 같은 입력 공간 X를 공유한다(원자는 쪽마다 다른 ID)."""
+#|
+#|    def __init__(self, terms: dict, cfg: JudgeConfig | None = None, values: dict | None = None):
+#|        self.terms = terms
+#|        self.cfg = cfg or JudgeConfig()
+#|        self.values = values or {}
+#|        self.space = bx.Space(terms, self.cfg.max_boxes)
+#|        self.sampled: list = []
+#|        self.atom_kinds: dict = {}            # 원자 ID → 종류
+#|        self._full: dict = {}
+#|        self._proj: dict = {}
+#|        self._clauses: dict = {}
+#|        self._lits: dict = {}
+#|        self._consts: dict = {}
+#|        self._house: set = set()
+#|        self._bundles: dict = {}         # 묶음 원자 ID → (술어, 쪽): 구체 가구에서 그 술어로 값을 정한다
+#|
+#|    # -------- 식 → 영역
+#|    def _normalize(self, c: Cond, side: str):
+#|        k = (c.key(), side)
+#|        if k in self._clauses:
+#|            return self._clauses[k]
+#|        clauses, notes = normal.normalize(c, self.terms, values=self.values or None, limits=self.cfg.normal_limits)
+#|        if clauses is None:
+#|            raise JudgeLimit("절 수 상한")
+#|        for r in notes.reasons:
+#|            if r not in self.sampled:
+#|                self.sampled.append(r)
+#|        self._register(clauses)
+#|        self._clauses[k] = clauses
+#|        return clauses
+#|
+#|    def _register(self, clauses):
+#|        for cl in clauses:
+#|            for lt in cl:
+#|                for x in walk(lt):
+#|                    if isinstance(x, Atom):
+#|                        self.atom_kinds.setdefault(x.id, x.kind)
+#|                    elif isinstance(x, Pred):
+#|                        self._const(x)
+#|                    elif isinstance(x, Count) and x.where is not None:
+#|                        self._const(x.where)
+#|
+#|    def _const(self, p: Pred):
+#|        lst = self._consts.setdefault(p.term, [])
+#|        if p.subject == "household":
+#|            self._house.add(p.term)
+#|        if p.value is None:
+#|            return
+#|        for v in (p.value if isinstance(p.value, tuple) else (p.value,)):
+#|            if v is not BOTTOM and v not in lst:
+#|                lst.append(v)
+#|
+#|    def full(self, c: Cond, side: str) -> list:
+#|        """식의 영역(원자 차원 포함)."""
+#|        k = (c.key(), side)
+#|        if k in self._full:
+#|            return self._full[k]
+#|        clauses = self._normalize(c, side)
+#|        conv = sj.Converter(self.space, side)
+#|        try:
+#|            R = conv.region(clauses)
+#|        except bx.TooLarge:
+#|            raise JudgeLimit("상자 수 상한") from None
+#|        for aid, p in conv.bundles.items():
+#|            self._bundles[aid] = (p, side)
+#|        if len({d for b in R for d, _ in b.dims if d[0] == "atom" and d[1] not in self._bundles}) > self.cfg.max_atoms:
+#|            raise JudgeLimit("원자 수 상한")
+#|        self._full[k] = R
+#|        return R
+#|
+#|    def _drop(self, R: list, which) -> list:
+#|        """∃: 원자 차원 중 which(원자 ID → 참)를 지운다."""
+#|        out: list = []
+#|        for b in R:
+#|            nb = bx.Box(tuple((d, s) for d, s in b.dims if not (d[0] == "atom" and which(d[1]))))
+#|            if not nb.empty():
+#|                out = self.space.union(out, [nb])
+#|        return out
+#|
+#|    def _quant(self, R: list, which, exists: bool) -> list:
+#|        if exists:
+#|            return self._drop(R, which)
+#|        sp = self.space
+#|        return sp.complement(self._drop(sp.complement(R), which))
+#|
+#|    def is_bundle(self, aid) -> bool:
+#|        return aid in self._bundles
+#|
+#|    def region(self, b: Bound, mode: str) -> list:
+#|        """mode = hi: 어느 opaque 원자 조합에서든 참, lo: 모든 조합에서 참(§10.0.6).
+#|        묶음 원자(가구에서 정해지는 양화 술어) 차원은 남긴다: 두 쪽이 같은 묶음 원자를 공유하면 차이 계산에서
+#|        서로 맞물리고, 남은 차이 상자는 구체 가구로 실현해 정확히 다시 평가한다(`witness`)."""
+#|        c = b.hi if mode == "hi" else b.lo
+#|        k = (c.key(), b.side, mode)
+#|        if k in self._proj:
+#|            return self._proj[k]
+#|        R = self.full(c, b.side)
+#|        try:
+#|            out = self._quant(R, lambda a: a not in self._bundles, mode == "hi")
+#|        except bx.TooLarge:
+#|            raise JudgeLimit("상자 수 상한") from None
+#|        self._proj[k] = out
+#|        return out
+#|
+#|    def domain_region(self, D: Domain) -> list:
+#|        return self.rgn(domain_expr(D))
+#|
+#|    def rgn(self, x) -> list:
+#|        """영역 식(잎 (Bound, mode), `EAnd`·`EOr`·`ENot`) → 영역. 쪽이 다른 식은 영역 단계에서만 합친다."""
+#|        sp = self.space
+#|        if isinstance(x, tuple):
+#|            return self.region(x[0], x[1])
+#|        if isinstance(x, EAnd):
+#|            acc = [bx.Box()]
+#|            for y in x.items:
+#|                acc = sp.intersect(acc, self.rgn(y))
+#|                if not acc:
+#|                    break
+#|            return acc
+#|        if isinstance(x, EOr):
+#|            acc: list = []
+#|            for y in x.items:
+#|                acc = sp.union(acc, self.rgn(y))
+#|            return acc
+#|        if isinstance(x, ENot):
+#|            return sp.complement(self.rgn(x.item))
+#|        raise VerdictError(f"영역 식이 아님: {x!r}")
+#|
+#|    def ev(self, x, hh) -> bool:
+#|        if isinstance(x, tuple):
+#|            return self.eval(x[0], x[1], hh)
+#|        if isinstance(x, EAnd):
+#|            return all(self.ev(y, hh) for y in x.items)
+#|        if isinstance(x, EOr):
+#|            return any(self.ev(y, hh) for y in x.items)
+#|        if isinstance(x, ENot):
+#|            return not self.ev(x.item, hh)
+#|        raise VerdictError(f"영역 식이 아님: {x!r}")
+#|
+#|    # -------- 구체 가구에서 평가
+#|    def _lit(self, lt, side):
+#|        k = (lt.key(), side)
+#|        if k in self._lits:
+#|            return self._lits[k]
+#|        conv = sj.Converter(self.space, side)
+#|        R = conv.literal(lt)
+#|        for aid, p in conv.bundles.items():
+#|            self._bundles[aid] = (p, side)
+#|        info = (bool(conv.bundles), R, tuple(conv.bundles))
+#|        self._lits[k] = info
+#|        return info
+#|
+#|    def _atoms_of(self, clauses, side) -> list:
+#|        ids = []
+#|        for cl in clauses:
+#|            for lt in cl:
+#|                if isinstance(lt, Atom) or (isinstance(lt, Not) and isinstance(lt.item, Atom)):
+#|                    a = lt if isinstance(lt, Atom) else lt.item
+#|                    if a.id not in ids:
+#|                        ids.append(a.id)
+#|                    continue
+#|                bundled, _, bids = self._lit(lt, side)
+#|                if bundled:
+#|                    for x in bids:
+#|                        if x not in ids:
+#|                            ids.append(x)
+#|        return ids
+#|
+#|    def _eval_clauses(self, clauses, hh, side, assign) -> bool:
+#|        for cl in clauses:
+#|            ok = True
+#|            for lt in cl:
+#|                if isinstance(lt, Atom):
+#|                    v = assign[lt.id]
+#|                elif isinstance(lt, Not) and isinstance(lt.item, Atom):
+#|                    v = not assign[lt.item.id]
+#|                else:
+#|                    bundled, R, _ = self._lit(lt, side)
+#|                    if bundled:
+#|                        dims = [d for b in R for d, _ in b.dims if d[0] != "atom"]
+#|                        pt = sj.household_point(hh, dims, self.terms)
+#|                        pt.update({("atom", a): assign[a] for a in assign})
+#|                        v = self.space.contains(R, pt)
+#|                    else:
+#|                        v = sj.evaluate(lt, hh, side, self.terms)
+#|                if not v:
+#|                    ok = False
+#|                    break
+#|            if ok:
+#|                return True
+#|        return False
+#|
+#|    def eval(self, b: Bound, mode: str, hh) -> bool:
+#|        """구체 가구에서 평가. 묶음 원자는 그 술어로 정확히, opaque 원자는 조합을 모두 본다(hi: 어느, lo: 모든)."""
+#|        c = b.hi if mode == "hi" else b.lo
+#|        clauses = self._normalize(c, b.side)
+#|        all_ids = self._atoms_of(clauses, b.side)
+#|        fixed = {}
+#|        for a in all_ids:
+#|            if a in self._bundles:
+#|                p, side = self._bundles[a]
+#|                fixed[a] = sj.evaluate(p, hh, side, self.terms)
+#|        ids = [a for a in all_ids if a not in fixed]
+#|        if len(ids) > self.cfg.max_atoms:
+#|            raise JudgeLimit("원자 수 상한")
+#|        results = (self._eval_clauses(clauses, hh, b.side, {**fixed, **dict(zip(ids, combo))})
+#|                   for combo in itertools.product((False, True), repeat=len(ids)))
+#|        return any(results) if mode == "hi" else all(results)
+#|
+#|    def in_domain(self, D: Domain, hh) -> bool:
+#|        return self.ev(domain_expr(D), hh)
+#|
+#|    # -------- 반례 찾기
+#|    def witness(self, R: list, check) -> Check:
+#|        """영역 R 안에서 check(가구)가 참인 구체 가구를 찾는다. ok=False는 찾음(반례), True는 없음."""
+#|        extra = {t: tuple(v) for t, v in self._consts.items()}
+#|        limit = unverified = False
+#|        for b in self._drop(R, self.is_bundle):
+#|            if b.empty():
+#|                continue
+#|            r = sj.realize(b, self.space, rel_codes=self.cfg.rel_codes, single_rels=self.cfg.single_rels,
+#|                           extra=extra, limits=self.cfg.realize, house_terms=sorted(self._house))
+#|            if r.status == sj.INFEASIBLE:
+#|                continue
+#|            if r.status == sj.LIMIT:
+#|                limit = True
+#|                continue
+#|            try:
+#|                hit = check(r.household)
+#|            except sj.SubjectError:
+#|                hit = False
+#|            if hit:
+#|                return Check(False, r.household)
+#|            unverified = True
+#|        if limit:
+#|            return Check(None, reason=R_LIMIT)
+#|        if unverified:
+#|            return Check(None, reason=R_REALIZE)
+#|        return Check(True)
+#|
+#|    def subset(self, lhs, rhs, D: Domain | None = None) -> Check:
+#|        """lhs ∧ D ⊆ rhs. lhs·rhs: 영역 식, 또는 잎 목록(lhs는 모두, rhs는 어느 하나)."""
+#|        lhs = EAnd(tuple(lhs)) if isinstance(lhs, (list, tuple)) and not _is_leaf(lhs) else lhs
+#|        rhs = EOr(tuple(rhs)) if isinstance(rhs, (list, tuple)) and not _is_leaf(rhs) else rhs
+#|        A = EAnd((lhs, domain_expr(D or Domain())))
+#|        try:
+#|            diff = self.space.minus(self.rgn(A), self.rgn(rhs))
+#|        except (JudgeLimit, bx.TooLarge):
+#|            return Check(None, reason=R_LIMIT)
+#|        if self.space.is_empty(diff):
+#|            return Check(True)
+#|        try:
+#|            return self.witness(diff, lambda hh: self.ev(A, hh) and not self.ev(rhs, hh))
+#|        except JudgeLimit:
+#|            return Check(None, reason=R_LIMIT)
+#|
+#|    def nonempty(self, parts, D: Domain | None = None) -> Check:
+#|        """parts ∧ D가 비지 않는가. ok=True면 비지 않음(가구가 있음), False면 빔, None은 모름."""
+#|        c = self.subset(parts, EOr(()), D)
+#|        if c.ok is None:
+#|            return c
+#|        return Check(not c.ok, c.household, c.reason)
+#|
+#|    def bound_atoms(self, *bounds) -> dict:
+#|        """식들에 걸린 원자(ID → 종류). 묶음 원자 포함."""
+#|        out = {}
+#|        for b in bounds:
+#|            for c in {b.lo, b.hi}:
+#|                clauses = self._normalize(c, b.side)
+#|                for aid in self._atoms_of(clauses, b.side):
+#|                    if aid not in self._bundles:
+#|                        out[aid] = self.atom_kinds.get(aid, "unknown")
+#|        return out
+#|
+#|
+#|# ---------------------------------------------------------------- 3값 논리
+#|
+#|def t_not(a):
+#|    return None if a is None else not a
+#|
+#|
+#|def t_and(*xs):
+#|    if any(x is False for x in xs):
+#|        return False
+#|    if any(x is None for x in xs):
+#|        return None
+#|    return True
+#|
+#|
+#|def t_or(*xs):
+#|    if any(x is True for x in xs):
+#|        return True
+#|    if any(x is None for x in xs):
+#|        return None
+#|    return False
+#|
+#|
+#|# ---------------------------------------------------------------- 판정 기록
+#|
+#|@dataclass
+#|class Verdict:
+#|    kind: str
+#|    subtypes: list = field(default_factory=list)
+#|    warnings: list = field(default_factory=list)
+#|    proof: str = "exact"
+#|    excluded: list = field(default_factory=list)       # 비지 않은 제외 영역의 사유
+#|    reasons: list = field(default_factory=list)        # 판단 불가 사유
+#|    counterexamples: list = field(default_factory=list)
+#|    notes: list = field(default_factory=list)
+#|    entries: dict = field(default_factory=dict)        # 값 효과: 진입점 → 진입점 판정
+#|    findings: list = field(default_factory=list)       # 값 효과: 비지 않은 판정 영역
+#|
+#|    @property
+#|    def label(self) -> str:
+#|        k = self.kind
+#|        if k == V_MATCH and self.proof == "sampled":
+#|            k = V_MATCH_SAMPLED
+#|        if self.subtypes:
+#|            k = f"{k}({', '.join(self.subtypes)})"
+#|        return f"제외 영역 밖에서 {k}" if self.excluded and self.kind != V_UNKNOWN else k
+#|
+#|    @property
+#|    def counted_as_match(self) -> bool:
+#|        """경고 없는 증명 일치만 일치로 센다(§10.4)."""
+#|        return self.kind == V_MATCH and self.proof == "exact" and not self.warnings and not self.excluded
+#|
+#|    def to_json(self) -> dict:
+#|        d = {"kind": self.kind, "label": self.label, "proof": self.proof}
+#|        for k in ("subtypes", "warnings", "excluded", "reasons", "notes", "findings"):
+#|            v = getattr(self, k)
+#|            if v:
+#|                d[k] = list(v)
+#|        if self.counterexamples:
+#|            d["counterexamples"] = self.counterexamples
+#|        if self.entries:
+#|            d["entries"] = {k: v.to_json() for k, v in self.entries.items()}
+#|        return d
+#|
+#|
+#|def _cx(what, chk: Check, entry=None) -> dict:
+#|    d = {"what": what, "household": chk.household.to_json()}
+#|    if entry is not None:
+#|        d["entry"] = entry
+#|    return d
+#|
+#|
+#|def _excluded(judge: Judge, D: Domain) -> list:
+#|    out = []
+#|    for why, b in D.exclude:
+#|        try:
+#|            nonempty = not judge.space.is_empty(judge.region(b, "hi"))
+#|        except JudgeLimit:
+#|            nonempty = True
+#|        if nonempty and why not in out:
+#|            out.append(why)
+#|    return out
+#|
+#|
+#|def _unknown(reasons, **kw) -> Verdict:
+#|    rs = []
+#|    for r in reasons:
+#|        if r and r not in rs:
+#|            rs.append(r)
+#|    return Verdict(V_UNKNOWN, reasons=rs or [R_LIMIT], **kw)
+#|
+#|
+#|# ---------------------------------------------------------------- 불리언 효과(§10.0.7)
+#|
+#|@dataclass
+#|class GuideBool:
+#|    """지침 불리언 함수(§10.0.4). L·U는 대체·예외를 반영한 식."""
+#|    L: Bound
+#|    U: Bound
+#|    no_lower: bool
+#|    open_upper: bool
+#|    exclude: tuple = ()          # ((사유, Bound), ...) 특칙 충돌·지침 충돌
+#|    warnings: tuple = ()
+#|    notes: tuple = ()
+#|    undecidable: str | None = None
+#|
+#|
+#|@dataclass
+#|class Entry:
+#|    id: str
+#|    C: Bound                     # 진입점 경로 조건의 합
+#|    P: Bound | None = None       # 진입점 대상(근거 없으면 None = D)
+#|    context: bool = False        # 맥락 원자 진입점(§10.0.8)
+#|
+#|
+#|@dataclass
+#|class CodeBool:
+#|    entries: tuple
+#|    p_basis: tuple = ()          # 진입점 분리 근거(판정 근거에 남김)
+#|    warnings: tuple = ()
+#|    undecidable: str | None = None
+#|
+#|
+#|def judge_bool(judge: Judge, g: GuideBool, c: CodeBool, D: Domain | None = None, warnings=()) -> Verdict:
+#|    """판정표 11줄(§10.0.7)."""
+#|    D = D or Domain()
+#|    D = Domain(D.include, D.exclude + tuple(g.exclude))
+#|    warn = _uniq(list(g.warnings) + list(c.warnings) + list(warnings))
+#|    notes = list(g.notes) + list(c.p_basis)
+#|    if g.undecidable or c.undecidable:
+#|        return _unknown([g.undecidable, c.undecidable], warnings=warn, notes=notes)
+#|    try:
+#|        excluded = _excluded(judge, D)
+#|    except JudgeLimit:
+#|        return _unknown([R_LIMIT], warnings=warn, notes=notes)
+#|    side = "code"
+#|    C = any_of(side, (e.C for e in c.entries))
+#|    full = Bound.of(side, TRUE)
+#|    P = {e.id: (e.P or full) for e in c.entries}
+#|    lower_entries = [e for e in c.entries if not e.context]
+#|    memo: dict = {}
+#|
+#|    def chk(name, lhs, rhs):
+#|        if name not in memo:
+#|            memo[name] = judge.subset(lhs, rhs, D)
+#|        return memo[name]
+#|
+#|    def ok(name, lhs, rhs):
+#|        return chk(name, lhs, rhs).ok
+#|
+#|    no_lower, open_upper = g.no_lower, g.open_upper
+#|    L, U = g.L, g.U
+#|
+#|    def wide():
+#|        return t_or(*(t_not(ok(("wide", e.id), ((e.C, "lo"),), ((U, "hi"),))) for e in c.entries))
+#|
+#|    def narrow():
+#|        if no_lower:
+#|            return False
+#|        return t_not(ok("narrow", ((L, "lo"),), ((C, "hi"),)))
+#|
+#|    def entry_narrow():
+#|        if no_lower:
+#|            return False
+#|        return t_or(*(t_not(ok(("enarrow", e.id), ((L, "lo"), (P[e.id], "hi")), ((e.C, "hi"),)))
+#|                      for e in lower_entries))
+#|
+#|    def lower_match():
+#|        return t_and(ok("lmatch", ((L, "hi"),), ((C, "lo"),)),
+#|                     *(ok(("elmatch", e.id), ((L, "hi"), (P[e.id], "hi")), ((e.C, "lo"),)) for e in lower_entries))
+#|
+#|    def upper_ok():
+#|        return t_and(*(ok(("upper", e.id), ((e.C, "hi"),), ((U, "lo"),)) for e in c.entries))
+#|
+#|    def no_code():
+#|        if not no_lower:
+#|            return False
+#|        return ok("noeffect", ((C, "hi"),), ())
+#|
+#|    rows = [
+#|        (V_NO_EFFECT, no_code),
+#|        (V_OVERLAP, lambda: t_and(wide(), narrow())),
+#|        (V_WIDE, wide),
+#|        (V_NARROW, narrow),
+#|        (V_ENTRY_NARROW, entry_narrow),
+#|        (V_MATCH, lambda: t_and(not no_lower and not open_upper, lower_match(), upper_ok())),
+#|        (V_UPPER_OK, lambda: t_and(no_lower and not open_upper, upper_ok())),
+#|        (V_LOWER_OK, lambda: t_and(open_upper and not no_lower, lower_match(), upper_ok())),
+#|        (V_GUIDE_OPEN, lambda: t_and(no_lower and open_upper, upper_ok())),
+#|    ]
+#|    base = dict(warnings=warn, notes=notes, excluded=excluded)
+#|    try:
+#|        for name, f in rows:
+#|            v = f()
+#|            if v is None:
+#|                return _unknown([m.reason for m in memo.values() if m.ok is None], **base)
+#|            if v:
+#|                vd = Verdict(name, **base)
+#|                _attach_cx(vd, memo, c)
+#|                if name == V_WIDE and entry_narrow() is True:
+#|                    vd.notes.append("진입점 좁음도 있음")
+#|                return _finish(judge, vd)
+#|        atoms = judge.bound_atoms(L, U, C, *(P.values()))
+#|    except JudgeLimit:
+#|        return _unknown([R_LIMIT], **base)
+#|    if not atoms:
+#|        # opaque가 없으면 lo = hi이므로 1~9 중 하나가 반드시 맞는다(§10.0.7). 여기 오면 함수 구성이 잘못됨.
+#|        raise VerdictError("opaque가 없는데 판정표 1~9가 맞지 않음")
+#|    kinds = set(atoms.values())
+#|    if kinds == {"choice"}:
+#|        subs = []
+#|        if upper_ok() is False:
+#|            subs.append(S_MANUAL_PATH)
+#|        if lower_match() is False:
+#|            subs.append(S_MANUAL_DEP)
+#|        return _finish(judge, Verdict(V_MANUAL, subs, **base))
+#|    subs = [S_OPAQUE] + [S_KIND[k] for k in ("context", "row", "timing") if k in kinds]
+#|    return _finish(judge, Verdict(V_UNKNOWN, subs, **base))
+#|
+#|
+#|def _attach_cx(vd: Verdict, memo: dict, c: CodeBool):
+#|    if vd.kind in (V_WIDE, V_OVERLAP):
+#|        for e in c.entries:
+#|            m = memo.get(("wide", e.id))
+#|            if m is not None and m.ok is False:
+#|                vd.counterexamples.append(_cx(V_WIDE, m, e.id))
+#|    if vd.kind in (V_NARROW, V_OVERLAP):
+#|        m = memo.get("narrow")
+#|        if m is not None and m.ok is False:
+#|            vd.counterexamples.append(_cx(V_NARROW, m))
+#|    if vd.kind == V_ENTRY_NARROW:
+#|        for e in c.entries:
+#|            m = memo.get(("enarrow", e.id))
+#|            if m is not None and m.ok is False:
+#|                vd.counterexamples.append(_cx(V_ENTRY_NARROW, m, e.id))
+#|
+#|
+#|def _finish(judge: Judge, vd: Verdict) -> Verdict:
+#|    if judge.sampled:
+#|        vd.proof = "sampled"
+#|        if W_SAMPLED not in vd.warnings:
+#|            vd.warnings.append(W_SAMPLED)
+#|        for r in judge.sampled:
+#|            if r not in vd.notes:
+#|                vd.notes.append(f"표본 사유: {r}")
+#|    return vd
+#|
+#|
+#|def _uniq(xs):
+#|    out = []
+#|    for x in xs:
+#|        if x and x not in out:
+#|            out.append(x)
+#|    return out
+#|
+#|
+#|# ---------------------------------------------------------------- 값 효과(§10.0.5)
+#|
+#|@dataclass
+#|class GuideValue:
+#|    items: tuple                 # ((Bound guard, 값, 규칙 ID), ...) 대체·예외 반영 뒤
+#|    exclude: tuple = ()
+#|    warnings: tuple = ()
+#|    notes: tuple = ()
+#|    undecidable: str | None = None
+#|
+#|
+#|@dataclass
+#|class ValueEntry:
+#|    id: str
+#|    items: tuple                 # ((Bound guard, 값), ...)
+#|    context: bool = False
+#|
+#|
+#|@dataclass
+#|class CodeValue:
+#|    entries: tuple
+#|    warnings: tuple = ()
+#|    undecidable: str | None = None
+#|
+#|
+#|def _num(v):
+#|    if isinstance(v, bool):
+#|        return None
+#|    if isinstance(v, (int, float, Decimal)):
+#|        return Decimal(str(v))
+#|    return None
+#|
+#|
+#|def same_value(a, b, eps=None) -> bool | None:
+#|    """값 같음(용어 ε). 산식끼리 글자가 다르면 None(§10.2 3-6에서 비교)."""
+#|    na, nb = _num(a), _num(b)
+#|    if na is not None and nb is not None:
+#|        e = Decimal(str(eps)) if eps is not None else Decimal(0)
+#|        return abs(na - nb) <= e
+#|    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+#|        return True if canon_json(a) == canon_json(b) else None
+#|    return a == b
+#|
+#|
+#|def _classes(values, eps) -> list:
+#|    """값 → 같은 값 묶음. 산식처럼 같음을 모르는 쌍이 있으면 그 둘은 다른 묶음이고 모름 표시를 남긴다."""
+#|    reps: list = []
+#|    for v in values:
+#|        for r in reps:
+#|            if same_value(r[0], v, eps) is True:
+#|                r.append(v)
+#|                break
+#|        else:
+#|            reps.append([v])
+#|    return reps
+#|
+#|
+#|def judge_value(judge: Judge, g: GuideValue, c: CodeValue, *, term_eps=None, dep: Domain | None = None,
+#|                D: Domain | None = None) -> Verdict:
+#|    """값 효과 판정. dep: depends_on으로 줄인 정의역(U_hi(dep) ∧ C_hi(dep)), 없으면 정의역 미상 규칙."""
+#|    D = D or Domain()
+#|    if dep is not None:
+#|        D = Domain(D.include + dep.include, D.exclude + dep.exclude)
+#|    D = Domain(D.include, D.exclude + tuple(g.exclude))
+#|    warn = _uniq(list(g.warnings) + list(c.warnings))
+#|    notes = list(g.notes)
+#|    if g.undecidable or c.undecidable:
+#|        return _unknown([g.undecidable, c.undecidable], warnings=warn, notes=notes)
+#|    gside, cside = "guide", "code"
+#|    all_vals = [v for _, v, _ in g.items] + [v for e in c.entries for _, v in e.items]
+#|    classes = _classes(all_vals, term_eps)
+#|
+#|    def cls(v):
+#|        for i, r in enumerate(classes):
+#|            if any(x is v or x == v for x in r):
+#|                return i
+#|        raise VerdictError(f"값 {v!r}")
+#|
+#|    formula_pairs = any(same_value(a[0], b[0], term_eps) is None for a, b in itertools.combinations(classes, 2))
+#|    # 지침 guard끼리 겹치고 값이 다른 영역(대체로 풀리지 않음)은 모순 후보로 D_val에서 뺀다
+#|    gconf = []
+#|    for (b1, v1, r1), (b2, v2, r2) in itertools.combinations(g.items, 2):
+#|        if cls(v1) != cls(v2):
+#|            gconf.append(("지침 값 구간 충돌", b1.and_(b2)))
+#|    D = Domain(D.include, D.exclude + tuple(gconf))
+#|    G = any_of(gside, (b for b, _, _ in g.items))
+#|    Gv = {}
+#|    for b, v, _ in g.items:
+#|        Gv.setdefault(cls(v), []).append(b)
+#|    Gv = {k: any_of(gside, bs) for k, bs in Gv.items()}
+#|    Call = any_of(cside, (b for e in c.entries for b, _ in e.items))
+#|    base = dict(warnings=warn, notes=notes)
+#|    try:
+#|        excluded = _excluded(judge, D)
+#|        if judge.space.is_empty(judge.domain_region(D)):
+#|            return _finish(judge, Verdict(V_NO_AREA, excluded=excluded, **base))
+#|    except JudgeLimit:
+#|        return _unknown([R_LIMIT], **base)
+#|    vd = Verdict(V_NO_AREA, excluded=excluded, **base)
+#|    if formula_pairs:
+#|        vd.notes.append(R_FORMULA)
+#|    unknowns = []
+#|    any_area = False
+#|    # 합 판정: 지침만 정함
+#|    m = judge.nonempty(EAnd(((G, "lo"), ENot((Call, "hi")))), D)
+#|    if m.ok is None:
+#|        unknowns.append(m.reason)
+#|    elif m.ok:
+#|        any_area = True
+#|        if dep is not None:
+#|            vd.findings.append(V_GUIDE_ONLY)
+#|            vd.counterexamples.append(_cx(V_GUIDE_ONLY, Check(False, m.household)))
+#|        else:
+#|            vd.findings.append(R_NO_DOMAIN)
+#|    for e in c.entries:
+#|        ev = _judge_value_entry(judge, e, G, Gv, cls, D, dep is not None)
+#|        vd.entries[e.id] = ev
+#|        if ev.kind != V_NO_AREA:
+#|            any_area = True
+#|        if ev.kind == V_UNKNOWN and set(ev.reasons) & {R_LIMIT, R_REALIZE}:
+#|            unknowns.extend(ev.reasons)
+#|    if not any_area:
+#|        if unknowns:
+#|            return _unknown(unknowns, **base)
+#|        return _finish(judge, vd)
+#|    kinds = [x for x in vd.findings] + [ev.kind for ev in vd.entries.values()]
+#|    order = [V_VALUE_MISMATCH, V_ENTRY_ONLY, V_GUIDE_ONLY, V_VALUE_MISMATCH_NODOM, V_UNKNOWN, R_NO_DOMAIN, V_MATCH,
+#|             V_NO_AREA]
+#|    top = next((k for k in order if k in kinds), V_NO_AREA)
+#|    vd.kind = V_UNKNOWN if top == R_NO_DOMAIN else top
+#|    if top == R_NO_DOMAIN:
+#|        vd.reasons.append(R_NO_DOMAIN)
+#|    if unknowns and vd.kind == V_MATCH:
+#|        return _unknown(unknowns, **base)
+#|    return _finish(judge, vd)
+#|
+#|
+#|def _judge_value_entry(judge, e: ValueEntry, G, Gv, cls, D, has_dep) -> Verdict:
+#|    """진입점 판정(§10.0.5). 점마다 위에서부터 처음 맞는 것을 영역으로 나눠 본다."""
+#|    cside = "code"
+#|    Ci = any_of(cside, (b for b, _ in e.items))
+#|    Cv: dict = {}
+#|    for b, v in e.items:
+#|        Cv.setdefault(cls(v), []).append(b)
+#|    Cv = {k: any_of(cside, bs) for k, bs in Cv.items()}
+#|    vd = Verdict(V_NO_AREA)
+#|    reasons: list = []
+#|
+#|    def found(x, dom):
+#|        chk = judge.nonempty(x, dom)
+#|        if chk.ok is None:
+#|            reasons.append(chk.reason)
+#|        return chk
+#|
+#|    # 1 코드 내부 값 충돌: 진입점 안에서 guard가 겹치고 값이 다른 영역
+#|    pairs = [b1.and_(b2) for (_, b1), (_, b2) in itertools.combinations(sorted(Cv.items()), 2)]
+#|    for b in pairs:
+#|        if found((b, "hi"), D).ok and R_VALUE_CONFLICT not in vd.findings:
+#|            vd.findings.append(R_VALUE_CONFLICT)
+#|    rest = Domain(D.include, D.exclude + tuple((R_VALUE_CONFLICT, b) for b in pairs))
+#|    # 2 진입점만 정함: C_i,lo ∧ ¬G_hi
+#|    only = found(EAnd(((Ci, "lo"), ENot((G, "hi")))), rest)
+#|    if only.ok:
+#|        vd.findings.append(V_ENTRY_ONLY if has_dep else R_NO_DOMAIN)
+#|        if has_dep:
+#|            vd.counterexamples.append(_cx(V_ENTRY_ONLY, Check(False, only.household), e.id))
+#|    # 3 값 비교 영역 G_lo ∧ C_i,lo
+#|    area = EAnd(((G, "lo"), (Ci, "lo")))
+#|    keys = sorted(set(Gv) & set(Cv))
+#|    same = [EAnd(((Gv[k], "hi"), (Cv[k], "hi"))) for k in keys]
+#|    mism = found(EAnd((area, ENot(EOr(tuple(same))))), rest)      # V_G ∩ V_C = ∅
+#|    if mism.ok:
+#|        vd.findings.append(V_VALUE_MISMATCH if has_dep else V_VALUE_MISMATCH_NODOM)
+#|        vd.counterexamples.append(_cx(V_VALUE_MISMATCH, Check(False, mism.household), e.id))
+#|    singles = []
+#|    for k in keys:
+#|        others = tuple(ENot((Gv[j], "hi")) for j in Gv if j != k) + tuple(ENot((Cv[j], "hi")) for j in Cv if j != k)
+#|        singles.append(EAnd((same[keys.index(k)],) + others))   # V_G = V_C = {k}
+#|    if singles and found(EAnd((area, EOr(tuple(singles)))), rest).ok:
+#|        vd.findings.append(V_MATCH)
+#|    # 그 밖의 값 비교 영역(값이 opaque에 따라 갈림)
+#|    if same and found(EAnd((area, EOr(tuple(same)), ENot(EOr(tuple(singles))))), rest).ok:
+#|        vd.findings.append(S_OPAQUE)
+#|    # 4 정의 여부가 opaque에 달린 영역
+#|    defined = EOr(((G, "hi"), (Ci, "hi")))
+#|    settled = EOr((area, EAnd(((Ci, "lo"), ENot((G, "hi")))), EAnd(((G, "lo"), ENot((Ci, "hi"))))))
+#|    if found(EAnd((defined, ENot(settled))), rest).ok and S_OPAQUE not in vd.findings:
+#|        vd.findings.append(S_OPAQUE)
+#|    order = [V_VALUE_MISMATCH, V_ENTRY_ONLY, V_VALUE_MISMATCH_NODOM, R_VALUE_CONFLICT, S_OPAQUE, R_NO_DOMAIN, V_MATCH]
+#|    top = next((k for k in order if k in vd.findings), None)
+#|    if top is None:
+#|        return _unknown(reasons) if reasons else vd
+#|    if top in (R_VALUE_CONFLICT, S_OPAQUE, R_NO_DOMAIN):
+#|        vd.kind, vd.reasons = V_UNKNOWN, [top]
+#|    else:
+#|        vd.kind = top
+#|    if reasons and vd.kind == V_MATCH:
+#|        return _unknown(reasons)
+#|    return vd
+#|
+#|
+#|__all__ = ["Bound", "Judge", "EAnd", "EOr", "ENot", "domain_expr", "JudgeConfig", "JudgeLimit", "Check", "Domain", "Verdict", "GuideBool", "Entry",
+#|           "CodeBool", "GuideValue", "ValueEntry", "CodeValue", "judge_bool", "judge_value", "all_of", "any_of",
+#|           "same_value", "t_and", "t_or", "t_not"]
 #@FILE rulekit/guideline.py 7f75c5d7659f7855aaec4330d3780076c2c8f616e35561ed353b6ddd2f1f27d7
 #|"""Stage 1 ledger: every piece of the guideline text, its markers, and whether it was closed.
 #|
@@ -17879,6 +19447,586 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
+#@FILE tests/test_engine_decision.py de3564c84d96190d6ad4b9236a6f9338a53202390d638fe1decdc0a25d4eda13
+#|"""M1-f: 결정 함수와 판정(설계도 §10.0~10.2). 시험 사례(§13.2)의 판정 사례를 규칙으로 만들어 판정표·값 효과를 본다."""
+#|import unittest
+#|
+#|from rulekit.engine import decision as dc
+#|from rulekit.engine import verdict as vd
+#|from rulekit.engine.ir import Rule, TermDef
+#|
+#|TERMS = {
+#|    "T:AGE": TermDef("T:AGE", "int"),
+#|    "T:INC": TermDef("T:INC", "money", nullable=True),
+#|    "T:INC0": TermDef("T:INC0", "money", nullable=True, null_default=0, has_null_default=True),
+#|    "T:FAC": TermDef("T:FAC", "code", codes=("Y", "N")),
+#|    "T:BAS": TermDef("T:BAS", "code", codes=("Y", "N")),
+#|    "T:NEAR": TermDef("T:NEAR", "code", codes=("Y", "N")),
+#|    "T:DIS": TermDef("T:DIS", "code", codes=("N", "M", "S")),
+#|    "T:GRD": TermDef("T:GRD", "int", nullable=True),
+#|    "T:PAY": TermDef("T:PAY", "code", codes=("Y", "N")),
+#|    "T:AMT": TermDef("T:AMT", "money"),
+#|}
+#|PAY = [{"type": "decide", "term": "T:PAY", "value": "Y"}]
+#|CTX = {"program": "T:PRG", "stage": "DECIDE"}
+#|
+#|
+#|def P(term, op, value=None, subject="self"):
+#|    d = {"term": term, "subject": subject, "op": op}
+#|    if value is not None:
+#|        d["value"] = value
+#|    return d
+#|
+#|
+#|def AND(*xs):
+#|    return {"and": list(xs)}
+#|
+#|
+#|def OR(*xs):
+#|    return {"or": list(xs)}
+#|
+#|
+#|def NOT(x):
+#|    return {"not": x}
+#|
+#|
+#|def OPQ(kind, text, site):
+#|    return {"opaque": True, "kind": kind, "text": text, "site": site}
+#|
+#|
+#|def rule(rid, side, role, when=True, *, then=PAY, kind="ELIGIBILITY", **extra):
+#|    d = {"id": rid, "side": side, "kind": kind, "role": role, "when": when, "then": then, "context": dict(CTX)}
+#|    d.update(extra)
+#|    return Rule.from_dict(d)
+#|
+#|
+#|def G(rid, role, when=True, **kw):
+#|    return rule(rid, "guide", role, when, **kw)
+#|
+#|
+#|def C(rid, when, entry="E1", role="GRANT", **kw):
+#|    return rule(rid, "code", role, when, entry=entry, **kw)
+#|
+#|
+#|def judge_bool(guide, code, *, cfg=None, menu=None, terms=TERMS, jcfg=None):
+#|    j = vd.Judge(terms, jcfg)
+#|    gg = dc.group_rules(guide)
+#|    assert len(gg.bool_fns) <= 1, gg.bool_fns.keys()
+#|    grules = next(iter(gg.bool_fns.values()), [])
+#|    g = dc.build_guide_bool(grules, gg.exceptions, j, cfg)
+#|    cg = dc.group_rules(code)
+#|    crules = next(iter(cg.bool_fns.values()), [])
+#|    c = dc.build_code_bool(crules, pop_terms=dc.population_terms(guide, terms), menu=menu, judge=j,
+#|                           exceptions=cg.exceptions)
+#|    return vd.judge_bool(j, g, c)
+#|
+#|
+#|AGE65 = P("T:AGE", ">=", 65)
+#|INC100 = P("T:INC", "<=", 100)
+#|
+#|
+#|class BooleanTable(unittest.TestCase):
+#|    def test_match_and_joint_warning(self):                       # 35
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", INC100)], [C("c", AND(AGE65, INC100))])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        self.assertIn(vd.W_JOINT, v.warnings)
+#|        self.assertFalse(v.counted_as_match)
+#|
+#|    def test_exact_match_counts(self):
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)], [C("c", AGE65)])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        self.assertTrue(v.counted_as_match)
+#|
+#|    def test_wide_and_counterexample(self):                        # 6·81 유형
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", AND(AGE65, INC100))], [C("c", AGE65)])
+#|        self.assertEqual(v.kind, vd.V_WIDE)
+#|        hh = v.counterexamples[0]["household"]["members"][0]["values"]
+#|        self.assertGreaterEqual(hh["T:AGE"], 65)
+#|
+#|    def test_narrow(self):                                         # 5
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)], [C("c", P("T:AGE", ">=", 70))])
+#|        self.assertEqual(v.kind, vd.V_NARROW)
+#|        self.assertEqual(v.counterexamples[0]["household"]["members"][0]["values"]["T:AGE"], 65)
+#|
+#|    def test_overlap(self):
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)],
+#|                       [C("c", P("T:AGE", "between", [60, 69]))])
+#|        self.assertEqual(v.kind, vd.V_OVERLAP)
+#|
+#|    def test_require_only_upper_ok(self):                          # 31
+#|        v = judge_bool([G("r", "REQUIRE", INC100)], [C("c", AND(AGE65, INC100))])
+#|        self.assertEqual(v.kind, vd.V_UPPER_OK)
+#|
+#|    def test_independent_grant(self):                              # 36
+#|        dis = P("T:DIS", "in", ["M", "S"])
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", INC100), G("i", "GRANT", dis, independent=True)],
+#|                       [C("c", OR(AND(AGE65, INC100), dis))])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        self.assertIn(dc.N_INDEPENDENT, v.notes)
+#|
+#|    def test_input_dependent_flag_is_unknown(self):                # 37
+#|        flag = OPQ("unknown", "flag == 'Y'", "A.java:10")
+#|        code = OR(AND(flag, P("T:AGE", ">=", 70)), AND(NOT(flag), P("T:AGE", "between", [65, 69])))
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)], [C("c", code)])
+#|        self.assertEqual(v.kind, vd.V_UNKNOWN)
+#|        self.assertIn(vd.S_OPAQUE, v.subtypes)
+#|
+#|    def test_grant_only_lower_ok(self):                            # 38
+#|        v = judge_bool([G("g", "GRANT", P("T:BAS", "=", "Y"))], [C("c", OR(P("T:BAS", "=", "Y"), P("T:NEAR", "=", "Y")))])
+#|        self.assertEqual(v.kind, vd.V_LOWER_OK)
+#|
+#|    def test_closed_group_closes_upper(self):                      # 39
+#|        cfg = dc.GuideConfig(confirmed_groups=frozenset({"B-1"}))
+#|        v = judge_bool([G("g", "GRANT", P("T:BAS", "=", "Y"), closed_group="B-1")],
+#|                       [C("c", OR(P("T:BAS", "=", "Y"), P("T:NEAR", "=", "Y")))], cfg=cfg)
+#|        self.assertEqual(v.kind, vd.V_WIDE)
+#|
+#|    def test_extends_widens_closed_group(self):                    # 68
+#|        cfg = dc.GuideConfig(confirmed_groups=frozenset({"B-1"}), confirmed_extends=frozenset({"e"}))
+#|        guide = [G("g1", "GRANT", P("T:BAS", "=", "Y"), closed_group="B-1"),
+#|                 G("g2", "GRANT", P("T:NEAR", "=", "Y"), closed_group="B-1"),
+#|                 G("e", "GRANT", P("T:FAC", "=", "Y"), extends="B-1")]
+#|        code = OR(P("T:BAS", "=", "Y"), P("T:NEAR", "=", "Y"), P("T:FAC", "=", "Y"))
+#|        v = judge_bool(guide, [C("c", code)], cfg=cfg)
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        self.assertFalse(v.excluded)
+#|
+#|    def test_exception_denies(self):                               # 42
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("x", "EXCEPTION", P("T:FAC", "=", "Y"), exception_of=["g"])],
+#|                       [C("c", AGE65)])
+#|        self.assertEqual(v.kind, vd.V_WIDE)
+#|        self.assertEqual(v.counterexamples[0]["household"]["members"][0]["values"]["T:FAC"], "Y")
+#|
+#|    def test_exception_of_exception(self):                         # 28
+#|        guide = [G("g", "GRANT", AGE65), G("x", "EXCEPTION", P("T:FAC", "=", "Y"), exception_of=["g"]),
+#|                 G("xx", "EXCEPTION", P("T:DIS", "=", "S"), exception_of=["x"])]
+#|        code = AND(AGE65, OR(P("T:FAC", "=", "N"), P("T:DIS", "=", "S")))
+#|        v = judge_bool(guide, [C("c", code)])
+#|        self.assertEqual(v.kind, vd.V_LOWER_OK)
+#|
+#|    def test_no_code_effect(self):                                 # 53
+#|        v = judge_bool([G("r", "REQUIRE", INC100)], [])
+#|        self.assertEqual(v.kind, vd.V_NO_EFFECT)
+#|
+#|    def test_exclude_open_upper(self):                             # 54·55
+#|        guide = [G("g", "GRANT", P("T:BAS", "=", "Y")), G("x", "EXCLUDE", P("T:FAC", "=", "Y"))]
+#|        ok = AND(OR(P("T:BAS", "=", "Y"), P("T:NEAR", "=", "Y")), P("T:FAC", "=", "N"))
+#|        self.assertEqual(judge_bool(guide, [C("c", ok)]).kind, vd.V_LOWER_OK)
+#|        bad = OR(P("T:BAS", "=", "Y"), P("T:NEAR", "=", "Y"))
+#|        self.assertEqual(judge_bool(guide, [C("c", bad)]).kind, vd.V_WIDE)
+#|
+#|    def test_program_level_exclude_inherited(self):                # 29
+#|        guide = [G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65),
+#|                 G("x", "EXCLUDE", P("T:FAC", "=", "Y"), then=[{"type": "decide", "term": "T:OTHER", "value": "Y"}],
+#|                   context={"program": "T:PRG", "stage": "DECIDE", "program_level": True})]
+#|        gg = dc.group_rules(guide)
+#|        key = [k for k in gg.bool_fns if k[0] == "T:PAY"][0]
+#|        self.assertIn("x", [r.id for r in gg.bool_fns[key]])
+#|        j = vd.Judge(TERMS)
+#|        g = dc.build_guide_bool(gg.bool_fns[key], gg.exceptions, j)
+#|        c = dc.build_code_bool([C("c", AGE65)], judge=j)
+#|        self.assertEqual(vd.judge_bool(j, g, c).kind, vd.V_WIDE)
+#|
+#|    def test_manual_choice(self):                                  # 80
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)],
+#|                       [C("c", OPQ("choice", "지급 선택", "ui:pay#cmb"))])
+#|        self.assertEqual(v.kind, vd.V_MANUAL)
+#|        self.assertIn(vd.S_MANUAL_DEP, v.subtypes)
+#|
+#|    def test_not_compared_targets(self):                           # 14
+#|        gg = dc.group_rules([G("m", "GRANT", AGE65, target={"value": "MANUAL"})])
+#|        self.assertEqual(gg.not_compared, [("m", "MANUAL")])
+#|        self.assertFalse(gg.bool_fns)
+#|
+#|    def test_exception_cycle(self):
+#|        guide = [G("g", "GRANT", AGE65), G("x", "EXCEPTION", P("T:FAC", "=", "Y"), exception_of=["g", "y"]),
+#|                 G("y", "EXCEPTION", P("T:DIS", "=", "S"), exception_of=["x"])]
+#|        v = judge_bool(guide, [C("c", AGE65)])
+#|        self.assertEqual(v.kind, vd.V_UNKNOWN)
+#|        self.assertIn(dc.R_CYCLE, v.reasons)
+#|
+#|
+#|class Specials(unittest.TestCase):
+#|    def guide(self, prio=False):
+#|        dis, old = P("T:DIS", "in", ["M", "S"]), AGE65
+#|        s1 = dict(population=dis, overrides=["g"], specificity="special")
+#|        s2 = dict(population=old, overrides=["g"], specificity="special")
+#|        if prio:
+#|            s1["overrides"] = ["g", "s2"]
+#|        return [G("g", "GRANT", INC100), G("s1", "GRANT", P("T:INC", "<=", 150), **s1),
+#|                G("s2", "GRANT", P("T:INC", "<=", 130), **s2)]
+#|
+#|    def test_conflict_region_excluded(self):                       # 40
+#|        code = OR(AND(P("T:DIS", "in", ["M", "S"]), P("T:INC", "<=", 150)),
+#|                  AND(P("T:DIS", "=", "N"), AGE65, P("T:INC", "<=", 130)),
+#|                  AND(P("T:DIS", "=", "N"), P("T:AGE", "<", 65), INC100))
+#|        v = judge_bool(self.guide(), [C("c", code)])
+#|        self.assertIn(dc.C_SPECIAL, v.excluded)
+#|        self.assertTrue(v.label.startswith("제외 영역 밖에서"))
+#|        self.assertEqual(v.kind, vd.V_LOWER_OK)
+#|
+#|    def test_explicit_priority(self):                              # 41
+#|        code_narrow = OR(AND(P("T:DIS", "in", ["M", "S"]), P("T:AGE", "<", 65), P("T:INC", "<=", 150)),
+#|                         AND(AGE65, P("T:INC", "<=", 130)),
+#|                         AND(P("T:DIS", "=", "N"), P("T:AGE", "<", 65), INC100))
+#|        v = judge_bool(self.guide(prio=True), [C("c", code_narrow)])
+#|        self.assertNotIn(dc.C_SPECIAL, v.excluded)
+#|        self.assertEqual(v.kind, vd.V_NARROW)          # 장애·노인 131~150을 빠뜨림
+#|
+#|    def test_chain(self):                                          # 57
+#|        def fam(role, tag):
+#|            return [G(f"g{tag}", role, INC100),
+#|                    G(f"s1{tag}", role, P("T:INC", "<=", 150), population=P("T:DIS", "in", ["M", "S"]),
+#|                      overrides=[f"g{tag}"]),
+#|                    G(f"s2{tag}", role, P("T:INC", "<=", 200), population=P("T:DIS", "=", "S"),
+#|                      overrides=[f"s1{tag}"])]
+#|        code = OR(AND(P("T:DIS", "=", "N"), INC100), AND(P("T:DIS", "=", "M"), P("T:INC", "<=", 150)),
+#|                  AND(P("T:DIS", "=", "S"), P("T:INC", "<=", 200)))
+#|        v = judge_bool(fam("GRANT", "a") + fam("REQUIRE", "b"), [C("c", code)])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        self.assertFalse(v.excluded)
+#|
+#|    def test_special_exception_selected_area(self):                # 69
+#|        guide = [G("g", "GRANT", INC100), G("x", "EXCEPTION", P("T:FAC", "=", "Y"), exception_of=["g"]),
+#|                 G("s", "GRANT", P("T:INC", "<=", 150), population=P("T:DIS", "=", "S"), overrides=["g"])]
+#|        j = vd.Judge(TERMS)
+#|        gg = dc.group_rules(guide)
+#|        g = dc.build_guide_bool(next(iter(gg.bool_fns.values())), gg.exceptions, j)
+#|        code = OR(AND(P("T:DIS", "=", "S"), P("T:INC", "<=", 150)), AND(P("T:DIS", "!=", "S"), INC100,
+#|                                                                         P("T:FAC", "=", "N")))
+#|        v = vd.judge_bool(j, g, dc.build_code_bool([C("c", code)], judge=j))
+#|        self.assertNotIn(dc.C_GUIDE, v.excluded)
+#|        self.assertEqual(v.kind, vd.V_LOWER_OK)
+#|
+#|    def test_override_cycle(self):
+#|        guide = [G("g", "GRANT", INC100), G("a", "GRANT", INC100, overrides=["b"]),
+#|                 G("b", "GRANT", INC100, overrides=["a"])]
+#|        v = judge_bool(guide, [C("c", INC100)])
+#|        self.assertIn(dc.R_CYCLE, v.reasons)
+#|
+#|
+#|class Entries(unittest.TestCase):
+#|    CHILD = P("T:AGE", "<", 18)
+#|
+#|    def test_entry_narrow(self):                                   # 58·59
+#|        v = judge_bool([G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)],
+#|                       [C("c1", AGE65, "E1"), C("c2", P("T:AGE", ">=", 70), "E2")])
+#|        self.assertEqual(v.kind, vd.V_ENTRY_NARROW)
+#|        self.assertEqual(v.counterexamples[0]["entry"], "E2")
+#|
+#|    def split_guide(self, with_pop=True):
+#|        if with_pop:
+#|            return [G("ga", "GRANT", self.CHILD, population=P("T:FAC", "=", "Y")),
+#|                    G("gb", "GRANT", self.CHILD, population=P("T:FAC", "=", "N")),
+#|                    G("r", "REQUIRE", self.CHILD)]
+#|        return [G("g", "GRANT", self.CHILD), G("r", "REQUIRE", self.CHILD)]
+#|
+#|    def test_split_by_population(self):                            # 45
+#|        code = [C("a", AND(P("T:FAC", "=", "Y"), self.CHILD), "A"), C("b", AND(P("T:FAC", "=", "N"), self.CHILD), "B")]
+#|        v = judge_bool(self.split_guide(), code)
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        self.assertIn("A: 경로 조건 근거", v.notes)
+#|
+#|    def test_no_population_term(self):                             # 88
+#|        code = [C("a", AND(P("T:FAC", "=", "Y"), self.CHILD), "A"), C("b", AND(P("T:FAC", "=", "N"), self.CHILD), "B")]
+#|        v = judge_bool(self.split_guide(False), code)
+#|        self.assertEqual(v.kind, vd.V_ENTRY_NARROW)
+#|
+#|    def test_one_entry_without_basis(self):                        # 76
+#|        code = [C("a", AND(P("T:FAC", "=", "Y"), P("T:AGE", "<", 12)), "A"), C("b", self.CHILD, "B")]
+#|        v = judge_bool(self.split_guide(), code)
+#|        self.assertEqual(v.kind, vd.V_ENTRY_NARROW)
+#|        self.assertEqual([x["entry"] for x in v.counterexamples], ["A"])
+#|
+#|    def test_absorbed_omission_shows_in_union(self):               # 77
+#|        code = [C("a", AND(P("T:FAC", "=", "Y"), P("T:AGE", "<", 12)), "A"),
+#|                C("b", AND(P("T:FAC", "=", "N"), self.CHILD), "B")]
+#|        v = judge_bool(self.split_guide(), code)
+#|        self.assertEqual(v.kind, vd.V_NARROW)
+#|
+#|    def test_menu_basis_must_cover_code(self):
+#|        code = [C("a", AND(P("T:FAC", "=", "Y"), self.CHILD), "A"), C("b", self.CHILD, "B")]
+#|        menu = {"A": rule_cond(P("T:FAC", "=", "Y")), "B": rule_cond(P("T:FAC", "=", "N"))}
+#|        v = judge_bool(self.split_guide(), code, menu=menu)
+#|        self.assertTrue(any("메뉴 대상 밖" in n for n in v.notes))
+#|
+#|    def test_context_entry_upper_only(self):                       # 94~96
+#|        ctx = OPQ("context", "사업 = 잡 매개변수", "B.xml:1")
+#|        guide = [G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)]
+#|        # 95: B도 지침 상한 안이면 일치
+#|        v = judge_bool(guide, [C("a", AGE65, "A"), C("b", AND(ctx, AGE65), "B")])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        # 96: A가 65~69세만, B가 70세 이상 → 합은 B를 넣어야 충족, A의 진입점 좁음
+#|        v = judge_bool(guide, [C("a", P("T:AGE", "between", [65, 69]), "A"), C("b", AND(ctx, P("T:AGE", ">=", 70)), "B")])
+#|        self.assertEqual(v.kind, vd.V_ENTRY_NARROW)
+#|        # 94: B가 소득 조건 없이 지급 → 판단 불가(맥락 미상 경로 의존)
+#|        guide2 = [G("g", "GRANT", AGE65), G("r", "REQUIRE", AND(AGE65, INC100))]
+#|        v = judge_bool(guide2, [C("a", AND(AGE65, INC100), "A"), C("b", AND(ctx, AGE65), "B")])
+#|        self.assertEqual(v.kind, vd.V_UNKNOWN)
+#|        self.assertIn(vd.S_KIND["context"], v.subtypes)
+#|
+#|
+#|def rule_cond(d):
+#|    from rulekit.engine.ir import cond_from_json
+#|    return cond_from_json(d)
+#|
+#|
+#|class Subjects(unittest.TestCase):
+#|    GUIDE = [G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65)]
+#|
+#|    def test_any_member_is_wide(self):                             # 81
+#|        v = judge_bool(self.GUIDE, [C("c", P("T:AGE", ">=", 65, "any"))])
+#|        self.assertEqual(v.kind, vd.V_WIDE)
+#|        self.assertEqual(len(v.counterexamples[0]["household"]["members"]), 2)
+#|
+#|    def test_unrealizable_narrow_box(self):                        # 82
+#|        v = judge_bool(self.GUIDE, [C("c", AND(AGE65, P("T:AGE", ">=", 65, "any")))])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|
+#|    def test_any_matches_any(self):                                # 83
+#|        g = P("T:AGE", ">=", 65, "any")
+#|        v = judge_bool([G("g", "GRANT", g), G("r", "REQUIRE", g)], [C("c", g)])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|
+#|    def test_four_member_counterexample(self):                     # 99
+#|        code = AND(P("T:AGE", "between", [20, 64]), P("T:AGE", ">=", 30, "any:rel:sp"), P("T:AGE", "<=", 40, "any:rel:sp"),
+#|                   P("T:AGE", ">=", 90, "any"), P("T:AGE", "<=", 5, "any"))
+#|        v = judge_bool(self.GUIDE, [C("c", code)], jcfg=vd.JudgeConfig(single_rels=("rel:sp",)))
+#|        self.assertEqual(v.kind, vd.V_OVERLAP)        # 코드 영역이 지침과 겹치지 않음: 넓음 반례 + 좁음 반례
+#|        wide = [x for x in v.counterexamples if x["what"] == vd.V_WIDE][0]
+#|        self.assertEqual(len(wide["household"]["members"]), 4)
+#|
+#|    def test_bundled_quantifier_is_not_opaque(self):
+#|        """상자로 못 나누는 양화 술어(아무 가구원 구간)는 opaque가 아니다: 구체 가구로 다시 평가한다."""
+#|        sp = P("T:AGE", "between", [30, 40], "any")
+#|        v = judge_bool([G("g", "GRANT", sp), G("r", "REQUIRE", sp)], [C("c", sp)])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        self.assertNotIn(vd.S_OPAQUE, v.subtypes)
+#|        v = judge_bool([G("g", "GRANT", sp), G("r", "REQUIRE", sp)], [C("c", P("T:AGE", "between", [30, 50], "any"))])
+#|        self.assertNotEqual(v.kind, vd.V_MATCH)
+#|        self.assertNotIn(vd.S_OPAQUE, v.subtypes)
+#|
+#|    def test_child_relation(self):                                 # 100
+#|        g = P("T:AGE", "<", 18, "any:rel:child")
+#|        v = judge_bool([G("g", "GRANT", g), G("r", "REQUIRE", g)], [C("c", g)])
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|
+#|    def test_filler_members(self):                                 # 107
+#|        three = {"subject": "count", "op": ">=", "value": 3}
+#|        v = judge_bool([G("g", "GRANT", three), G("r", "REQUIRE", three)],
+#|                       [C("c", AND(three, P("T:AGE", ">=", 65, "any")))])
+#|        self.assertEqual(v.kind, vd.V_NARROW)
+#|        self.assertEqual(len(v.counterexamples[0]["household"]["members"]), 3)
+#|
+#|    def test_counts(self):                                         # 109
+#|        kids = {"subject": "count:rel:child", "op": ">=", "value": 2, "where": P("T:AGE", "<", 18)}
+#|        guide = [G("g", "GRANT", kids), G("r", "REQUIRE", kids)]
+#|        self.assertEqual(judge_bool(guide, [C("c", kids)]).kind, vd.V_MATCH)
+#|        v = judge_bool(guide, [C("c", {"subject": "count:rel:child", "op": ">=", "value": 2})])
+#|        self.assertEqual(v.kind, vd.V_WIDE)
+#|
+#|    def test_null_default_sides(self):                             # 111
+#|        g = P("T:INC0", "<=", 100, "household")
+#|        guide = [G("g", "GRANT", g), G("r", "REQUIRE", g)]
+#|        self.assertEqual(judge_bool(guide, [C("c", g)]).kind, vd.V_NARROW)   # SQL은 값 없음 행을 거름
+#|        nvl = OR(g, P("T:INC0", "is_null", subject="household"))
+#|        self.assertEqual(judge_bool(guide, [C("c", nvl)]).kind, vd.V_MATCH)
+#|
+#|    def test_all_members_null(self):                               # 120
+#|        g = P("T:GRD", "in", [1, 2, 3], "all")
+#|        guide = [G("g", "GRANT", g), G("r", "REQUIRE", g)]
+#|        v = judge_bool(guide, [C("c", g)])     # 코드 ∀(NOT EXISTS … NOT IN)은 값 없는 가구원을 거르지 못함
+#|        self.assertEqual(v.kind, vd.V_WIDE)
+#|
+#|    def test_null_not_greater(self):                               # 127
+#|        guide = [G("g", "GRANT", AGE65), G("r", "REQUIRE", AGE65), G("x", "EXCLUDE", P("T:INC", ">", 100))]
+#|        v = judge_bool(guide, [C("c", AND(AGE65, P("T:INC", "<=", 100)))])
+#|        self.assertEqual(v.kind, vd.V_NARROW)
+#|        self.assertIsNone(v.counterexamples[0]["household"]["members"][0]["values"]["T:INC"])
+#|
+#|
+#|AMT = [{"type": "assign", "term": "T:AMT", "value": 820556}]
+#|
+#|
+#|def judge_value(guide, code, *, dep=None, terms=TERMS):
+#|    j = vd.Judge(terms)
+#|    gg = dc.group_rules(guide)
+#|    g = dc.build_guide_value(next(iter(gg.value_fns.values())), gg.exceptions, j)
+#|    cg = dc.group_rules(code)
+#|    c = dc.build_code_value(next(iter(cg.value_fns.values()), []))
+#|    D = None
+#|    if dep is not None:
+#|        D = vd.Domain(((vd.Bound.of("guide", rule_cond(dep[0])), "hi"), (vd.Bound.of("code", rule_cond(dep[1])), "hi")))
+#|    return vd.judge_value(j, g, c, term_eps=0, dep=D)
+#|
+#|
+#|def S(rid, side, when, amt, entry="E1", **kw):
+#|    then = [{"type": "assign", "term": "T:AMT", "value": amt}]
+#|    if side == "code":
+#|        kw["entry"] = entry
+#|    return rule(rid, side, "SET", when, then=then, kind="CALCULATION", **kw)
+#|
+#|
+#|class Values(unittest.TestCase):
+#|    def test_value_mismatch(self):                                 # 43
+#|        v = judge_value([S("g", "guide", True, 820556)], [S("c", "code", True, 820000)])
+#|        self.assertEqual(v.kind, vd.V_VALUE_MISMATCH_NODOM)
+#|        v = judge_value([S("g", "guide", True, 820556)], [S("c", "code", True, 820000)], dep=(True, True))
+#|        self.assertEqual(v.kind, vd.V_VALUE_MISMATCH)
+#|
+#|    def test_dep_domain_match(self):                               # 44
+#|        v = judge_value([S("g", "guide", True, 820556)], [S("c", "code", AGE65, 820556)], dep=(AGE65, AGE65))
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|        v = judge_value([S("g", "guide", True, 820556)], [S("c", "code", AGE65, 820556)])
+#|        self.assertEqual(v.kind, vd.V_UNKNOWN)
+#|        self.assertIn(dc.vd.R_NO_DOMAIN, v.reasons)
+#|
+#|    def test_flag_value_unknown(self):                             # 56
+#|        flag = OPQ("unknown", "flag == 'Y'", "A.java:3")
+#|        v = judge_value([S("g", "guide", True, 820556)], [S("c", "code", flag, 820556)], dep=(True, True))
+#|        self.assertEqual(v.kind, vd.V_UNKNOWN)
+#|        self.assertNotIn(vd.V_GUIDE_ONLY, v.findings)
+#|
+#|    def test_online_batch(self):                                   # 78
+#|        v = judge_value([S("g", "guide", True, 820556)],
+#|                        [S("on", "code", True, 820556, "ONLINE"), S("bt", "code", True, 820000, "BATCH")],
+#|                        dep=(True, True))
+#|        self.assertEqual(v.entries["ONLINE"].kind, vd.V_MATCH)
+#|        self.assertEqual(v.entries["BATCH"].kind, vd.V_VALUE_MISMATCH)
+#|        self.assertEqual(v.kind, vd.V_VALUE_MISMATCH)
+#|
+#|    def test_internal_conflict(self):                              # 79
+#|        v = judge_value([S("g", "guide", True, 820556)],
+#|                        [S("q1", "code", AGE65, 820556), S("q2", "code", P("T:AGE", ">=", 70), 800000)],
+#|                        dep=(True, True))
+#|        self.assertEqual(v.entries["E1"].kind, vd.V_UNKNOWN)
+#|        self.assertIn(vd.R_VALUE_CONFLICT, v.entries["E1"].findings)
+#|
+#|    def test_no_area(self):                                        # 92
+#|        v = judge_value([S("g", "guide", AGE65, 820556)], [S("c", "code", P("T:AGE", "<", 65), 820556)],
+#|                        dep=(AGE65, AGE65))
+#|        self.assertEqual(v.kind, vd.V_GUIDE_ONLY)
+#|        v = judge_value([S("g", "guide", AGE65, 820556)], [S("c", "code", P("T:AGE", "<", 18), 820556)],
+#|                        dep=(P("T:AGE", ">=", 70), P("T:AGE", "<", 60)))
+#|        self.assertEqual(v.kind, vd.V_NO_AREA)
+#|
+#|    def test_guide_value_conflict_excluded(self):                  # 30
+#|        guide = [S("a", "guide", AGE65, 100), S("b", "guide", P("T:AGE", ">=", 70), 200)]
+#|        v = judge_value(guide, [S("c", "code", AGE65, 100)], dep=(True, True))
+#|        self.assertIn("지침 값 구간 충돌", v.excluded)
+#|
+#|    def test_special_value_chain(self):                            # 27
+#|        guide = [S("g", "guide", True, 100), S("s", "guide", True, 150, population=P("T:DIS", "=", "S"),
+#|                                                overrides=["g"])]
+#|        code = [S("c1", "code", P("T:DIS", "=", "S"), 150), S("c2", "code", P("T:DIS", "!=", "S"), 100)]
+#|        v = judge_value(guide, code, dep=(True, True))
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|
+#|
+#|class Expansion(unittest.TestCase):
+#|    """§10.1 중간 술어 펼침과 치환 수준."""
+#|
+#|    def test_guide_expansion_polarity(self):
+#|        mid = P("T:OK", "=", "Y")
+#|        target = vd.Bound("guide", rule_cond(AGE65), rule_cond(P("T:AGE", ">=", 60)))
+#|        b = vd.Bound.of("guide", rule_cond(AND(mid, NOT(mid))))
+#|        e = dc.expand(b, {dc.match_key(rule_cond(mid)): target})
+#|        self.assertEqual(e.lo, rule_cond(AND(AGE65, NOT(P("T:AGE", ">=", 60)))))
+#|        self.assertEqual(e.hi, rule_cond(AND(P("T:AGE", ">=", 60), NOT(AGE65))))
+#|
+#|    def test_depth_limit(self):
+#|        mid = rule_cond(P("T:OK", "=", "Y"))
+#|        loop = {dc.match_key(mid): vd.Bound.of("guide", mid)}
+#|        with self.assertRaises(dc.DecisionError):
+#|            dc.expand(vd.Bound.of("guide", mid), loop, depth=3)
+#|
+#|    def test_expanded_guide_vs_code(self):                         # 32·103 유형: 앞 효과를 펼쳐 비교
+#|        terms = dict(TERMS, **{"T:OK": TermDef("T:OK", "code", codes=("Y", "N"))})
+#|        j = vd.Judge(terms)
+#|        inv = dc.build_guide_bool([G("i", "GRANT", AGE65), G("ir", "REQUIRE", AGE65)], {}, j)
+#|        mid = rule_cond(P("T:OK", "=", "Y"))
+#|        cfg = dc.GuideConfig(expand={dc.match_key(mid): dc.guide_target(inv)})
+#|        g = dc.build_guide_bool([G("d", "GRANT", P("T:OK", "=", "Y")), G("dr", "REQUIRE", P("T:OK", "=", "Y"))],
+#|                                {}, j, cfg)
+#|        c = dc.build_code_bool([C("c", AND(AGE65, INC100))], judge=j)
+#|        self.assertEqual(vd.judge_bool(j, g, c).kind, vd.V_NARROW)   # 103: 코드가 조사 조건 밖 소득 조건을 더함
+#|        c = dc.build_code_bool([C("c", AGE65)], judge=j)
+#|        self.assertEqual(vd.judge_bool(j, g, c).kind, vd.V_MATCH)
+#|
+#|    def test_choose_level(self):
+#|        from rulekit.engine.substitute import PathRole, Substitution
+#|        w = Substitution("r", "ok", rule_cond(AGE65), write_paths=("W",), roles=[PathRole("W", (), "write")])
+#|        self.assertEqual(dc.choose_level([w], aligned=True, all_read=True, paired_paths={"W"}).level, "state")
+#|        self.assertEqual(dc.choose_level([w], aligned=True, all_read=False, paired_paths={"W"}).level, "expand")
+#|        w2 = Substitution("r", "ok", rule_cond(AGE65), write_paths=("W",), exit_kinds=("transition",))
+#|        self.assertEqual(dc.choose_level([w2], aligned=True, all_read=True, paired_paths={"W"}).level, "expand")
+#|        w3 = Substitution("r", "ok", rule_cond(AGE65), write_paths=("W",), exit_kinds=("manual",))
+#|        lv = dc.choose_level([w3], aligned=True, all_read=True, paired_paths={"W"})
+#|        self.assertEqual((lv.level, lv.warnings), ("state", [dc.W_MANUAL]))
+#|        bad = Substitution("r", "unresolved", reasons=["단계 간 미해석"])
+#|        self.assertEqual(dc.choose_level([bad], aligned=True, all_read=True).level, "unresolved")
+#|        ctx = Substitution("r", "ok", rule_cond(AGE65), write_paths=("W",),
+#|                           roles=[PathRole("W", (), "write", ("context",))])
+#|        self.assertEqual(dc.choose_level([ctx], aligned=True, all_read=True, paired_paths={"W"}).level, "expand")
+#|
+#|    def test_symmetric_exit(self):                                 # 125·126·133
+#|        terms = dict(TERMS, **{"T:ST": TermDef("T:ST", "code", codes=("03", "09"))})
+#|        j = vd.Judge(terms)
+#|        # 코드: 조사 I(65세 이상 → '03'), 중지 Z('03' ∧ 소득 > X → '09') → 치환식 65세 이상 ∧ ¬(소득 > X)
+#|        sub = rule_cond(AND(AGE65, NOT(P("T:INC", ">", 100))))
+#|        read = rule_cond(P("T:ST", "=", "03"))
+#|        cmap = {dc.match_key(read): vd.Bound.of("code", sub)}
+#|        code = dc.build_code_bool([C("p", P("T:ST", "=", "03"))], judge=j)
+#|        code = vd.CodeBool(tuple(vd.Entry(e.id, dc.expand(e.C, cmap), e.P, e.context) for e in code.entries),
+#|                           warnings=("상태 이탈 순서 전제",))
+#|        inv = dc.build_guide_bool([G("i", "GRANT", AGE65), G("ir", "REQUIRE", AGE65)], {}, j)
+#|        mid = rule_cond(P("T:OK", "=", "Y"))
+#|        guide_rules = [G("d", "GRANT", P("T:OK", "=", "Y")), G("dr", "REQUIRE", P("T:OK", "=", "Y"))]
+#|        terms2 = dict(terms, **{"T:OK": TermDef("T:OK", "code", codes=("Y", "N"))})
+#|        j.terms.update(terms2)
+#|        # 126: 지침에 중지 장 없음 → 좁음
+#|        g = dc.build_guide_bool(guide_rules, {}, j, dc.GuideConfig(expand={dc.match_key(mid): dc.guide_target(inv)}))
+#|        v = vd.judge_bool(j, g, code)
+#|        self.assertEqual(v.kind, vd.V_NARROW)
+#|        self.assertIn("상태 이탈 순서 전제", v.warnings)
+#|        # 133: 지침 중지 함수(소득 > X)를 대칭으로 빼면 일치
+#|        stop = dc.build_guide_bool([G("z", "GRANT", P("T:INC", ">", 100)), G("zr", "REQUIRE", P("T:INC", ">", 100))],
+#|                                   {}, j)
+#|        g = dc.build_guide_bool(guide_rules, {}, j,
+#|                                dc.GuideConfig(expand={dc.match_key(mid): dc.guide_target(inv, stop)}))
+#|        v = vd.judge_bool(j, g, code)
+#|        self.assertEqual(v.kind, vd.V_MATCH)
+#|
+#|
+#|class Premises(unittest.TestCase):
+#|    def test_split(self):                                          # 20
+#|        new = [{"term": "T:PRC", "op": "=", "value": "NEW", "confirmed_by": "profile"}]
+#|        chg = [{"term": "T:PRC", "op": "=", "value": "CHG", "confirmed_by": "profile"}]
+#|        rs = [C("a", AND(AGE65, INC100), premises=new), C("b", AGE65, premises=chg), C("c", P("T:AGE", ">=", 90))]
+#|        combos, reasons = dc.split_premises(rs)
+#|        self.assertEqual(len(combos), 2)
+#|        self.assertEqual(sorted(len(v) for v in combos.values()), [2, 2])
+#|        self.assertFalse(reasons)
+#|
+#|    def test_premise_in_or_is_sampled(self):
+#|        new = [{"term": "T:PRC", "op": "=", "value": "NEW", "confirmed_by": "profile"}]
+#|        rs = [C("a", OR(AGE65, P("T:PRC", "=", "CHG")), premises=new)]
+#|        _, reasons = dc.split_premises(rs)
+#|        self.assertTrue(reasons)
+#|
+#|
+#|class Hold(unittest.TestCase):
+#|    def test_hold(self):                                           # 65·75·97·98
+#|        self.assertEqual(dc.hold(["K", "M"], {"K": "done", "M": "pending"}), ["M"])
+#|        self.assertEqual(dc.hold(["K", "T"], {"K": "done", "T": "technical"}), [])
+#|        v = vd.Verdict(vd.V_MATCH)
+#|        h = dc.held(v, ["M"])
+#|        self.assertEqual((h.kind, h.reasons), (vd.V_UNKNOWN, [dc.R_HOLD]))
+#|        self.assertIn("막은 맥락: M", h.notes)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
 #@FILE tests/test_engine_ir.py 9bf464d6ee69761b12665d48d8a63aabbee78c9a15e3c45b46c7ffb4cc366579
 #|"""M1-a: IR-1 형식(설계도 §6, §9.7) 왕복과 검사."""
 #|import json
@@ -18698,7 +20846,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_engine_subject.py 13127e870ab53058883d7f1ce85e7a24443dfa54a0214e7ff4d2f3a810e0400f
+#@FILE tests/test_engine_subject.py 76eda01c9ec8e6ab3ff141632b516b2208f7cbd9bdfdccae450c9a8cfcef2e15
 #|"""M1-d: 술어 주체와 양화(설계도 §10.0.6). 작은 가구 전수 대조와 실현 확인의 건전·완전성. 시드는 고정한다."""
 #|import itertools
 #|import random
@@ -18893,10 +21041,12 @@ if __name__ == "__main__":
 #|        p = Pred("T:AGE", "any:rel:child", "between", (60, 70))
 #|        reg, conv = region(p, "code", space)
 #|        self.assertEqual(len(conv.bundles), 1)
-#|        a = sj.bundle_atom(p, "code")
+#|        a = sj.bundle_atom(p, "code", TERMS)
 #|        self.assertIn(a.id, conv.bundles)
-#|        self.assertEqual(a.id, sj.bundle_atom(Pred("T:AGE", "any:rel:child", "between", (60, 70)), "code").id)
-#|        self.assertNotEqual(a.id, sj.bundle_atom(p, "guide").id)   # 쪽이 다르면 의미가 다르다
+#|        self.assertEqual(a.id, sj.bundle_atom(Pred("T:AGE", "any:rel:child", "between", (60, 70)), "code", TERMS).id)
+#|        self.assertEqual(a.id, sj.bundle_atom(p, "guide", TERMS).id)    # ⊥ 없는 용어: 두 쪽 의미가 같다
+#|        q = Pred("T:INC", "any:rel:child", "between", (60, 70))
+#|        self.assertNotEqual(sj.bundle_atom(q, "code", TERMS).id, sj.bundle_atom(q, "guide", TERMS).id)  # ⊥ 허용: 다르다
 #|
 #|    def test_negated_quantifier_flips(self):
 #|        c = Not(Pred("T:AGE", "any:rel:child", ">=", 65))
@@ -19267,6 +21417,88 @@ if __name__ == "__main__":
 #|                if want != got:
 #|                    self.fail(f"χ={chi} rel={rel} q={q} hh={hh.to_json()} want={want}")
 #|        self.assertGreater(tested, 100)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_engine_verdict.py fd0a78f73f90a498dfdacb36091706855a2977c5b23ca501c27ccaeaa441abbe
+#|"""M1-f: 판정 기본기(설계도 §10.0.6~10.0.7, §10.4). 상하한 근사, 3값 판정, 판정 이름·경고."""
+#|import unittest
+#|
+#|from rulekit.engine import verdict as vd
+#|from rulekit.engine.ir import TermDef, cond_from_json
+#|
+#|TERMS = {"T:AGE": TermDef("T:AGE", "int"), "T:INC": TermDef("T:INC", "money", nullable=True)}
+#|
+#|
+#|def c(d):
+#|    return cond_from_json(d)
+#|
+#|
+#|AGE65 = {"term": "T:AGE", "subject": "self", "op": ">=", "value": 65}
+#|FLAG = {"opaque": True, "kind": "unknown", "text": "f == 'Y'", "site": "A.java:1"}
+#|
+#|
+#|def guide(cond):
+#|    b = vd.Bound.of("guide", c(cond))
+#|    return vd.GuideBool(b, b, False, False)
+#|
+#|
+#|def code(cond, entry="E1"):
+#|    return vd.CodeBool((vd.Entry(entry, vd.Bound.of("code", c(cond))),))
+#|
+#|
+#|class Bounds(unittest.TestCase):
+#|    def test_opaque_lo_hi(self):
+#|        j = vd.Judge(TERMS)
+#|        b = vd.Bound.of("code", c({"and": [AGE65, FLAG]}))
+#|        self.assertTrue(j.space.is_empty(j.region(b, "lo")))                # 어느 조합에서나 참인 곳 없음
+#|        self.assertFalse(j.space.is_empty(j.region(b, "hi")))
+#|        b = vd.Bound.of("code", c({"or": [AGE65, FLAG]}))
+#|        self.assertFalse(j.space.is_empty(j.region(b, "lo")))               # 65세 이상은 늘 참
+#|
+#|    def test_neg_swaps(self):
+#|        b = vd.Bound("guide", c(AGE65), c({"term": "T:AGE", "subject": "self", "op": ">=", "value": 60}))
+#|        n = b.neg()
+#|        self.assertEqual(n.lo.key(), c({"not": {"term": "T:AGE", "subject": "self", "op": ">=", "value": 60}}).key())
+#|
+#|    def test_atom_limit_is_unknown(self):
+#|        j = vd.Judge(TERMS, vd.JudgeConfig(max_atoms=1))
+#|        f2 = dict(FLAG, site="A.java:2")
+#|        v = vd.judge_bool(j, guide(AGE65), code({"and": [AGE65, FLAG, f2]}))
+#|        self.assertEqual(v.kind, vd.V_UNKNOWN)
+#|        self.assertIn(vd.R_LIMIT, v.reasons)
+#|
+#|
+#|class Table(unittest.TestCase):
+#|    def test_first_rows(self):
+#|        j = vd.Judge(TERMS)
+#|        self.assertEqual(vd.judge_bool(j, guide(AGE65), vd.CodeBool(())).kind, vd.V_NARROW)    # 하한 있음
+#|        b = vd.Bound.of("guide", c(AGE65))
+#|        g = vd.GuideBool(vd.Bound.of("guide", c(False)), b, no_lower=True, open_upper=False)
+#|        self.assertEqual(vd.judge_bool(j, g, vd.CodeBool(())).kind, vd.V_NO_EFFECT)
+#|        self.assertEqual(vd.judge_bool(j, guide(AGE65), code(AGE65)).kind, vd.V_MATCH)
+#|
+#|    def test_guide_open(self):
+#|        j = vd.Judge(TERMS)
+#|        b = vd.Bound.of("guide", c(AGE65))
+#|        g = vd.GuideBool(b, vd.Bound.of("guide", c(True)), no_lower=True, open_upper=True)
+#|        self.assertEqual(vd.judge_bool(j, g, code(AGE65)).kind, vd.V_GUIDE_OPEN)
+#|
+#|    def test_label_and_json(self):
+#|        v = vd.Verdict(vd.V_LOWER_OK, excluded=["특칙 충돌"])
+#|        self.assertEqual(v.label, "제외 영역 밖에서 " + vd.V_LOWER_OK)
+#|        self.assertEqual(v.to_json()["excluded"], ["특칙 충돌"])
+#|        self.assertFalse(vd.Verdict(vd.V_MATCH, warnings=[vd.W_JOINT]).counted_as_match)
+#|        self.assertTrue(vd.Verdict(vd.V_MATCH).counted_as_match)
+#|
+#|
+#|class Values(unittest.TestCase):
+#|    def test_same_value(self):
+#|        self.assertTrue(vd.same_value(100, 100.4, 0.5))
+#|        self.assertFalse(vd.same_value(100, 101, 0.5))
+#|        self.assertIsNone(vd.same_value({"f": "a*b"}, {"f": "b*a"}))       # 산식 비교는 §10.2 3-6
+#|        self.assertTrue(vd.same_value("Y", "Y"))
 #|
 #|
 #|if __name__ == "__main__":

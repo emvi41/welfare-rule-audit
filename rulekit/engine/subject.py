@@ -11,9 +11,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from . import box as bx
-from .ir import (BOTTOM, FALSE, TRUE, And, Atom, Cond, Const, Count, Exists, IRError, Not, Or, Origin, Pred, RowBinding,
+from .ir import (BOTTOM, FALSE, TRUE, And, Atom, Cond, Const, Count, Exists, IRError, Not, Or, Origin, Pred, RowBinding, walk,
                  canon_json, cond_from_json, cond_to_json)
 
 QUANT = ("any", "all")
@@ -206,10 +206,27 @@ def _bool(dim, v=True):
     return _lit(dim, bx.FinSet({v}, bx.BOOL.universe))
 
 
-def bundle_atom(p: Pred | Count, side: str) -> Atom:
-    """상자로 나뉘지 않는 양화 술어의 묶음 원자. 출처 = 그 술어(쪽 포함)이므로 같은 술어는 같은 원자다."""
+def _side_neutral(p: Pred | Count, terms: dict | None) -> bool:
+    """값 없음(⊥)을 허용하는 용어가 없으면 두 쪽의 의미가 같다(§10.0.6의 쪽 차이는 ⊥에서만 생김)."""
+    if terms is None:
+        return False
+    ps = [p] if isinstance(p, Pred) else ([p.where] if p.where is not None else [])
+    for x in ps:
+        for y in walk(x):
+            if isinstance(y, Pred):
+                t = terms.get(y.term)
+                if t is None or t.nullable:
+                    return False
+    return True
+
+
+def bundle_atom(p: Pred | Count, side: str, terms: dict | None = None) -> Atom:
+    """상자로 나뉘지 않는 양화 술어의 묶음 원자. 출처 = 그 술어(쪽 포함)이므로 같은 술어는 같은 원자다.
+    두 쪽의 의미가 같은 술어(⊥ 허용 용어 없음)는 쪽 없이 한 원자로 두어 지침·코드가 같은 값을 갖게 한다."""
     key = canon_json(cond_to_json(p))
     subj = p.subject if isinstance(p, Pred) else "count"
+    if _side_neutral(p, terms):
+        return Atom("unknown", key, Origin(f"quant:*:{key}", RowBinding(subj)))
     return Atom("unknown", key, Origin(f"quant:{side}:{key}", RowBinding(subj)), side=side)
 
 
@@ -253,7 +270,7 @@ class Converter:
         return out
 
     def _atom(self, p):
-        a = bundle_atom(p, self.side)
+        a = bundle_atom(p, self.side, self.terms)
         self.bundles[a.id] = p
         return self.sp.literal(a)
 
@@ -352,9 +369,13 @@ class Converter:
 
     def _num(self, p, q, rel, t, ex, nex):
         sp = self.sp
-        op = p.op
         mx, mn = ("max", p.term, rel), ("min", p.term, rel)
         dmx = sp.domain(mx)
+        if p.op == "in" and q == "all" and dmx.integer and isinstance(p.value, tuple):
+            vals = sorted(p.value) if all(isinstance(v, int) and not isinstance(v, bool) for v in p.value) else None
+            if vals and vals == list(range(vals[0], vals[-1] + 1)):
+                p = replace(p, op="between", value=(vals[0], vals[-1]))   # 연속 정수 목록 = 구간
+        op = p.op
         bot = bx._bottom_only(dmx)
 
         def S(o, v):
