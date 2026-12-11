@@ -1,0 +1,6 @@
+{
+  "statement": "Income.findInputs",
+  "policyDate": "2026-06-15",
+  "status": "complete",
+  "limits": {"7": 3044848, "8": 3351791, "9": 3658734}
+}

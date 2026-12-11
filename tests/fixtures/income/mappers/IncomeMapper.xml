@@ -1,0 +1,13 @@
+<mapper namespace="Income">
+  <select id="findInputs">
+    SELECT H.HOUSEHOLD_SIZE, H.RECOGNIZED_INCOME, L.LIMIT_WON
+    FROM HOUSEHOLD H
+    JOIN INCOME_LIMIT L ON H.HOUSEHOLD_SIZE = L.HOUSEHOLD_SIZE
+    WHERE H.HOUSEHOLD_ID = #{householdId}
+      AND L.VALID_FROM &lt;= #{decisionDate} AND L.VALID_UNTIL &gt; #{decisionDate}
+  </select>
+  <update id="storeRequirement">
+    UPDATE INCOME_RESULT SET INCOME_REQUIREMENT = #{eligible}
+    WHERE HOUSEHOLD_ID = #{householdId} AND DECISION_DATE = #{decisionDate}
+  </update>
+</mapper>

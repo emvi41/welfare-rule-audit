@@ -1,0 +1,182 @@
+"""MCP server over stdio (newline-delimited JSON-RPC 2.0), standard library only.
+
+Register in Qwen Code settings.json:
+  "mcpServers": {"rulekit": {"command": "py", "args": ["-3.14", "C:\\\\...\\\\welfare-rule-audit\\\\rk.py", "--work", "C:\\\\...\\\\work", "mcp"],
+                              "timeout": 600000}}
+Every tool returns the same JSON the command line prints. Tools whose input can be large take a file path
+written by Qwen, so the call stays small. Any tool runs in the background with "background": true; then
+poll job_status.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import traceback
+
+from . import api, store
+
+PROTOCOL = "2025-06-18"
+
+S = {"type": "string"}
+SL = {"type": "array", "items": {"type": "string"}}
+I = {"type": "integer"}
+B = {"type": "boolean"}
+OBJ_LIST = {"type": "array", "items": {"type": "object"}}
+
+
+def _tool(name, desc, props, required=(), fn=None):
+    return {"name": name, "description": desc,
+            "inputSchema": {"type": "object", "properties": dict(props, background=B), "required": list(required)},
+            "_fn": fn}
+
+
+def _rows(args, key):
+    if args.get(key) is not None:
+        return args[key]
+    if args.get("file"):
+        from .cli import _load_rows
+        return _load_rows(args["file"])
+    raise ValueError(f"{key} 또는 file이 필요합니다")
+
+
+TOOLS = [
+    _tool("terms_import", "와이즈메타 검색 결과(JSON/JSONL 파일)를 공통 용어 사전에 넣는다. kind=term(표준용어) 또는 word(표준단어). "
+          "필드를 못 찾으면 map으로 지정(예: [\"name=stndTrmNm\"]).",
+          {"file": S, "kind": {"type": "string", "enum": ["term", "word"]}, "map": SL}, ["file"],
+          lambda w, a: api.terms_import(w, a["file"], a.get("kind", "term"), a.get("map"))),
+    _tool("terms_resolve", "말·컬럼명·변수명을 용어 ID로 바꾼다. match가 none이면 candidates를 보고 고르거나 terms_add로 임시 용어를 만든다.",
+          {"words": SL}, ["words"], lambda w, a: api.terms_resolve(w, a["words"])),
+    _tool("terms_add", "표준에 없는 개념을 임시 용어(PRJ-0001)로 등록한다. 이미 해석되는 말이면 만들지 않고 그 ID를 돌려준다.",
+          {"name": S, "synonyms": SL, "physical": SL, "note": S}, ["name"],
+          lambda w, a: api.terms_add(w, a["name"], a.get("synonyms"), a.get("physical"), a.get("note"))),
+    _tool("terms_alias", "용어 ID에 동의어·약어·물리명을 더한다. 다른 용어가 이미 쓰는 말이면 거부된다.",
+          {"id": S, "alias": S, "kind": {"type": "string", "enum": ["synonym", "abbreviation", "physical"]}}, ["id", "alias"],
+          lambda w, a: api.terms_alias(w, a["id"], a["alias"], a.get("kind", "synonym"))),
+    _tool("terms_promote", "임시 용어를 표준 용어로 승격하고 두 단계 규칙의 ID를 바꾼다.",
+          {"provisional": S, "standard": S}, ["provisional", "standard"],
+          lambda w, a: api.terms_promote(w, a["provisional"], a["standard"])),
+    _tool("terms_list", "용어 목록.", {"status": {"type": "string", "enum": ["standard", "provisional"]}, "limit": I}, [],
+          lambda w, a: api.terms_list(w, a.get("status"), a.get("limit", 200))),
+    _tool("terms_check", "두 단계 규칙의 모든 용어가 등록된 ID인지, 한쪽 단계에서만 쓰인 용어가 무엇인지 검사.",
+          {"rewrite": B}, [], lambda w, a: api.terms_check(w, a.get("rewrite", False))),
+    _tool("guideline_ingest", "1단계 시작: OCR·추출된 쪽 텍스트(JSON 파일 또는 txt/md 폴더)로 조각 장부를 만든다.",
+          {"pages": S, "previous_work": S}, ["pages"],
+          lambda w, a: api.guideline_ingest(w, a["pages"], a.get("previous_work"))),
+    _tool("guideline_next", "아직 배정하지 않은 지침 조각과 그 표지(수량·비교어·예외·양태·참조).",
+          {"limit": I, "page": I}, [], lambda w, a: api.guideline_next(w, a.get("limit", 20), a.get("page"))),
+    _tool("guideline_assign", "조각 배정 저장. 각 항목 {fragment, class: rule|definition|reference|non_rule, rules:[규칙ID], "
+          "markers:{m1:'G-0001:atoms[0].value' 또는 'explained:이유'}, reason(non_rule)}. 많으면 file(JSON/JSONL).",
+          {"assignments": OBJ_LIST, "file": S}, [], lambda w, a: api.guideline_assign(w, _rows(a, "assignments"))),
+    _tool("guideline_coverage", "지침 장부 닫힘 확인(모든 조각 배정·모든 표지 연결·글자 회계).", {}, [],
+          lambda w, a: api.guideline_coverage(w)),
+    _tool("code_scan", "전체 소스의 원자(비교·조건·SQL 조건) 장부와 호출 그래프를 만든다. 파일 지문 캐시로 바뀐 파일만 다시 읽는다. "
+          "큰 트리는 background:true.", {"root": S, "include": SL, "exclude": SL}, ["root"],
+          lambda w, a: api.code_scan(w, a["root"], a.get("include"), a.get("exclude"))),
+    _tool("code_scope", "규칙화 범위: 지정 진입점과, 용어·컬럼·테이블을 읽고 쓰는 코드에서 역추적한 진입점의 합집합 아래 원자. "
+          "지정했으나 못 찾은 것, 역추적됐으나 지정하지 않은 진입점을 함께 낸다.",
+          {"entries": SL, "entries_file": S, "terms": SL, "columns": SL, "tables": SL, "all_terms": B, "all_code": B}, [],
+          lambda w, a: api.code_scope(w, a.get("entries"), a.get("entries_file"), a.get("terms"), a.get("columns"),
+                                      a.get("tables"), a.get("all_terms", False), a.get("all_code", False))),
+    _tool("code_next", "아직 규칙이 되지 않은 범위 안 원자(프로그램별, 읽는 SQL 컬럼 포함).", {"programs": I}, [],
+          lambda w, a: api.code_next(w, a.get("programs", 5))),
+    _tool("code_mark", "업무 규칙이 아닌 원자 표시. 각 항목 {atom, reason}(사유 필수).", {"atoms": OBJ_LIST, "file": S}, [],
+          lambda w, a: api.code_mark(w, _rows(a, "atoms"))),
+    _tool("code_coverage", "범위 안 업무 원자가 모두 규칙이나 비업무로 닫혔는지.", {}, [], lambda w, a: api.code_coverage(w)),
+    _tool("rules_put", "규칙 저장(지침 G-·코드 C- 공통 형식)과 즉시 검사. 문제가 있으면 problems를 고쳐 다시 넣는다.",
+          {"rules": OBJ_LIST, "file": S}, [], lambda w, a: api.rules_put(w, _rows(a, "rules"))),
+    _tool("rules_check", "저장된 모든 규칙 검사(형식·원문 인용·원자·경계·용어).", {}, [], lambda w, a: api.rules_check(w)),
+    _tool("boundary_hints", "문장에 대상 시스템·연계 시스템·수작업 단서가 있는지.", {"text": S}, ["text"],
+          lambda w, a: api.boundary_hints(w, a["text"])),
+    _tool("db_snapshot_put", "오라클 MCP로 조회한 기준값 저장. 각 행 {table, column, key:{컬럼:값}, value, queried_at, sql}.",
+          {"rows": OBJ_LIST, "file": S}, [], lambda w, a: api.db_snapshot_put(w, _rows(a, "rows"))),
+    _tool("compare_run", "3단계: 같은 용어 ID끼리 지침·코드 규칙을 대조해 판정한다.", {}, [], lambda w, a: api.compare_run(w)),
+    _tool("report_build", "판정 보고서 HTML.", {}, [], lambda w, a: api.report_build(w)),
+    _tool("status", "전체 진행 상황.", {}, [], lambda w, a: api.status(w)),
+    _tool("job_status", "background로 시작한 작업의 상태. wait초(100 이하)까지 기다린다.", {"id": S, "wait": {"type": "number"}},
+          ["id"], lambda w, a: api.job_status(w, a["id"], a.get("wait", 0))),
+]
+BY_NAME = {t["name"]: t for t in TOOLS}
+
+# command-line form of each tool for background runs
+_CLI = {
+    "code_scan": lambda a: ["code", "scan", "--root", a["root"]] + sum((["--include", x] for x in a.get("include") or []), [])
+    + sum((["--exclude", x] for x in a.get("exclude") or []), []),
+    "compare_run": lambda a: ["compare", "run"],
+    "guideline_ingest": lambda a: ["guideline", "ingest", "--pages", a["pages"]]
+    + (["--previous-work", a["previous_work"]] if a.get("previous_work") else []),
+    "code_scope": lambda a: ["code", "scope"] + sum((["--entry", x] for x in a.get("entries") or []), [])
+    + (["--entries-file", a["entries_file"]] if a.get("entries_file") else [])
+    + sum((["--term", x] for x in a.get("terms") or []), []) + sum((["--column", x] for x in a.get("columns") or []), [])
+    + sum((["--table", x] for x in a.get("tables") or []), []) + (["--all-terms"] if a.get("all_terms") else [])
+    + (["--all-code"] if a.get("all_code") else []),
+    "rules_check": lambda a: ["rules", "check"],
+    "report_build": lambda a: ["report"],
+    "status": lambda a: ["status"],
+    "guideline_coverage": lambda a: ["guideline", "coverage"],
+    "code_coverage": lambda a: ["code", "coverage"],
+}
+
+
+def call(work, name, args) -> dict:
+    t = BY_NAME.get(name)
+    if t is None:
+        raise KeyError(f"없는 도구: {name}")
+    args = dict(args or {})
+    if args.pop("background", False):
+        if name not in _CLI:
+            raise ValueError(f"{name}은 background로 실행할 수 없습니다(바로 끝나는 도구)")
+        return api.job_start(work, _CLI[name](args))
+    return t["_fn"](work, args)
+
+
+def handle(work, msg) -> dict | None:
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    if mid is None:  # notification
+        return None
+    try:
+        if method == "initialize":
+            res = {"protocolVersion": params.get("protocolVersion", PROTOCOL),
+                   "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": "rulekit", "version": "1.0.0"},
+                   "instructions": "지침·코드 규칙 장부 도구. 판단은 모델이, 다시 확인할 수 있는 사실 검사와 기록은 이 도구가 한다."}
+        elif method == "ping":
+            res = {}
+        elif method == "tools/list":
+            res = {"tools": [{k: v for k, v in t.items() if k != "_fn"} for t in TOOLS]}
+        elif method == "tools/call":
+            try:
+                out = call(work, params.get("name"), params.get("arguments"))
+                res = {"content": [{"type": "text", "text": store.dumps(out)}], "isError": False}
+            except Exception as e:  # tool errors go back to the model as results
+                res = {"content": [{"type": "text", "text": store.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"})}],
+                       "isError": True}
+        else:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+        return {"jsonrpc": "2.0", "id": mid, "result": res}
+    except Exception as e:  # noqa: BLE001
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(e), "data": traceback.format_exc()[-1500:]}}
+
+
+def serve(work, stdin=None, stdout=None) -> None:
+    stdin = stdin or sys.stdin
+    stdout = stdout or sys.stdout
+    if hasattr(stdin, "reconfigure"):
+        stdin.reconfigure(encoding="utf-8")
+    if hasattr(stdout, "reconfigure"):
+        stdout.reconfigure(encoding="utf-8")
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as e:
+            stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}) + "\n")
+            stdout.flush()
+            continue
+        batch = msg if isinstance(msg, list) else [msg]
+        for m in batch:
+            out = handle(work, m)
+            if out is not None:
+                stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+                stdout.flush()

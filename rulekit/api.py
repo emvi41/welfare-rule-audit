@@ -1,0 +1,288 @@
+"""Every operation the skill can call, shared by the command line (cli.py) and the MCP server (mcp_server.py).
+
+Each function takes the work folder first and returns a JSON-serialisable dict.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from . import boundary as B, codeatoms, coderules, compare as CMP, guideline as G, jobs, report, rules as R, scope as S
+from . import store, terms as T
+
+
+def _list(x):
+    if x is None:
+        return []
+    return x if isinstance(x, list) else [x]
+
+
+# ----- terms
+def terms_import(work, file, kind="term", map=None):
+    d = T.Dictionary.load(work)
+    mapping = dict(m.split("=", 1) for m in _list(map)) if map and not isinstance(map, dict) else (map or {})
+    res = d.import_records(T.records_from_file(file), kind=kind, mapping=mapping)
+    d.save(work)
+    if res.get("auto_promoted"):
+        res["rules_rewritten"] = _rewrite_rules(work, d)
+    return res | {"terms": sum(1 for t in d.terms.values() if t["status"] == "standard"), "words": len(d.words)}
+
+
+def terms_resolve(work, words):
+    d = T.Dictionary.load(work)
+    return {"results": [d.resolve(w) for w in _list(words)]}
+
+
+def terms_add(work, name, synonyms=None, physical=None, note=None):
+    d = T.Dictionary.load(work)
+    r = d.add_provisional(name, _list(synonyms), _list(physical), note)
+    d.save(work)
+    return r
+
+
+def terms_alias(work, id, alias, kind="synonym"):
+    d = T.Dictionary.load(work)
+    d.add_alias(id, alias, kind)
+    d.save(work)
+    return {"ok": True, "id": d.canonical(id), "alias": alias, "kind": kind}
+
+
+def terms_promote(work, provisional, standard):
+    d = T.Dictionary.load(work)
+    d.promote(provisional, standard)
+    d.save(work)
+    return {"ok": True, "provisional": provisional, "standard": d.canonical(standard),
+            "rules_rewritten": _rewrite_rules(work, d)}
+
+
+def _rewrite_rules(work, d) -> int:
+    rewritten = 0
+    for key in ("guideline_rules", "code_rules"):
+        rows = store.read_jsonl(store.path(work, key))
+        if rows:
+            rewritten += T.check_rules(d, rows, rewrite=True)["rewritten"]
+            store.write_jsonl(store.path(work, key), rows)
+    return rewritten
+
+
+def terms_list(work, status=None, limit=200):
+    d = T.Dictionary.load(work)
+    rows = [t for t in d.terms.values() if not t.get("merged_into") and (not status or t["status"] == status)]
+    return {"count": len(rows), "terms": rows[:limit], "words": len(d.words)}
+
+
+def terms_check(work, rewrite=False):
+    d = T.Dictionary.load(work)
+    out = {}
+    all_rules = []
+    for key in ("guideline_rules", "code_rules"):
+        rows = store.read_jsonl(store.path(work, key))
+        all_rules += rows
+        if rewrite:
+            T.check_rules(d, rows, rewrite=True)
+            store.write_jsonl(store.path(work, key), rows)
+    out = T.check_rules(d, all_rules)
+    out["provisional_terms"] = sum(1 for t in d.terms.values() if t["status"] == "provisional" and not t.get("merged_into"))
+    return out
+
+
+# ----- stage 1
+def guideline_ingest(work, pages, previous_work=None):
+    cfg = B.load_config(work)
+    ledger = G.build_ledger(G.load_pages(pages), hint_fn=lambda t: B.hints(t, cfg))
+    store.write_json(store.path(work, "guideline_ledger"), ledger)
+    out = {"pages": len(ledger["pages"]), "fragments": len(ledger["fragments"]),
+           "markers": sum(len(f["markers"]) for f in ledger["fragments"]),
+           "empty_pages": [p["page"] for p in ledger["pages"] if p["empty"]]}
+    if previous_work:
+        prev_led = store.read_json(store.path(previous_work, "guideline_ledger"), {"fragments": []})
+        prev_as = store.read_jsonl(store.path(previous_work, "guideline_assign"))
+        prev_rules = {r["rule_id"]: r for r in store.read_jsonl(store.path(previous_work, "guideline_rules"))}
+        res = G.reuse_previous(ledger, prev_led, prev_as)
+        remap = {a["reused_from"]: a["fragment"] for a in res["reused"]}
+        copied = []
+        for r in prev_rules.values():
+            fr = (r.get("source") or {}).get("fragments", [])
+            if fr and all(f in remap for f in fr):
+                nr = dict(r)
+                nr["source"] = dict(r["source"], fragments=[remap[f] for f in fr])
+                ev = (nr.get("system_boundary") or {}).get("evidence")
+                if ev and ev.get("fragment") in remap:
+                    nr["system_boundary"] = dict(nr["system_boundary"], evidence=dict(ev, fragment=remap[ev["fragment"]]))
+                nr["reused_from_edition"] = str(previous_work)
+                copied.append(nr)
+        keep_ids = {r["rule_id"] for r in copied}
+        assigns = [a for a in res["reused"] if all(rid in keep_ids for rid in a.get("rules", []) or [])]
+        _upsert(store.path(work, "guideline_assign"), assigns, "fragment")
+        _upsert(store.path(work, "guideline_rules"), copied, "rule_id")
+        out["reused_fragments"] = len(assigns)
+        out["changed_fragments"] = len(ledger["fragments"]) - len(assigns)
+        out["reused_rules"] = len(copied)
+    return out
+
+
+def guideline_next(work, limit=20, page=None):
+    led = store.read_json(store.path(work, "guideline_ledger"))
+    if led is None:
+        raise FileNotFoundError("guideline/ledger.json이 없습니다. 먼저 guideline ingest를 실행하세요")
+    batch = G.next_batch(led, store.read_jsonl(store.path(work, "guideline_assign")), limit, page)
+    return {"count": len(batch), "fragments": batch}
+
+
+def guideline_assign(work, assignments):
+    led = store.read_json(store.path(work, "guideline_ledger"), {"fragments": []})
+    ids = {f["id"] for f in led["fragments"]}
+    rows = _list(assignments)
+    bad = [a.get("fragment") for a in rows if a.get("fragment") not in ids]
+    if bad:
+        return {"ok": False, "error": f"장부에 없는 조각: {bad[:10]}"}
+    n = _upsert(store.path(work, "guideline_assign"), rows, "fragment")
+    return {"ok": True, "saved": n}
+
+
+def guideline_coverage(work):
+    led = store.read_json(store.path(work, "guideline_ledger"))
+    if led is None:
+        raise FileNotFoundError("guideline/ledger.json이 없습니다. 먼저 guideline ingest를 실행하세요")
+    return G.coverage(led, store.read_jsonl(store.path(work, "guideline_assign")),
+                      store.read_jsonl(store.path(work, "guideline_rules")))
+
+
+# ----- stage 2
+def code_scan(work, root, include=None, exclude=None):
+    t0 = time.time()
+    res = codeatoms.scan(root, work, include=_list(include) or None, exclude=_list(exclude) or None)
+    return res | {"seconds": round(time.time() - t0, 2)}
+
+
+def code_scope(work, entries=None, entries_file=None, terms=None, columns=None, tables=None, all_terms=False,
+               all_code=False):
+    names = _list(entries)
+    if entries_file:
+        names += [l.strip() for l in Path(entries_file).read_text(encoding="utf-8-sig").splitlines()
+                  if l.strip() and not l.startswith("#")]
+    res = S.build(work, names, _list(terms), _list(columns), _list(tables), use_all_terms=bool(all_terms),
+                  all_code=bool(all_code))
+    res = dict(res)
+    res["in_scope_atoms"] = len(res["in_scope_atoms"])
+    res["trace_paths"] = {k: v for k, v in list(res["trace_paths"].items())[:30]}
+    return res
+
+
+def code_next(work, programs=5):
+    return coderules.next_batch(work, int(programs))
+
+
+def code_mark(work, atoms):
+    rows = []
+    for a in _list(atoms):
+        if not (a.get("reason") or "").strip():
+            return {"ok": False, "error": f"{a.get('atom')}: reason이 필요합니다"}
+        rows.append({"atom": a["atom"], "class": "non_business", "reason": a["reason"]})
+    n = _upsert(store.path(work, "code_rules").parent / "assignments.jsonl", rows, "atom")
+    return {"ok": True, "saved": n}
+
+
+def code_coverage(work):
+    return coderules.coverage(work)
+
+
+# ----- rules, boundary, DB values
+def rules_put(work, rules):
+    rows = _list(rules)
+    by_stage = {"guideline": [], "code": []}
+    for r in rows:
+        if r.get("stage") not in by_stage:
+            return {"ok": False, "error": f"{r.get('rule_id')}: stage가 guideline/code가 아닙니다"}
+        by_stage[r["stage"]].append(r)
+    led = store.read_json(store.path(work, "guideline_ledger"), {"fragments": []})
+    by_id = {f["id"]: f for f in led["fragments"]}
+    for r in rows:
+        r["fingerprint"] = R.fingerprint(r, by_id)
+    n = _upsert(store.path(work, "guideline_rules"), by_stage["guideline"], "rule_id")
+    n += _upsert(store.path(work, "code_rules"), by_stage["code"], "rule_id")
+    d = T.Dictionary.load(work)
+    atom_ids = {a["id"] for a in store.read_jsonl(store.path(work, "code_atoms"))} if by_stage["code"] else set()
+    cfg = B.load_config(work)
+    problems = []
+    for r in rows:
+        for p in R.check(r, dictionary=d, fragments=by_id, atom_ids=atom_ids, cfg=cfg):
+            problems.append({"rule_id": r.get("rule_id"), "problem": p})
+    tp = T.check_rules(d, rows)["problems"]
+    return {"ok": not problems and not tp, "saved": n, "problems": problems, "term_problems": tp}
+
+
+def rules_check(work):
+    return R.check_all(work)
+
+
+def boundary_hints(work, text):
+    return {"hints": B.hints(text, B.load_config(work))}
+
+
+def db_snapshot_put(work, rows):
+    p = store.path(work, "compare").parent / "db_snapshot.json"
+    cur = store.read_json(p, [])
+    for r in _list(rows):
+        for k in ("table", "column", "key", "value", "queried_at"):
+            if k not in r:
+                return {"ok": False, "error": f"스냅샷 행에 {k}가 필요합니다: {r}"}
+        cur = [c for c in cur if not (c["table"].upper() == r["table"].upper() and c["column"].upper() == r["column"].upper()
+                                      and {k.upper(): str(v) for k, v in c["key"].items()} == {k.upper(): str(v) for k, v in r["key"].items()})]
+        cur.append(r)
+    store.write_json(p, cur)
+    return {"ok": True, "rows": len(cur)}
+
+
+# ----- stage 3
+def compare_run(work):
+    return CMP.run(work)
+
+
+def report_build(work):
+    return {"report": report.build(work)}
+
+
+def status(work):
+    out = {"work": str(Path(work).resolve())}
+    for k in ("terms", "guideline_ledger", "guideline_rules", "code_atoms", "code_scope", "code_rules", "compare"):
+        p = store.path(work, k)
+        out[k] = p.exists()
+    if out["guideline_ledger"]:
+        cov = guideline_coverage(work)
+        out["guideline"] = {k: cov[k] for k in ("complete", "fragments", "closed", "markers", "markers_attached",
+                                                "open_markers_count", "problems_count")}
+    if out["code_scope"]:
+        out["code"] = {k: v for k, v in code_coverage(work).items() if k != "open_atoms"}
+    if out["terms"]:
+        d = T.Dictionary.load(work)
+        out["terms_count"] = {"standard": sum(1 for t in d.terms.values() if t["status"] == "standard"),
+                              "provisional": sum(1 for t in d.terms.values() if t["status"] == "provisional"
+                                                 and not t.get("merged_into")),
+                              "words": len(d.words)}
+    if out["compare"]:
+        out["summary"] = store.read_json(store.path(work, "summary"))
+    return out
+
+
+def job_start(work, args):
+    return jobs.start(work, _list(args))
+
+
+def job_status(work, id, wait=0):
+    return jobs.status(work, id, float(wait))
+
+
+def _upsert(p, rows, key) -> int:
+    if not rows:
+        return 0
+    cur = store.read_jsonl(p)
+    idx = {r.get(key): i for i, r in enumerate(cur)}
+    for r in rows:
+        if r.get(key) in idx:
+            cur[idx[r[key]]] = r
+        else:
+            idx[r.get(key)] = len(cur)
+            cur.append(r)
+    store.write_jsonl(p, cur)
+    return len(rows)

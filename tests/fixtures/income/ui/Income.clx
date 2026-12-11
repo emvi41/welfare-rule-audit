@@ -1,0 +1,13 @@
+<cl:screen xmlns:cl="urn:welfare-audit:fixture:clx">
+  <cl:dataMap id="incomeRequest">
+    <cl:column name="householdId"/>
+    <cl:column name="decisionDate"/>
+  </cl:dataMap>
+  <cl:dataMap id="incomeResponse">
+    <cl:column name="incomeRequirement"/>
+  </cl:dataMap>
+  <cl:submission id="checkIncome" action="/income.do" mediaType="application/json">
+    <cl:requestData dataid="incomeRequest"/>
+    <cl:responseData dataid="incomeResponse"/>
+  </cl:submission>
+</cl:screen>
