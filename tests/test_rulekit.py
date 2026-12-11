@@ -354,6 +354,13 @@ class CompareTest(Base):
         html = Path(api.report_build(self.work)["report"]).read_text(encoding="utf-8")
         self.assertIn("적용 제외", html)
         self.assertIn("3044848", html)
+        # one self-contained file: no external script/style/image, embedded data parses
+        import re, json as _j
+        self.assertIsNone(re.search(r'(?:src|href)\s*=\s*["\']?(?:https?:)?//', html))
+        self.assertNotIn("<link", html)
+        data = re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S).group(1)
+        self.assertNotIn("</", data)  # cannot close the script early
+        self.assertIn("rows", _j.loads(data))
 
     def test_incomplete_run_is_marked_in_the_report(self):
         self.build_all()
@@ -365,7 +372,7 @@ class CompareTest(Base):
         html = Path(api.report_build(self.work)["report"]).read_text(encoding="utf-8")
         self.assertIn("미완료 상태의 대조", html)
         self.assertIn("배정 안 된 조각 1", html)
-        self.assertIn("C-0001: ", html)  # per-pair result column
+        self.assertIn('"cr": "C-0001"', html)  # per-pair result in the drill-down data
 
     def test_missing_db_value_is_not_guessed(self):
         self.build_all(snapshot=False)
