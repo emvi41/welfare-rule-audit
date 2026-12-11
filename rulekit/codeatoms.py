@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store
 from ._vendor import _javaparse, _jsparse
 
-PARSER_VERSION = "atoms-10"
+PARSER_VERSION = "atoms-11"
 PLSQL_EXT = (".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".pls", ".plb")
 DEFAULT_INCLUDE = ["*.java", "*.js", "*.clx", "*.xml"] + ["*" + e for e in PLSQL_EXT]
 DEFAULT_EXCLUDE = ["*/node_modules/*", "*/.git/*", "*/target/*", "*/build/*", "*/test/*", "*/tests/*", "*.min.js",
@@ -587,7 +587,7 @@ def _collection_value(src, n):
 def scan_js(src: bytes, rel: str) -> dict:
     tree = _jsparse.parse(src)
     line = _lines(src)
-    out = {"methods": [], "atoms": [], "calls": [], "strings": [], "submissions": []}
+    out = {"methods": [], "atoms": [], "calls": [], "strings": [], "submissions": [], "js_objects": []}
     file_owner = f"js:{rel}"
     out["methods"].append({"id": file_owner, "class": rel, "name": "(file)", "file": rel, "line": 1, "urls": [],
                            "batch": False})
@@ -628,6 +628,13 @@ def scan_js(src: bytes, rel: str) -> dict:
             recv = _text(src, fn.child_by_field_name("object")) if fn is not None and fn.type == "member_expression" else ""
             out["calls"].append({"from": owner_of(n), "name": name, "receiver": recv, "receiver_type": "",
                                  "line": line(n.start_byte)})
+            # a function handed to a wrapper by name (ComUtil.send(app, "subSearch", onSearchDone)): the wrapper
+            # calls it back, so the caller reaches it. Linked only to a function defined in the same file.
+            args = n.child_by_field_name("arguments")
+            for a in (args.named_children if args is not None else []):
+                if a.type == "identifier":
+                    out["calls"].append({"from": owner_of(n), "name": _text(src, a), "receiver": "",
+                                         "receiver_type": "", "line": line(a.start_byte), "callback": True})
         elif n.type == "new_expression":
             ctor = n.child_by_field_name("constructor")
             args = n.child_by_field_name("arguments")
@@ -645,6 +652,12 @@ def scan_js(src: bytes, rel: str) -> dict:
                 _atom(out, src, v, owner_of(n), rel, line, "case", "==", (), context="switch")
         elif n.type in ("assignment_expression", "variable_declarator"):
             val = n.child_by_field_name("right" if n.type == "assignment_expression" else "value")
+            if val is not None and val.type == "object" and n.parent is not None and owner_of(n) == file_owner:
+                # var ComUtil = { send: function () {..} } at the top of a common script: other files call
+                # ComUtil.send(..), and its methods are named js:<this file>#send
+                nm = _text(src, n.child_by_field_name("left" if n.type == "assignment_expression" else "name"))
+                if re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", nm):
+                    out["js_objects"].append(nm)
             if val is not None and val.type == "binary_expression" and _op(src, val) in ARITH_OPS:
                 _atom(out, src, n, owner_of(n), rel, line, "compute", "=", (), context="assign")
             if n.type == "assignment_expression":
@@ -1634,6 +1647,12 @@ def link(results: dict) -> tuple[dict, list]:
                     edges.append({"from": r["screen"], "to": f"sub:{sub['id']}", "via": "declares"})
     # calls
     known_types = set(methods_by_class) | set(supers_of)
+    all_method_ids = {m["id"] for r in results.values() for m in r.get("methods", [])}
+    js_objects = {}  # ComUtil -> the files that define var ComUtil = {..}
+    for rel, r in results.items():
+        for nm in r.get("js_objects", []):
+            js_objects.setdefault(nm, set()).add(rel)
+            js_objects.setdefault(nm.split(".")[-1], set()).add(rel)  # window.ComUtil / ns.ComUtil
     stats = {"library_calls": 0, "ambiguous_calls": 0, "actions": stats_url}
     for rel, r in results.items():
         if "skipped" in r or "error" in r:
@@ -1646,6 +1665,17 @@ def link(results: dict) -> tuple[dict, list]:
             targets, by_name = set(), False
             rtype = c.get("receiver_type") or ""
             recv = c.get("receiver") or ""
+            if c.get("callback"):
+                t = f"js:{rel}#{c['name']}"
+                if t in all_method_ids and t != c["from"]:
+                    edges.append({"from": c["from"], "to": t, "via": "callback", "line": c["line"]})
+                continue
+            if rel.endswith(".js") and not rtype and recv.split(".")[-1] in js_objects:
+                hit = {f"js:{o}#{c['name']}" for o in js_objects[recv.split(".")[-1]]} & all_method_ids
+                if hit:
+                    for t in sorted(hit):
+                        edges.append({"from": c["from"], "to": t, "via": "call", "line": c["line"]})
+                    continue
             if not rtype and recv in known_types:  # static call Foo.bar()
                 rtype = recv
             elif not rtype and (_LIBRARY_RECV.match(recv) or recv[:1] in "\"'"):
