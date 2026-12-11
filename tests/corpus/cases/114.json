@@ -208,8 +208,243 @@
   },
   "code": {
    "stage": "M4",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "code-1",
+    "glossary": [
+     {
+      "id": "T:AGE",
+      "domain": "int",
+      "physical": [
+       "AGE"
+      ]
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ],
+      "physical": [
+       "PAY_YN"
+      ],
+      "meanings": {
+       "Y": "지급",
+       "N": "미지급",
+       "H": "보류"
+      }
+     },
+     {
+      "id": "T:AMT",
+      "domain": "money",
+      "physical": [
+       "PAY_AMT"
+      ]
+     },
+     {
+      "id": "T:BASE",
+      "domain": "money",
+      "physical": [
+       "BASE_AMT"
+      ]
+     },
+     {
+      "id": "T:SIZE",
+      "domain": "int",
+      "default_subject": "household",
+      "physical": [
+       "HH_SIZE"
+      ]
+     }
+    ],
+    "profile": {
+     "map_getters": [
+      "get",
+      "getString",
+      "getInt",
+      "getValue"
+     ],
+     "value_preserving_calls": [
+      "Integer.parseInt",
+      "String.valueOf",
+      "Double.parseDouble"
+     ],
+     "row_binding": {
+      "applicant_keys": [
+       "APPL_ID"
+      ]
+     },
+     "menu": {
+      "ui/ElderPay.clx": {
+       "stage": "PAY",
+       "program": "T:PRG"
+      }
+     },
+     "mybatis": {
+      "dao_methods": [
+       {
+        "type": "CommonDao",
+        "method": "selectOne",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "selectList",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "insert",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "update",
+        "arg": 0
+       },
+       {
+        "type": "CommonDao",
+        "method": "delete",
+        "arg": 0
+       }
+      ]
+     }
+    },
+    "code": {
+     "files": {
+      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n    <cl:column name=\"hhSize\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/pay.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/pay.do\")\n    public void pay(Map<String, Object> param) {\n        service.pay(param);\n    }\n}\n",
+      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void pay(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        int hhSize = Integer.parseInt(String.valueOf(param.get(\"hhSize\")));\n        if (age >= 65) {\n            commonDao.update(\"Pay.decide\", param);\n            if (hhSize == 1) {\n                Object amt = commonDao.selectOne(\"Base.amt\", param);\n                param.put(\"amt\", amt);\n                commonDao.update(\"Pay.amt\", param);\n            }\n        }\n    }\n}\n",
+      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId}\n  </update>\n  <update id=\"amt\">\n    UPDATE ELDER_APPL SET PAY_AMT = #{amt} WHERE APPL_ID = #{applId}\n  </update>\n</mapper>\n",
+      "mappers/Base.xml": "<mapper namespace=\"Base\">\n  <select id=\"amt\">\n    SELECT BASE_AMT FROM BASE_TBL WHERE HH_SIZE = #{hhSize}\n  </select>\n</mapper>\n"
+     }
+    },
+    "guide": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "a",
+      "side": "guide",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": {
+       "term": "T:SIZE",
+       "subject": "household",
+       "op": "=",
+       "value": 1
+      },
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 820556
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "depends_on": {
+       "term": "T:PAY",
+       "kind": "ELIGIBILITY"
+      }
+     }
+    ],
+    "alignment": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y"
+      }
+     }
+    ],
+    "db": {
+     "tables": [
+      {
+       "table": "BASE_TBL",
+       "keys": [
+        "BASE_YEAR",
+        "HH_SIZE"
+       ],
+       "columns": [
+        {
+         "name": "BASE_YEAR"
+        },
+        {
+         "name": "HH_SIZE"
+        },
+        {
+         "name": "BASE_AMT"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@PAY",
+     "verdict": "일치"
+    },
+    {
+     "function": "T:AMT@PAY",
+     "verdict": "판단 불가",
+     "subtype": [
+      "미분류 조건 의존",
+      "행 미결정"
+     ]
+    }
+   ]
   }
  }
 }

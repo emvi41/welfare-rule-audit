@@ -29,8 +29,8 @@ from pathlib import Path
 from .. import codeatoms as ca
 from . import sql3
 from .e2e import Glossary, Guards, Unsupported, _find_fn, _split_commas, _Src, norm_name
-from .ir import (FALSE, TRUE, And, Atom, Cond, IRError, Not, Or, Origin, Pred, RowBinding, canon_json, cond_from_json,
-                 cond_to_json)
+from .ir import (FALSE, TRUE, And, Atom, Cond, Exists, IRError, Not, Or, Origin, Pred, RowBinding, canon_json,
+                 cond_from_json, cond_to_json, normalize_text)
 from .substitute import conj
 
 FORMAT = "code-1"
@@ -48,6 +48,14 @@ class _NoVal(Exception):
     """값 흐름을 끝까지 풀지 못함(사유)."""
 
 
+class _ReadVal(_NoVal):
+    """값이 DB에서 읽은 한 값(SELECT 값 흐름, §9.6): opaque 원자로 둔다."""
+
+    def __init__(self, atom):
+        super().__init__(f"DB 읽기 값 {atom.text}")
+        self.atom = atom
+
+
 def _local(tag) -> str:
     return tag.split("}")[-1].lower() if isinstance(tag, str) else ""
 
@@ -56,8 +64,8 @@ def _local(tag) -> str:
 
 @dataclass
 class Val:
-    kind: str                     # lit | expr | choice | unknown
-    value: object = None          # lit 값 / 산식 JSON
+    kind: str                     # lit | expr | choice | read | unknown
+    value: object = None          # lit 값 / 산식 JSON / read: DB 한 값 원자
     items: tuple = ()             # 선택 항목 값
     origin: str | None = None     # 선택 원자 출처(컨트롤)
     labels: dict = field(default_factory=dict)
@@ -219,7 +227,10 @@ class CodeSide:
         self.g, self.read, self.gloss, self.profile, self.plat = graph, read, gloss, profile, platform
         self.db = db or {}
         self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64}, **(cfg or {}))
-        self.keys = {norm_name(k) for k in (profile.get("row_binding") or {}).get("applicant_keys", ())}
+        rb = profile.get("row_binding") or {}
+        self.keys = {norm_name(k) for k in rb.get("applicant_keys", ())}
+        # 가구원 테이블(§9.6 술어 주체): 관계 코드 열·본인 관계 코드·구성원 정의 술어·관계 이름·1인 관계는 프로필 값
+        self.members = {m["table"].upper(): m for m in rb.get("member_tables") or ()}
         self.premise_cats = set(profile.get("premise_categories") or ("procedure", "technical", "authority"))
         self.tables = {}
         for t in (self.db.get("tables") or ()):
@@ -228,6 +239,7 @@ class CodeSide:
         self.cur_terms = {r["term"] for r in profile.get("current_row") or ()}
         self.biz_terms = set(profile.get("business_keys") or ())
         self.pending_unresolved: list = []
+        self._meta_sink = None
         self.extra_paths: list = []
         self._srcs, self._texts, self._fns, self._stmts = {}, {}, {}, {}
         self.ledger: list = []                     # 미해석·근사(장부, §9.10)
@@ -570,6 +582,7 @@ class CodeSide:
             return Val("unknown", reason=str(x))
         if canon_json(cond_to_json(pre)) != canon_json(cond_to_json(here)) and pre != TRUE:
             return Val("unknown", reason=f"{var}.put(\"{key}\")이 호출을 지배하지 않음(조건부 값)")
+        g.node = node
         try:
             return self._jval(g, e, 0)
         except _NoVal as x:
@@ -637,7 +650,10 @@ class CodeSide:
         return None
 
     def _jval(self, g: Guards, n, depth) -> Val:
-        e = self._jexpr(g, n, depth)
+        try:
+            e = self._jexpr(g, n, depth)
+        except _ReadVal as x:
+            return Val("read", x.atom)
         if isinstance(e, (int, float, str)) and not (isinstance(e, str) and e.startswith("T:")):
             return _lit(e)
         return Val("expr", e)
@@ -673,6 +689,9 @@ class CodeSide:
             nm = g.name_of(n)
             if nm is not None:
                 return self._term_ref(nm)
+            rd = self._dao_read(g, n)
+            if rd is not None:
+                raise _ReadVal(rd)
             callee, args = g._callee(n)
             spec = (self._java().get("numeric_calls") or {}).get(callee)
             if spec is None:
@@ -694,6 +713,34 @@ class CodeSide:
                 return {"op": "trunc", "args": [q, 0]} if ta == tb == "int" else q
             raise _NoVal(f"연산 {op}")
         raise _NoVal(f"식 {t}")
+
+    def _dao_read(self, g: Guards, n):
+        """이 호출이 DAO로 SELECT 문장 하나를 읽으면 그 한 값의 opaque 원자(행이 정해지지 않으면 행 미결정), 아니면 None."""
+        node = getattr(g, "node", None)
+        if node is None:
+            return None
+        line = g.src.span(n)[0]
+        hits = [e["to"] for e in self.g.out(node) if e["to"].startswith("sql:") and e["via"] in GUARDED_VIAS
+                and line in (self.g.sites(node, e["to"], e["via"]) or [e["line"]])]
+        if len(hits) != 1:
+            return None
+        stmt = hits[0]
+        try:
+            kind, variants = self.statement(stmt)
+        except Unsupported:
+            kind, variants = None, []
+        info = self._subquery(variants[0][0]) if kind == "select" and len(variants) == 1 and not variants[0][1] else None
+        if info is None or not re.fullmatch(r"[\w$#]+", info["sel"]):
+            return Atom("unknown", f"DB 읽기 {stmt}", None, site=stmt, side="code")
+        col, sel = info["sel"], info["rownum"] + info["rest"]
+        if info["table"] in self.members and info["bound"]:
+            role = self._member_role(info)
+            mt = self.members[info["table"]]
+            single = role is not None and (role[0] == "self" or (role[1].split(":", 1)[-1] in
+                                                                {str(x) for x in mt.get("single") or ()}))
+            return Atom("unknown", col, self._row_origin(stmt, [col], role[1] if role else "member", sel), side="code",
+                        reason=None if single and not info["rownum"] and self._member_def_ok(info) else "행 미결정")
+        return self._lookup_atom(info, stmt, col, [col], sel)
 
     def _term_ref(self, name):
         tid = self.gloss.term_of(name)
@@ -780,7 +827,197 @@ class CodeSide:
                     return ("const", v.value) if v.kind == "lit" else None
                 tid = cs.gloss.term_of(text.split(".")[-1])
                 return ("term", tid, cs.gloss.subject(tid)) if tid else None
+
+            def exists(self, body, neg):
+                return cs._exists(trail, site, body)
         return R(site=site)
+
+    # ---------------------------------------------------------------- 하위 질의·가구원 주체(§9.6)
+    _SUBQ = re.compile(r"\s*SELECT\s+(?P<sel>.+?)\s+FROM\s+(?P<tab>[\w.$#]+)(?:\s+(?:AS\s+)?(?P<al>(?!WHERE\b)[\w$#]+))?"
+                       r"(?:\s+WHERE\s+(?P<where>.+))?\s*", re.I | re.S)
+
+    def _subquery(self, body):
+        """조인 없는 하위 질의 → 테이블·별칭·신청자 결속·관계 코드·ROWNUM·구성원 정의 조각·나머지 조각. 모양이 다르면 None."""
+        m = self._SUBQ.fullmatch(body.strip())
+        if not m:
+            return None
+        tab = m["tab"].split(".")[-1].upper()
+        names = [x for x in (m["al"], m["tab"].split(".")[-1]) if x]
+        mt = self.members.get(tab)
+        info = {"table": tab, "bound": False, "rels": None, "rownum": [], "member": [], "rest": [],
+                "sel": self._unqual(m["sel"].strip(), names), "keys": {}}
+        member_def = {normalize_text(x).upper() for x in (mt or {}).get("membership") or ()}
+        for part in _split_and(m["where"] or ""):
+            q = self._unqual(part.strip(), names)
+            mm = re.fullmatch(r"([\w$#]+)\s*=\s*(.+)", q, re.S)
+            if mm:
+                col, rhs = mm.group(1), mm.group(2).strip()
+                if norm_name(col) in self.keys and (self._bind_key(rhs) is not None
+                                                     or norm_name(rhs.split(".")[-1]) in self.keys):
+                    info["bound"] = True                      # 신청자 결속(바깥 행 또는 매개변수)
+                    continue
+                info["keys"][col.upper()] = rhs
+            if re.fullmatch(r"ROWNUM\s*(=|<=|<)\s*\d+", q, re.I):
+                info["rownum"].append(q)
+                continue
+            if mt and mt.get("relation"):
+                mr = re.fullmatch(rf"{re.escape(mt['relation'])}\s*(=|IN)\s*(.+)", q, re.I | re.S)
+                if mr:
+                    lits = [x.strip() for x in _split_commas(mr.group(2).strip().strip("()"))]
+                    vals = [_sql_lit(x) for x in lits]
+                    if all(ok for _, ok in vals):
+                        info["rels"] = [str(v) for v, _ in vals]
+                        continue
+            if normalize_text(q).upper() in member_def:
+                info["member"].append(q)
+                continue
+            info["rest"].append(q)
+        return info
+
+    @staticmethod
+    def _unqual(text, names):
+        for n in names:
+            text = re.sub(rf"(?<![\w$#.]){re.escape(n)}\.", "", text)
+        return text
+
+    def _member_role(self, info):
+        """가구원 행의 주체·행 역할: 관계 코드 없음 → (any, member), 본인 코드 → (self, self), 관계 c → (any:rel:c, rel:c)."""
+        mt = self.members[info["table"]]
+        codes = info["rels"]
+        if codes is None:
+            return "any", "member"
+        if len(codes) == 1 and codes[0] in {str(x) for x in mt.get("self_codes") or ()}:
+            return "self", "self"
+        names = {(mt.get("relations") or {}).get(c, c) for c in codes}
+        if len(names) != 1:
+            return None
+        rel = f"rel:{names.pop()}"
+        return f"any:{rel}", rel
+
+    def _member_def_ok(self, info):
+        mt = self.members[info["table"]]
+        want = {normalize_text(x).upper() for x in mt.get("membership") or ()}
+        return {normalize_text(x).upper() for x in info["member"]} == want
+
+    def _member_resolver(self, trail, site, subject, origin):
+        cs = self
+
+        class R(sql3.Resolver):
+            def operand(self, text):
+                k = cs._bind_key(text)
+                if k is not None:
+                    v = cs.value(trail, k)
+                    return ("const", v.value) if v.kind == "lit" else None
+                tid = cs.gloss.term_of(text.split(".")[-1])
+                return ("term", tid, subject) if tid else None
+
+            def origin(self, text):
+                return origin(text)
+
+            def exists(self, body, neg):
+                return None
+        return R(site=site)
+
+    def _row_origin(self, site, cols, role, select=()):
+        src = site if site.startswith("sql:") else f"sql:{site}"
+        return Origin(f"{src}#{','.join(sorted(set(cols))) or '*'}", RowBinding(role, tuple(select)))
+
+    @staticmethod
+    def _cols(text):
+        return [w.upper() for w in re.findall(r"[A-Za-z_][\w$#]*", re.sub(r"'[^']*'", "", text))
+                if w.upper() not in sql3.KEYWORDS]
+
+    def _exists(self, trail, site, body):
+        """EXISTS(가구원 행 ∧ φ)의 T 조건(§9.6): 관계·구성원 정의는 주체로 흡수, 남은 업무 술어가 하나면 양화 술어,
+        관계만 있으면 존재 술어, 그 밖은 묶음 opaque. 신청자 결속·결속 규칙을 정하지 못하면 None(위치 원자)."""
+        info = self._subquery(body)
+        if info is None or not info["bound"]:
+            return None
+        if info["table"] not in self.members:
+            return self._exists_own(trail, site, info)
+        role = self._member_role(info)
+        if role is None:
+            return None
+        subj, rrole = role
+        rest = " AND ".join(info["rest"])
+        text = "EXISTS(" + (rest or "*") + ")"
+        if not self._member_def_ok(info):
+            return Atom("unknown", text, self._row_origin(site, self._cols(rest), rrole, info["member"]), side="code",
+                        reason="구성원 정의 다름")
+        if not info["rest"]:
+            return TRUE if subj in ("self", "any") else Exists(rrole)
+        res = self._member_resolver(trail, site, subj, lambda t: self._row_origin(site, self._cols(t), rrole))
+        c = sql3.filter_cond(rest, res)
+        if subj == "self" or (isinstance(c, Pred) and c.subject == subj):
+            return c
+        return Atom("unknown", text, self._row_origin(site, self._cols(rest), rrole), side="code")
+
+    def _exists_own(self, trail, site, info):
+        """EXISTS(신청자 행 ∧ φ)(가구원 테이블 아님, §9.6): 키가 모두 정해지면 그 행의 술어(row), 키가 빠지면 신청자의 여러
+        키 행을 도는 ∃ 읽기(exists). 읽기의 키·방식은 효과 기록(read_meta)으로 넘겨 상태 읽기가 쓴다(§9.7). 코드·참거짓이
+        아닌 용어를 키가 빠진 행에서 읽으면 한 값이 아니므로 행 미결정 원자다."""
+        table = info["table"]
+        if not info["rest"]:
+            return None
+        keys = {}
+        for tid in sorted(self._key_terms(table)):
+            col = next((c for c in info["keys"] if self.gloss.term_of(c) == tid), None)
+            if col is None:
+                keys[tid] = None
+                continue
+            v = self._sql_value(trail, info["keys"][col])
+            keys[tid], _ = self._key_vals(v, trail, info["keys"][col])
+        info["rest"] = [q for q in info["rest"] if not any(re.fullmatch(rf"{re.escape(c)}\s*=.*", q, re.I | re.S)
+                                                           for c in info["keys"]
+                                                           if self.gloss.term_of(c) in keys)]
+        rest = " AND ".join(info["rest"])
+        mode = "row" if all(v is not None for v in keys.values()) else "exists"
+        c = sql3.filter_cond(rest, self._resolver(trail, site, self.keys)) if rest else TRUE
+        preds = list(_walk_preds(c))
+        if mode == "exists" and (list(_walk_atoms(c)) or any(self._domain(p.term) not in DECIDE_DOMAINS for p in preds)):
+            return Atom("unknown", f"EXISTS({rest})", self._row_origin(site, self._cols(rest), "self",
+                                                                     [f"{k} 조건 없음" for k, v in keys.items() if v is None]),
+                        side="code", reason="행 미결정")
+        if self._meta_sink is not None:
+            for p in preds:
+                self._meta_sink[canon_json(cond_to_json(p))] = {"keys": {k: v for k, v in keys.items()}, "mode": mode,
+                                                               "table": table}
+        self.ledger.append({"kind": "exists_read", "at": site, "table": table, "mode": mode,
+                            "missing_keys": sorted(k for k, v in keys.items() if v is None)})
+        return c
+
+    def _scalar(self, trail, site, body, op, rhs):
+        """`(SELECT 열 FROM …) op 값`: 행 하나가 정해지면(본인 행·1인 관계·모든 키 같음) 그 행의 술어, 아니면 행 미결정 원자."""
+        info = self._subquery(body)
+        if info is None or not re.fullmatch(r"[\w$#]+", info["sel"]):
+            return None
+        col = info["sel"]
+        text = f"({col}) {op} {rhs}"
+        sel = info["rownum"] + info["rest"]
+        if info["table"] in self.members and info["bound"]:
+            role = self._member_role(info)
+            if role is None:
+                return None
+            subj, rrole = role
+            if not self._member_def_ok(info):
+                return Atom("unknown", text, self._row_origin(site, [col], rrole, info["member"]), side="code",
+                            reason="구성원 정의 다름")
+            mt = self.members[info["table"]]
+            single = subj == "self" or rrole.split(":", 1)[1] in {str(x) for x in mt.get("single") or ()}
+            if single and not info["rest"]:
+                res = self._member_resolver(trail, site, subj, lambda t: self._row_origin(site, self._cols(t), rrole))
+                return sql3.filter_cond(f"{col} {op} {rhs}", res)
+            return Atom("unknown", text, self._row_origin(site, [col], rrole, sel), side="code", reason="행 미결정")
+        return self._lookup_atom(info, site, text, [col], sel)
+
+    def _lookup_atom(self, info, site, text, cols, sel):
+        """한 값 읽기(기준 테이블 등): 테이블 키가 모두 같음 조건으로 정해지지 않으면 행 미결정 원자."""
+        spec = self.tables.get(info["table"]) or {}
+        keys = [k for k in spec.get("keys") or () if norm_name(k) not in self.keys or not info["bound"]]
+        pinned = bool(spec.get("keys")) and not info["rownum"] and all(k in info["keys"] for k in keys)
+        select = sel + [f"{k} = {v}" for k, v in sorted(info["keys"].items())]
+        return Atom("unknown", text, self._row_origin(site, cols, "self" if info["bound"] else "lookup", select),
+                    side="code", reason=None if pinned else "행 미결정")
 
     def _test_cond(self, trail, test, polarity, where) -> Cond:
         def name(key):
@@ -813,7 +1050,12 @@ class CodeSide:
             if table is None:
                 raise Unsupported(f"{kind.upper()} 모양({trail.stmt})")
             spec = self.tables.get(table) or {}
-            parts, keys, korig, cur, cfilter = self._where(trail, where, site, table)
+            self._meta_sink = {}
+            try:
+                parts, keys, korig, cur, cfilter = self._where(trail, where, site, table)
+                meta, self._meta_sink = self._meta_sink, None
+            finally:
+                self._meta_sink = None
             vals = []
             for col, val in sets:
                 c = col.split(".")[-1].upper()
@@ -847,7 +1089,8 @@ class CodeSide:
             elif cur is None:
                 cur = "all_by_key" if self._cur_col(table) else "none"
             out.append({"conds": list(trail.conds) + tc, "parts": parts, "keys": keys, "key_origins": korig,
-                        "current": cur, "current_filter": cfilter, "vals": vals, "kind": kind, "table": table})
+                        "current": cur, "current_filter": cfilter, "vals": vals, "kind": kind, "table": table,
+                        "read_meta": meta})
         return out
 
     # ---------------------------------------------------------------- 행 선택(키·현재 행, §9.7)
@@ -903,6 +1146,13 @@ class CodeSide:
         res = self._resolver(trail, site, self.keys)
         kterms = self._key_terms(table) if table else set()
         for part in _split_and(where):
+            sq = re.fullmatch(r"\(\s*(SELECT\b.+)\)\s*(=|<>|!=|<=|>=|<|>)\s*(.+)", part.strip(), re.S | re.I)
+            if sq:
+                c = self._scalar(trail, site, sq.group(1), sq.group(2), sq.group(3).strip())
+                if c is not None:
+                    ts = {x.term for x in _walk_preds(c)}
+                    parts.append((next(iter(ts)) if len(ts) == 1 else None, c))
+                    continue
             m = re.fullmatch(r"([\w.]+)\s*(=|<>|!=|<=|>=|<|>)\s*(.+)", part.strip(), re.S)
             col = m.group(1).split(".")[-1] if m else None
             tid = self.gloss.term_of(col) if col else None
@@ -1172,12 +1422,17 @@ class CodeSide:
                 for p in _walk_preds(cond_from_json(rule["when"])):
                     if p.term not in state:
                         continue
-                    of_path = r.get("path") if p.term == r["term"] else None
-                    keys = r["keys"] or None
-                    cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
-                    k = canon_json([cond_to_json(p), keys, cur, of_path])
-                    g = groups.setdefault(k, {"pred": p, "keys": keys, "current": cur, "of_path": of_path,
-                                              "column": self._col_of(p.term, r["table"]), "rules": []})
+                    meta = (r.get("read_meta") or {}).get(canon_json(cond_to_json(p)))
+                    if meta is not None:                     # 다른 테이블의 EXISTS 읽기(§9.6)
+                        of_path, keys, cur, mode, table = None, meta["keys"] or None, None, meta["mode"], meta["table"]
+                    else:
+                        of_path = r.get("path") if p.term == r["term"] else None
+                        keys = r["keys"] or None
+                        cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
+                        mode, table = "row", r["table"]
+                    k = canon_json([cond_to_json(p), keys, cur, of_path, mode])
+                    g = groups.setdefault(k, {"pred": p, "keys": keys, "current": cur, "of_path": of_path, "mode": mode,
+                                              "column": self._col_of(p.term, table), "rules": []})
                     if rid not in g["rules"]:
                         g["rules"].append(rid)
         out = []
@@ -1193,6 +1448,8 @@ class CodeSide:
                 d["current"] = g["current"]
             if g["of_path"]:
                 d["of_path"] = g["of_path"]
+            if g["mode"] != "row":
+                d["mode"], d["members"] = g["mode"], False
             out.append(d)
         return out
 
@@ -1210,10 +1467,19 @@ class CodeSide:
         base_cond = conj(*r["conds"], *(c for _, c in r["parts"]))
         if v.kind == "lit" and v.value is None:
             return []                                        # NULL 쓰기는 결정 값이 아니다(상태 경로로만)
-        if v.kind == "unknown":
+        if v.kind == "read" and dom not in DECIDE_DOMAINS:
+            eff = {"type": "assign", "term": tid, "value": cond_to_json(v.value)}
+            when, prem = self._split_premises(base_cond)
+            rule = {"side": "code", "kind": "CALCULATION", "role": "SET", "when": cond_to_json(when), "then": [eff],
+                    "context": dict(r["ctx"]), "entry": r["entry"]}
+            if prem:
+                rule["premises"] = prem
+            self.stats["effects"] += 1
+            return [rule]
+        if v.kind in ("unknown", "read"):
             self.stats["unresolved_writes"] += 1
             self.ledger.append({"kind": "unresolved_value", "entry": r["entry"], "stmt": r["stmt"],
-                                "column": r["col"], "reason": v.reason})
+                                "column": r["col"], "reason": v.reason or "DB 읽기 값"})
             return []
         outs = []
         if v.kind == "choice":
@@ -1399,10 +1665,14 @@ def build(data: dict) -> tuple[dict, dict]:
     grules = [dict(r, side="guide", id=r.get("id") or f"guide.{i}") for i, r in enumerate(data.get("guide") or (), 1)]
     pairs = []
     for a in data.get("alignment") or ():
-        # 짝 경로: 그 값을 상수·DEFAULT로 쓰는 경로. 선택·식 값이나 키 출처 미상(원자가 붙는 경로)은 짝에 넣지 않는다(§10.1)
+        # 짝 경로: 그 값을 상수·DEFAULT로 쓰는 경로. 선택·식 값이나 키 출처 미상(원자가 붙는 경로)은 짝에 넣지 않는다(§10.1).
+        # 지침 효과가 사업을 정하면 다른 사업의 쓰기 경로는 그 지침 효과의 구현이 아니다.
+        progs = {(r.get("context") or {}).get("program") for r in grules
+                 if any(e.get("term") == a["guide"]["term"] for e in r.get("then") or ())}
+        progs.discard(None)
         ps = [p["id"] for p in paths if p["effect"]["term"] == a["code"]["term"]
               and a["code"].get("value") in (p["effect"]["values"] or ()) and p.get("via") in ("const", "default")
-              and not p.get("key_origins")]
+              and not p.get("key_origins") and (not progs or (p.get("context") or {}).get("program") in progs)]
         pairs.append({"guide": a["guide"], "code": dict(a["code"], paths=ps)})
     for p in paths:
         p.pop("effect", None)
@@ -1410,7 +1680,13 @@ def build(data: dict) -> tuple[dict, dict]:
               "reads": reads, "pairs": pairs}
     for k in ("align", "config", "checks"):
         if data.get(k) is not None:
-            bundle[k] = data[k]
+            bundle[k] = copy.deepcopy(data[k])
+    # 1인 관계(배우자 등)는 프로필의 가구원 테이블 값이다(§6 실현 확인의 가구원 수 한정)
+    singles = sorted({f"rel:{x}" for m in (profile.get("row_binding") or {}).get("member_tables") or ()
+                      for x in m.get("single") or ()})
+    if singles:
+        cfg = bundle.setdefault("config", {})
+        cfg["single_rels"] = sorted(set(cfg.get("single_rels") or ()) | set(singles))
     return bundle, {"code": cs.stats, "ledger": cs.ledger}
 
 

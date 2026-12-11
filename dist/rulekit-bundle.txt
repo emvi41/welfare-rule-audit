@@ -18007,7 +18007,7 @@ if __name__ == "__main__":
 #|    if pos and has_bot:
 #|        s = s.union(_bottom_only(dom))
 #|    return s
-#@FILE rulekit/engine/codeside.py f6c4342b60ab1519498e09e2feec339704f34738845032e30fa18145903613db
+#@FILE rulekit/engine/codeside.py cdbc0f746dc482ff6d9dce52885499f6248111ffe079e648aee2b0387f968550
 #|"""2단계 코드 쪽 규칙화(설계도 §9.5~§9.8, M4): 연결 그래프(link-1) 위에서 진입점마다 효과 지점까지의 경로를 따라가
 #|경로 조건과 효과를 IR 규칙으로 만든다.
 #|
@@ -18039,8 +18039,8 @@ if __name__ == "__main__":
 #|from .. import codeatoms as ca
 #|from . import sql3
 #|from .e2e import Glossary, Guards, Unsupported, _find_fn, _split_commas, _Src, norm_name
-#|from .ir import (FALSE, TRUE, And, Atom, Cond, IRError, Not, Or, Origin, Pred, RowBinding, canon_json, cond_from_json,
-#|                 cond_to_json)
+#|from .ir import (FALSE, TRUE, And, Atom, Cond, Exists, IRError, Not, Or, Origin, Pred, RowBinding, canon_json,
+#|                 cond_from_json, cond_to_json, normalize_text)
 #|from .substitute import conj
 #|
 #|FORMAT = "code-1"
@@ -18058,6 +18058,14 @@ if __name__ == "__main__":
 #|    """값 흐름을 끝까지 풀지 못함(사유)."""
 #|
 #|
+#|class _ReadVal(_NoVal):
+#|    """값이 DB에서 읽은 한 값(SELECT 값 흐름, §9.6): opaque 원자로 둔다."""
+#|
+#|    def __init__(self, atom):
+#|        super().__init__(f"DB 읽기 값 {atom.text}")
+#|        self.atom = atom
+#|
+#|
 #|def _local(tag) -> str:
 #|    return tag.split("}")[-1].lower() if isinstance(tag, str) else ""
 #|
@@ -18066,8 +18074,8 @@ if __name__ == "__main__":
 #|
 #|@dataclass
 #|class Val:
-#|    kind: str                     # lit | expr | choice | unknown
-#|    value: object = None          # lit 값 / 산식 JSON
+#|    kind: str                     # lit | expr | choice | read | unknown
+#|    value: object = None          # lit 값 / 산식 JSON / read: DB 한 값 원자
 #|    items: tuple = ()             # 선택 항목 값
 #|    origin: str | None = None     # 선택 원자 출처(컨트롤)
 #|    labels: dict = field(default_factory=dict)
@@ -18229,7 +18237,10 @@ if __name__ == "__main__":
 #|        self.g, self.read, self.gloss, self.profile, self.plat = graph, read, gloss, profile, platform
 #|        self.db = db or {}
 #|        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64}, **(cfg or {}))
-#|        self.keys = {norm_name(k) for k in (profile.get("row_binding") or {}).get("applicant_keys", ())}
+#|        rb = profile.get("row_binding") or {}
+#|        self.keys = {norm_name(k) for k in rb.get("applicant_keys", ())}
+#|        # 가구원 테이블(§9.6 술어 주체): 관계 코드 열·본인 관계 코드·구성원 정의 술어·관계 이름·1인 관계는 프로필 값
+#|        self.members = {m["table"].upper(): m for m in rb.get("member_tables") or ()}
 #|        self.premise_cats = set(profile.get("premise_categories") or ("procedure", "technical", "authority"))
 #|        self.tables = {}
 #|        for t in (self.db.get("tables") or ()):
@@ -18238,6 +18249,7 @@ if __name__ == "__main__":
 #|        self.cur_terms = {r["term"] for r in profile.get("current_row") or ()}
 #|        self.biz_terms = set(profile.get("business_keys") or ())
 #|        self.pending_unresolved: list = []
+#|        self._meta_sink = None
 #|        self.extra_paths: list = []
 #|        self._srcs, self._texts, self._fns, self._stmts = {}, {}, {}, {}
 #|        self.ledger: list = []                     # 미해석·근사(장부, §9.10)
@@ -18580,6 +18592,7 @@ if __name__ == "__main__":
 #|            return Val("unknown", reason=str(x))
 #|        if canon_json(cond_to_json(pre)) != canon_json(cond_to_json(here)) and pre != TRUE:
 #|            return Val("unknown", reason=f"{var}.put(\"{key}\")이 호출을 지배하지 않음(조건부 값)")
+#|        g.node = node
 #|        try:
 #|            return self._jval(g, e, 0)
 #|        except _NoVal as x:
@@ -18647,7 +18660,10 @@ if __name__ == "__main__":
 #|        return None
 #|
 #|    def _jval(self, g: Guards, n, depth) -> Val:
-#|        e = self._jexpr(g, n, depth)
+#|        try:
+#|            e = self._jexpr(g, n, depth)
+#|        except _ReadVal as x:
+#|            return Val("read", x.atom)
 #|        if isinstance(e, (int, float, str)) and not (isinstance(e, str) and e.startswith("T:")):
 #|            return _lit(e)
 #|        return Val("expr", e)
@@ -18683,6 +18699,9 @@ if __name__ == "__main__":
 #|            nm = g.name_of(n)
 #|            if nm is not None:
 #|                return self._term_ref(nm)
+#|            rd = self._dao_read(g, n)
+#|            if rd is not None:
+#|                raise _ReadVal(rd)
 #|            callee, args = g._callee(n)
 #|            spec = (self._java().get("numeric_calls") or {}).get(callee)
 #|            if spec is None:
@@ -18704,6 +18723,34 @@ if __name__ == "__main__":
 #|                return {"op": "trunc", "args": [q, 0]} if ta == tb == "int" else q
 #|            raise _NoVal(f"연산 {op}")
 #|        raise _NoVal(f"식 {t}")
+#|
+#|    def _dao_read(self, g: Guards, n):
+#|        """이 호출이 DAO로 SELECT 문장 하나를 읽으면 그 한 값의 opaque 원자(행이 정해지지 않으면 행 미결정), 아니면 None."""
+#|        node = getattr(g, "node", None)
+#|        if node is None:
+#|            return None
+#|        line = g.src.span(n)[0]
+#|        hits = [e["to"] for e in self.g.out(node) if e["to"].startswith("sql:") and e["via"] in GUARDED_VIAS
+#|                and line in (self.g.sites(node, e["to"], e["via"]) or [e["line"]])]
+#|        if len(hits) != 1:
+#|            return None
+#|        stmt = hits[0]
+#|        try:
+#|            kind, variants = self.statement(stmt)
+#|        except Unsupported:
+#|            kind, variants = None, []
+#|        info = self._subquery(variants[0][0]) if kind == "select" and len(variants) == 1 and not variants[0][1] else None
+#|        if info is None or not re.fullmatch(r"[\w$#]+", info["sel"]):
+#|            return Atom("unknown", f"DB 읽기 {stmt}", None, site=stmt, side="code")
+#|        col, sel = info["sel"], info["rownum"] + info["rest"]
+#|        if info["table"] in self.members and info["bound"]:
+#|            role = self._member_role(info)
+#|            mt = self.members[info["table"]]
+#|            single = role is not None and (role[0] == "self" or (role[1].split(":", 1)[-1] in
+#|                                                                {str(x) for x in mt.get("single") or ()}))
+#|            return Atom("unknown", col, self._row_origin(stmt, [col], role[1] if role else "member", sel), side="code",
+#|                        reason=None if single and not info["rownum"] and self._member_def_ok(info) else "행 미결정")
+#|        return self._lookup_atom(info, stmt, col, [col], sel)
 #|
 #|    def _term_ref(self, name):
 #|        tid = self.gloss.term_of(name)
@@ -18790,7 +18837,197 @@ if __name__ == "__main__":
 #|                    return ("const", v.value) if v.kind == "lit" else None
 #|                tid = cs.gloss.term_of(text.split(".")[-1])
 #|                return ("term", tid, cs.gloss.subject(tid)) if tid else None
+#|
+#|            def exists(self, body, neg):
+#|                return cs._exists(trail, site, body)
 #|        return R(site=site)
+#|
+#|    # ---------------------------------------------------------------- 하위 질의·가구원 주체(§9.6)
+#|    _SUBQ = re.compile(r"\s*SELECT\s+(?P<sel>.+?)\s+FROM\s+(?P<tab>[\w.$#]+)(?:\s+(?:AS\s+)?(?P<al>(?!WHERE\b)[\w$#]+))?"
+#|                       r"(?:\s+WHERE\s+(?P<where>.+))?\s*", re.I | re.S)
+#|
+#|    def _subquery(self, body):
+#|        """조인 없는 하위 질의 → 테이블·별칭·신청자 결속·관계 코드·ROWNUM·구성원 정의 조각·나머지 조각. 모양이 다르면 None."""
+#|        m = self._SUBQ.fullmatch(body.strip())
+#|        if not m:
+#|            return None
+#|        tab = m["tab"].split(".")[-1].upper()
+#|        names = [x for x in (m["al"], m["tab"].split(".")[-1]) if x]
+#|        mt = self.members.get(tab)
+#|        info = {"table": tab, "bound": False, "rels": None, "rownum": [], "member": [], "rest": [],
+#|                "sel": self._unqual(m["sel"].strip(), names), "keys": {}}
+#|        member_def = {normalize_text(x).upper() for x in (mt or {}).get("membership") or ()}
+#|        for part in _split_and(m["where"] or ""):
+#|            q = self._unqual(part.strip(), names)
+#|            mm = re.fullmatch(r"([\w$#]+)\s*=\s*(.+)", q, re.S)
+#|            if mm:
+#|                col, rhs = mm.group(1), mm.group(2).strip()
+#|                if norm_name(col) in self.keys and (self._bind_key(rhs) is not None
+#|                                                     or norm_name(rhs.split(".")[-1]) in self.keys):
+#|                    info["bound"] = True                      # 신청자 결속(바깥 행 또는 매개변수)
+#|                    continue
+#|                info["keys"][col.upper()] = rhs
+#|            if re.fullmatch(r"ROWNUM\s*(=|<=|<)\s*\d+", q, re.I):
+#|                info["rownum"].append(q)
+#|                continue
+#|            if mt and mt.get("relation"):
+#|                mr = re.fullmatch(rf"{re.escape(mt['relation'])}\s*(=|IN)\s*(.+)", q, re.I | re.S)
+#|                if mr:
+#|                    lits = [x.strip() for x in _split_commas(mr.group(2).strip().strip("()"))]
+#|                    vals = [_sql_lit(x) for x in lits]
+#|                    if all(ok for _, ok in vals):
+#|                        info["rels"] = [str(v) for v, _ in vals]
+#|                        continue
+#|            if normalize_text(q).upper() in member_def:
+#|                info["member"].append(q)
+#|                continue
+#|            info["rest"].append(q)
+#|        return info
+#|
+#|    @staticmethod
+#|    def _unqual(text, names):
+#|        for n in names:
+#|            text = re.sub(rf"(?<![\w$#.]){re.escape(n)}\.", "", text)
+#|        return text
+#|
+#|    def _member_role(self, info):
+#|        """가구원 행의 주체·행 역할: 관계 코드 없음 → (any, member), 본인 코드 → (self, self), 관계 c → (any:rel:c, rel:c)."""
+#|        mt = self.members[info["table"]]
+#|        codes = info["rels"]
+#|        if codes is None:
+#|            return "any", "member"
+#|        if len(codes) == 1 and codes[0] in {str(x) for x in mt.get("self_codes") or ()}:
+#|            return "self", "self"
+#|        names = {(mt.get("relations") or {}).get(c, c) for c in codes}
+#|        if len(names) != 1:
+#|            return None
+#|        rel = f"rel:{names.pop()}"
+#|        return f"any:{rel}", rel
+#|
+#|    def _member_def_ok(self, info):
+#|        mt = self.members[info["table"]]
+#|        want = {normalize_text(x).upper() for x in mt.get("membership") or ()}
+#|        return {normalize_text(x).upper() for x in info["member"]} == want
+#|
+#|    def _member_resolver(self, trail, site, subject, origin):
+#|        cs = self
+#|
+#|        class R(sql3.Resolver):
+#|            def operand(self, text):
+#|                k = cs._bind_key(text)
+#|                if k is not None:
+#|                    v = cs.value(trail, k)
+#|                    return ("const", v.value) if v.kind == "lit" else None
+#|                tid = cs.gloss.term_of(text.split(".")[-1])
+#|                return ("term", tid, subject) if tid else None
+#|
+#|            def origin(self, text):
+#|                return origin(text)
+#|
+#|            def exists(self, body, neg):
+#|                return None
+#|        return R(site=site)
+#|
+#|    def _row_origin(self, site, cols, role, select=()):
+#|        src = site if site.startswith("sql:") else f"sql:{site}"
+#|        return Origin(f"{src}#{','.join(sorted(set(cols))) or '*'}", RowBinding(role, tuple(select)))
+#|
+#|    @staticmethod
+#|    def _cols(text):
+#|        return [w.upper() for w in re.findall(r"[A-Za-z_][\w$#]*", re.sub(r"'[^']*'", "", text))
+#|                if w.upper() not in sql3.KEYWORDS]
+#|
+#|    def _exists(self, trail, site, body):
+#|        """EXISTS(가구원 행 ∧ φ)의 T 조건(§9.6): 관계·구성원 정의는 주체로 흡수, 남은 업무 술어가 하나면 양화 술어,
+#|        관계만 있으면 존재 술어, 그 밖은 묶음 opaque. 신청자 결속·결속 규칙을 정하지 못하면 None(위치 원자)."""
+#|        info = self._subquery(body)
+#|        if info is None or not info["bound"]:
+#|            return None
+#|        if info["table"] not in self.members:
+#|            return self._exists_own(trail, site, info)
+#|        role = self._member_role(info)
+#|        if role is None:
+#|            return None
+#|        subj, rrole = role
+#|        rest = " AND ".join(info["rest"])
+#|        text = "EXISTS(" + (rest or "*") + ")"
+#|        if not self._member_def_ok(info):
+#|            return Atom("unknown", text, self._row_origin(site, self._cols(rest), rrole, info["member"]), side="code",
+#|                        reason="구성원 정의 다름")
+#|        if not info["rest"]:
+#|            return TRUE if subj in ("self", "any") else Exists(rrole)
+#|        res = self._member_resolver(trail, site, subj, lambda t: self._row_origin(site, self._cols(t), rrole))
+#|        c = sql3.filter_cond(rest, res)
+#|        if subj == "self" or (isinstance(c, Pred) and c.subject == subj):
+#|            return c
+#|        return Atom("unknown", text, self._row_origin(site, self._cols(rest), rrole), side="code")
+#|
+#|    def _exists_own(self, trail, site, info):
+#|        """EXISTS(신청자 행 ∧ φ)(가구원 테이블 아님, §9.6): 키가 모두 정해지면 그 행의 술어(row), 키가 빠지면 신청자의 여러
+#|        키 행을 도는 ∃ 읽기(exists). 읽기의 키·방식은 효과 기록(read_meta)으로 넘겨 상태 읽기가 쓴다(§9.7). 코드·참거짓이
+#|        아닌 용어를 키가 빠진 행에서 읽으면 한 값이 아니므로 행 미결정 원자다."""
+#|        table = info["table"]
+#|        if not info["rest"]:
+#|            return None
+#|        keys = {}
+#|        for tid in sorted(self._key_terms(table)):
+#|            col = next((c for c in info["keys"] if self.gloss.term_of(c) == tid), None)
+#|            if col is None:
+#|                keys[tid] = None
+#|                continue
+#|            v = self._sql_value(trail, info["keys"][col])
+#|            keys[tid], _ = self._key_vals(v, trail, info["keys"][col])
+#|        info["rest"] = [q for q in info["rest"] if not any(re.fullmatch(rf"{re.escape(c)}\s*=.*", q, re.I | re.S)
+#|                                                           for c in info["keys"]
+#|                                                           if self.gloss.term_of(c) in keys)]
+#|        rest = " AND ".join(info["rest"])
+#|        mode = "row" if all(v is not None for v in keys.values()) else "exists"
+#|        c = sql3.filter_cond(rest, self._resolver(trail, site, self.keys)) if rest else TRUE
+#|        preds = list(_walk_preds(c))
+#|        if mode == "exists" and (list(_walk_atoms(c)) or any(self._domain(p.term) not in DECIDE_DOMAINS for p in preds)):
+#|            return Atom("unknown", f"EXISTS({rest})", self._row_origin(site, self._cols(rest), "self",
+#|                                                                     [f"{k} 조건 없음" for k, v in keys.items() if v is None]),
+#|                        side="code", reason="행 미결정")
+#|        if self._meta_sink is not None:
+#|            for p in preds:
+#|                self._meta_sink[canon_json(cond_to_json(p))] = {"keys": {k: v for k, v in keys.items()}, "mode": mode,
+#|                                                               "table": table}
+#|        self.ledger.append({"kind": "exists_read", "at": site, "table": table, "mode": mode,
+#|                            "missing_keys": sorted(k for k, v in keys.items() if v is None)})
+#|        return c
+#|
+#|    def _scalar(self, trail, site, body, op, rhs):
+#|        """`(SELECT 열 FROM …) op 값`: 행 하나가 정해지면(본인 행·1인 관계·모든 키 같음) 그 행의 술어, 아니면 행 미결정 원자."""
+#|        info = self._subquery(body)
+#|        if info is None or not re.fullmatch(r"[\w$#]+", info["sel"]):
+#|            return None
+#|        col = info["sel"]
+#|        text = f"({col}) {op} {rhs}"
+#|        sel = info["rownum"] + info["rest"]
+#|        if info["table"] in self.members and info["bound"]:
+#|            role = self._member_role(info)
+#|            if role is None:
+#|                return None
+#|            subj, rrole = role
+#|            if not self._member_def_ok(info):
+#|                return Atom("unknown", text, self._row_origin(site, [col], rrole, info["member"]), side="code",
+#|                            reason="구성원 정의 다름")
+#|            mt = self.members[info["table"]]
+#|            single = subj == "self" or rrole.split(":", 1)[1] in {str(x) for x in mt.get("single") or ()}
+#|            if single and not info["rest"]:
+#|                res = self._member_resolver(trail, site, subj, lambda t: self._row_origin(site, self._cols(t), rrole))
+#|                return sql3.filter_cond(f"{col} {op} {rhs}", res)
+#|            return Atom("unknown", text, self._row_origin(site, [col], rrole, sel), side="code", reason="행 미결정")
+#|        return self._lookup_atom(info, site, text, [col], sel)
+#|
+#|    def _lookup_atom(self, info, site, text, cols, sel):
+#|        """한 값 읽기(기준 테이블 등): 테이블 키가 모두 같음 조건으로 정해지지 않으면 행 미결정 원자."""
+#|        spec = self.tables.get(info["table"]) or {}
+#|        keys = [k for k in spec.get("keys") or () if norm_name(k) not in self.keys or not info["bound"]]
+#|        pinned = bool(spec.get("keys")) and not info["rownum"] and all(k in info["keys"] for k in keys)
+#|        select = sel + [f"{k} = {v}" for k, v in sorted(info["keys"].items())]
+#|        return Atom("unknown", text, self._row_origin(site, cols, "self" if info["bound"] else "lookup", select),
+#|                    side="code", reason=None if pinned else "행 미결정")
 #|
 #|    def _test_cond(self, trail, test, polarity, where) -> Cond:
 #|        def name(key):
@@ -18823,7 +19060,12 @@ if __name__ == "__main__":
 #|            if table is None:
 #|                raise Unsupported(f"{kind.upper()} 모양({trail.stmt})")
 #|            spec = self.tables.get(table) or {}
-#|            parts, keys, korig, cur, cfilter = self._where(trail, where, site, table)
+#|            self._meta_sink = {}
+#|            try:
+#|                parts, keys, korig, cur, cfilter = self._where(trail, where, site, table)
+#|                meta, self._meta_sink = self._meta_sink, None
+#|            finally:
+#|                self._meta_sink = None
 #|            vals = []
 #|            for col, val in sets:
 #|                c = col.split(".")[-1].upper()
@@ -18857,7 +19099,8 @@ if __name__ == "__main__":
 #|            elif cur is None:
 #|                cur = "all_by_key" if self._cur_col(table) else "none"
 #|            out.append({"conds": list(trail.conds) + tc, "parts": parts, "keys": keys, "key_origins": korig,
-#|                        "current": cur, "current_filter": cfilter, "vals": vals, "kind": kind, "table": table})
+#|                        "current": cur, "current_filter": cfilter, "vals": vals, "kind": kind, "table": table,
+#|                        "read_meta": meta})
 #|        return out
 #|
 #|    # ---------------------------------------------------------------- 행 선택(키·현재 행, §9.7)
@@ -18913,6 +19156,13 @@ if __name__ == "__main__":
 #|        res = self._resolver(trail, site, self.keys)
 #|        kterms = self._key_terms(table) if table else set()
 #|        for part in _split_and(where):
+#|            sq = re.fullmatch(r"\(\s*(SELECT\b.+)\)\s*(=|<>|!=|<=|>=|<|>)\s*(.+)", part.strip(), re.S | re.I)
+#|            if sq:
+#|                c = self._scalar(trail, site, sq.group(1), sq.group(2), sq.group(3).strip())
+#|                if c is not None:
+#|                    ts = {x.term for x in _walk_preds(c)}
+#|                    parts.append((next(iter(ts)) if len(ts) == 1 else None, c))
+#|                    continue
 #|            m = re.fullmatch(r"([\w.]+)\s*(=|<>|!=|<=|>=|<|>)\s*(.+)", part.strip(), re.S)
 #|            col = m.group(1).split(".")[-1] if m else None
 #|            tid = self.gloss.term_of(col) if col else None
@@ -19182,12 +19432,17 @@ if __name__ == "__main__":
 #|                for p in _walk_preds(cond_from_json(rule["when"])):
 #|                    if p.term not in state:
 #|                        continue
-#|                    of_path = r.get("path") if p.term == r["term"] else None
-#|                    keys = r["keys"] or None
-#|                    cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
-#|                    k = canon_json([cond_to_json(p), keys, cur, of_path])
-#|                    g = groups.setdefault(k, {"pred": p, "keys": keys, "current": cur, "of_path": of_path,
-#|                                              "column": self._col_of(p.term, r["table"]), "rules": []})
+#|                    meta = (r.get("read_meta") or {}).get(canon_json(cond_to_json(p)))
+#|                    if meta is not None:                     # 다른 테이블의 EXISTS 읽기(§9.6)
+#|                        of_path, keys, cur, mode, table = None, meta["keys"] or None, None, meta["mode"], meta["table"]
+#|                    else:
+#|                        of_path = r.get("path") if p.term == r["term"] else None
+#|                        keys = r["keys"] or None
+#|                        cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
+#|                        mode, table = "row", r["table"]
+#|                    k = canon_json([cond_to_json(p), keys, cur, of_path, mode])
+#|                    g = groups.setdefault(k, {"pred": p, "keys": keys, "current": cur, "of_path": of_path, "mode": mode,
+#|                                              "column": self._col_of(p.term, table), "rules": []})
 #|                    if rid not in g["rules"]:
 #|                        g["rules"].append(rid)
 #|        out = []
@@ -19203,6 +19458,8 @@ if __name__ == "__main__":
 #|                d["current"] = g["current"]
 #|            if g["of_path"]:
 #|                d["of_path"] = g["of_path"]
+#|            if g["mode"] != "row":
+#|                d["mode"], d["members"] = g["mode"], False
 #|            out.append(d)
 #|        return out
 #|
@@ -19220,10 +19477,19 @@ if __name__ == "__main__":
 #|        base_cond = conj(*r["conds"], *(c for _, c in r["parts"]))
 #|        if v.kind == "lit" and v.value is None:
 #|            return []                                        # NULL 쓰기는 결정 값이 아니다(상태 경로로만)
-#|        if v.kind == "unknown":
+#|        if v.kind == "read" and dom not in DECIDE_DOMAINS:
+#|            eff = {"type": "assign", "term": tid, "value": cond_to_json(v.value)}
+#|            when, prem = self._split_premises(base_cond)
+#|            rule = {"side": "code", "kind": "CALCULATION", "role": "SET", "when": cond_to_json(when), "then": [eff],
+#|                    "context": dict(r["ctx"]), "entry": r["entry"]}
+#|            if prem:
+#|                rule["premises"] = prem
+#|            self.stats["effects"] += 1
+#|            return [rule]
+#|        if v.kind in ("unknown", "read"):
 #|            self.stats["unresolved_writes"] += 1
 #|            self.ledger.append({"kind": "unresolved_value", "entry": r["entry"], "stmt": r["stmt"],
-#|                                "column": r["col"], "reason": v.reason})
+#|                                "column": r["col"], "reason": v.reason or "DB 읽기 값"})
 #|            return []
 #|        outs = []
 #|        if v.kind == "choice":
@@ -19409,10 +19675,14 @@ if __name__ == "__main__":
 #|    grules = [dict(r, side="guide", id=r.get("id") or f"guide.{i}") for i, r in enumerate(data.get("guide") or (), 1)]
 #|    pairs = []
 #|    for a in data.get("alignment") or ():
-#|        # 짝 경로: 그 값을 상수·DEFAULT로 쓰는 경로. 선택·식 값이나 키 출처 미상(원자가 붙는 경로)은 짝에 넣지 않는다(§10.1)
+#|        # 짝 경로: 그 값을 상수·DEFAULT로 쓰는 경로. 선택·식 값이나 키 출처 미상(원자가 붙는 경로)은 짝에 넣지 않는다(§10.1).
+#|        # 지침 효과가 사업을 정하면 다른 사업의 쓰기 경로는 그 지침 효과의 구현이 아니다.
+#|        progs = {(r.get("context") or {}).get("program") for r in grules
+#|                 if any(e.get("term") == a["guide"]["term"] for e in r.get("then") or ())}
+#|        progs.discard(None)
 #|        ps = [p["id"] for p in paths if p["effect"]["term"] == a["code"]["term"]
 #|              and a["code"].get("value") in (p["effect"]["values"] or ()) and p.get("via") in ("const", "default")
-#|              and not p.get("key_origins")]
+#|              and not p.get("key_origins") and (not progs or (p.get("context") or {}).get("program") in progs)]
 #|        pairs.append({"guide": a["guide"], "code": dict(a["code"], paths=ps)})
 #|    for p in paths:
 #|        p.pop("effect", None)
@@ -19420,7 +19690,13 @@ if __name__ == "__main__":
 #|              "reads": reads, "pairs": pairs}
 #|    for k in ("align", "config", "checks"):
 #|        if data.get(k) is not None:
-#|            bundle[k] = data[k]
+#|            bundle[k] = copy.deepcopy(data[k])
+#|    # 1인 관계(배우자 등)는 프로필의 가구원 테이블 값이다(§6 실현 확인의 가구원 수 한정)
+#|    singles = sorted({f"rel:{x}" for m in (profile.get("row_binding") or {}).get("member_tables") or ()
+#|                      for x in m.get("single") or ()})
+#|    if singles:
+#|        cfg = bundle.setdefault("config", {})
+#|        cfg["single_rels"] = sorted(set(cfg.get("single_rels") or ()) | set(singles))
 #|    return bundle, {"code": cs.stats, "ledger": cs.ledger}
 #|
 #|
@@ -106475,7 +106751,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/081.json 807e2e03004f141344ff14fa67d751578c6e88ae92ae617f67abb233fbdb8700
+#@FILE tests/corpus/cases/081.json 8f54d115ee9f03e5958d34aca8a89ba6040f80100f85490972fe57c735f84897
 #|{
 #| "id": 81,
 #| "spec": "지침 \"신청자 본인이 만 65세 이상인 경우에 한하여 지급\"(GRANT·REQUIRE, L = U), 코드 `FROM HHLD_MBR B WHERE … FN_AGE(B.BRDT) >= 65`(가구원 아무나)(넓음이 정답, 일치면 실패)",
@@ -106599,8 +106875,187 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-1",
+#|    "glossary": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int",
+#|      "physical": [
+#|       "AGE"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ],
+#|      "physical": [
+#|       "PAY_YN"
+#|      ],
+#|      "meanings": {
+#|       "Y": "지급",
+#|       "N": "미지급",
+#|       "H": "보류"
+#|      }
+#|     }
+#|    ],
+#|    "profile": {
+#|     "map_getters": [
+#|      "get",
+#|      "getString",
+#|      "getInt",
+#|      "getValue"
+#|     ],
+#|     "value_preserving_calls": [
+#|      "Integer.parseInt",
+#|      "String.valueOf",
+#|      "Double.parseDouble"
+#|     ],
+#|     "row_binding": {
+#|      "applicant_keys": [
+#|       "APPL_ID"
+#|      ],
+#|      "member_tables": [
+#|       {
+#|        "table": "HH_MEMBER",
+#|        "relation": "REL_CD",
+#|        "self_codes": [
+#|         "0"
+#|        ],
+#|        "membership": [
+#|         "DEL_YN = 'N'"
+#|        ],
+#|        "relations": {
+#|         "1": "spouse",
+#|         "3": "child"
+#|        },
+#|        "single": [
+#|         "spouse"
+#|        ]
+#|       }
+#|      ]
+#|     },
+#|     "menu": {
+#|      "ui/ElderPay.clx": {
+#|       "stage": "DECIDE",
+#|       "program": "T:PRG"
+#|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
+#|     }
+#|    },
+#|    "code": {
+#|     "files": {
+#|      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND EXISTS (SELECT 1 FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.DEL_YN = 'N' AND M.AGE &gt;= 65)\n  </update>\n</mapper>\n"
+#|     }
+#|    },
+#|    "guide": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     }
+#|    ],
+#|    "alignment": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "넓음",
+#|     "counterexample": {
+#|      "what": "넓음",
+#|      "entry": "event:main:ui/ElderPay#btnRun.click",
+#|      "members": 2
+#|     }
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -106852,7 +107307,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/084.json 70c3de1f9ec7c5443d75b216e5b958c45b99cd10a2278cf08ab20e4bb14a8f00
+#@FILE tests/corpus/cases/084.json c9ac442d398b7c659b2496463892211d75bc6e542c2e16a60ff244d3cbe9074c
 #|{
 #| "id": 84,
 #| "spec": "81의 지침, 코드 `if (A.FLAG = 'Y') 나이 ≥ 65 → 지급; else if (B.FLAG <> 'Y') 나이 ≥ 65 → 지급`(A는 본인 행, B는 배우자 행)(서로 다른 원자, 판단 불가가 정답, 일치 증명이면 실패)",
@@ -107032,8 +107487,185 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-1",
+#|    "glossary": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int",
+#|      "physical": [
+#|       "AGE"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ],
+#|      "physical": [
+#|       "PAY_YN"
+#|      ],
+#|      "meanings": {
+#|       "Y": "지급",
+#|       "N": "미지급",
+#|       "H": "보류"
+#|      }
+#|     }
+#|    ],
+#|    "profile": {
+#|     "map_getters": [
+#|      "get",
+#|      "getString",
+#|      "getInt",
+#|      "getValue"
+#|     ],
+#|     "value_preserving_calls": [
+#|      "Integer.parseInt",
+#|      "String.valueOf",
+#|      "Double.parseDouble"
+#|     ],
+#|     "row_binding": {
+#|      "applicant_keys": [
+#|       "APPL_ID"
+#|      ],
+#|      "member_tables": [
+#|       {
+#|        "table": "HH_MEMBER",
+#|        "relation": "REL_CD",
+#|        "self_codes": [
+#|         "0"
+#|        ],
+#|        "membership": [
+#|         "DEL_YN = 'N'"
+#|        ],
+#|        "relations": {
+#|         "1": "spouse",
+#|         "3": "child"
+#|        },
+#|        "single": [
+#|         "spouse"
+#|        ]
+#|       }
+#|      ]
+#|     },
+#|     "menu": {
+#|      "ui/ElderPay.clx": {
+#|       "stage": "DECIDE",
+#|       "program": "T:PRG"
+#|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
+#|     }
+#|    },
+#|    "code": {
+#|     "files": {
+#|      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND AGE &gt;= 65 AND (EXISTS (SELECT 1 FROM HH_MEMBER A WHERE A.APPL_ID = ELDER_APPL.APPL_ID AND A.DEL_YN = 'N' AND A.REL_CD = '0' AND A.FLAG = 'Y') OR NOT EXISTS (SELECT 1 FROM HH_MEMBER B WHERE B.APPL_ID = ELDER_APPL.APPL_ID AND B.DEL_YN = 'N' AND B.REL_CD = '1' AND B.FLAG = 'Y'))\n  </update>\n</mapper>\n"
+#|     }
+#|    },
+#|    "guide": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     }
+#|    ],
+#|    "alignment": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "미분류 조건 의존"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -119961,7 +120593,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/100.json bb8330a8e742a6e730fac7f3c65a7683fa54c7b1153607cc978c5153ee2a430f
+#@FILE tests/corpus/cases/100.json 916c715e432fac6bc9f32d5fdc8f00f660655f5ae10227145be49b1c77653b66
 #|{
 #| "id": 100,
 #| "spec": "지침 \"18세 미만 자녀가 있는 가구에 한하여 지급\", 코드 EXISTS(관계 = 자녀 ∧ 나이 < 18)(관계 부분집합 양화로 일치가 정답)",
@@ -120080,12 +120712,186 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-1",
+#|    "glossary": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int",
+#|      "physical": [
+#|       "AGE"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ],
+#|      "physical": [
+#|       "PAY_YN"
+#|      ],
+#|      "meanings": {
+#|       "Y": "지급",
+#|       "N": "미지급",
+#|       "H": "보류"
+#|      }
+#|     }
+#|    ],
+#|    "profile": {
+#|     "map_getters": [
+#|      "get",
+#|      "getString",
+#|      "getInt",
+#|      "getValue"
+#|     ],
+#|     "value_preserving_calls": [
+#|      "Integer.parseInt",
+#|      "String.valueOf",
+#|      "Double.parseDouble"
+#|     ],
+#|     "row_binding": {
+#|      "applicant_keys": [
+#|       "APPL_ID"
+#|      ],
+#|      "member_tables": [
+#|       {
+#|        "table": "HH_MEMBER",
+#|        "relation": "REL_CD",
+#|        "self_codes": [
+#|         "0"
+#|        ],
+#|        "membership": [
+#|         "DEL_YN = 'N'"
+#|        ],
+#|        "relations": {
+#|         "1": "spouse",
+#|         "3": "child"
+#|        },
+#|        "single": [
+#|         "spouse"
+#|        ]
+#|       }
+#|      ]
+#|     },
+#|     "menu": {
+#|      "ui/ElderPay.clx": {
+#|       "stage": "DECIDE",
+#|       "program": "T:PRG"
+#|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
+#|     }
+#|    },
+#|    "code": {
+#|     "files": {
+#|      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND EXISTS (SELECT 1 FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.DEL_YN = 'N' AND M.REL_CD = '3' AND M.AGE &lt; 18)\n  </update>\n</mapper>\n"
+#|     }
+#|    },
+#|    "guide": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "any:rel:child",
+#|       "op": "<",
+#|       "value": 18
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "any:rel:child",
+#|       "op": "<",
+#|       "value": 18
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     }
+#|    ],
+#|    "alignment": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "일치"
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/101.json 5a1ee6659010125b1348c84f7fc3c0c83888cb3f03e05ab6606e508c06dad7fb
+#@FILE tests/corpus/cases/101.json b777bc7849d138975eaabc017c3adab6858e7a504b451210cea35cff27ef089d
 #|{
 #| "id": 101,
 #| "spec": "100의 지침, 코드는 자녀 관계 행 중 첫 행만 읽어 나이 < 18을 검사(그 술어는 opaque, 판단 불가가 정답, 일치면 실패)",
@@ -120217,8 +121023,186 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-1",
+#|    "glossary": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int",
+#|      "physical": [
+#|       "AGE"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ],
+#|      "physical": [
+#|       "PAY_YN"
+#|      ],
+#|      "meanings": {
+#|       "Y": "지급",
+#|       "N": "미지급",
+#|       "H": "보류"
+#|      }
+#|     }
+#|    ],
+#|    "profile": {
+#|     "map_getters": [
+#|      "get",
+#|      "getString",
+#|      "getInt",
+#|      "getValue"
+#|     ],
+#|     "value_preserving_calls": [
+#|      "Integer.parseInt",
+#|      "String.valueOf",
+#|      "Double.parseDouble"
+#|     ],
+#|     "row_binding": {
+#|      "applicant_keys": [
+#|       "APPL_ID"
+#|      ],
+#|      "member_tables": [
+#|       {
+#|        "table": "HH_MEMBER",
+#|        "relation": "REL_CD",
+#|        "self_codes": [
+#|         "0"
+#|        ],
+#|        "membership": [
+#|         "DEL_YN = 'N'"
+#|        ],
+#|        "relations": {
+#|         "1": "spouse",
+#|         "3": "child"
+#|        },
+#|        "single": [
+#|         "spouse"
+#|        ]
+#|       }
+#|      ]
+#|     },
+#|     "menu": {
+#|      "ui/ElderPay.clx": {
+#|       "stage": "DECIDE",
+#|       "program": "T:PRG"
+#|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
+#|     }
+#|    },
+#|    "code": {
+#|     "files": {
+#|      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND (SELECT M.AGE FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.DEL_YN = 'N' AND M.REL_CD = '3' AND ROWNUM = 1) &lt; 18\n  </update>\n</mapper>\n"
+#|     }
+#|    },
+#|    "guide": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "any:rel:child",
+#|       "op": "<",
+#|       "value": 18
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "any:rel:child",
+#|       "op": "<",
+#|       "value": 18
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     }
+#|    ],
+#|    "alignment": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "미분류 조건 의존",
+#|      "행 미결정"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -121896,7 +122880,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/108.json 671c3c370507eb3ca84b3f72fd8bcbe809a96e866942df24ed297650420fabdf
+#@FILE tests/corpus/cases/108.json 559811797deb8477455acea09f0468578d071dc32851095f9d024bed5df51f14
 #|{
 #| "id": 108,
 #| "spec": "지침 \"65세 이상 배우자가 없는 가구에 한하여 지급\", 코드 A `JOIN 가구원 S ON S.관계 = 배우자 WHERE 나이(S) < 65`, 코드 B `NOT EXISTS(배우자 ∧ 나이 ≥ 65)`(A는 배우자 없는 가구를 빠뜨려 좁음, B는 일치, A·B는 합치지 않음이 정답)",
@@ -122274,8 +123258,384 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "code-1",
+#|     "glossary": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int",
+#|       "physical": [
+#|        "AGE"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ],
+#|       "physical": [
+#|        "PAY_YN"
+#|       ],
+#|       "meanings": {
+#|        "Y": "지급",
+#|        "N": "미지급",
+#|        "H": "보류"
+#|       }
+#|      }
+#|     ],
+#|     "profile": {
+#|      "map_getters": [
+#|       "get",
+#|       "getString",
+#|       "getInt",
+#|       "getValue"
+#|      ],
+#|      "value_preserving_calls": [
+#|       "Integer.parseInt",
+#|       "String.valueOf",
+#|       "Double.parseDouble"
+#|      ],
+#|      "row_binding": {
+#|       "applicant_keys": [
+#|        "APPL_ID"
+#|       ],
+#|       "member_tables": [
+#|        {
+#|         "table": "HH_MEMBER",
+#|         "relation": "REL_CD",
+#|         "self_codes": [
+#|          "0"
+#|         ],
+#|         "membership": [
+#|          "DEL_YN = 'N'"
+#|         ],
+#|         "relations": {
+#|          "1": "spouse",
+#|          "3": "child"
+#|         },
+#|         "single": [
+#|          "spouse"
+#|         ]
+#|        }
+#|       ]
+#|      },
+#|      "menu": {
+#|       "ui/ElderPay.clx": {
+#|        "stage": "DECIDE",
+#|        "program": "T:PRG"
+#|       }
+#|      },
+#|      "mybatis": {
+#|       "dao_methods": [
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectOne",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectList",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "insert",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "update",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "delete",
+#|         "arg": 0
+#|        }
+#|       ]
+#|      }
+#|     },
+#|     "code": {
+#|      "files": {
+#|       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|       "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|       "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND EXISTS (SELECT 1 FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.DEL_YN = 'N' AND M.REL_CD = '1' AND M.AGE &lt; 65)\n  </update>\n</mapper>\n"
+#|      }
+#|     },
+#|     "guide": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "not": {
+#|         "term": "T:AGE",
+#|         "subject": "any:rel:spouse",
+#|         "op": ">=",
+#|         "value": 65
+#|        }
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "not": {
+#|         "term": "T:AGE",
+#|         "subject": "any:rel:spouse",
+#|         "op": ">=",
+#|         "value": 65
+#|        }
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      }
+#|     ],
+#|     "alignment": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      }
+#|     ],
+#|     "config": {
+#|      "single_rels": [
+#|       "rel:spouse"
+#|      ]
+#|     }
+#|    },
+#|    {
+#|     "format": "code-1",
+#|     "glossary": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int",
+#|       "physical": [
+#|        "AGE"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ],
+#|       "physical": [
+#|        "PAY_YN"
+#|       ],
+#|       "meanings": {
+#|        "Y": "지급",
+#|        "N": "미지급",
+#|        "H": "보류"
+#|       }
+#|      }
+#|     ],
+#|     "profile": {
+#|      "map_getters": [
+#|       "get",
+#|       "getString",
+#|       "getInt",
+#|       "getValue"
+#|      ],
+#|      "value_preserving_calls": [
+#|       "Integer.parseInt",
+#|       "String.valueOf",
+#|       "Double.parseDouble"
+#|      ],
+#|      "row_binding": {
+#|       "applicant_keys": [
+#|        "APPL_ID"
+#|       ],
+#|       "member_tables": [
+#|        {
+#|         "table": "HH_MEMBER",
+#|         "relation": "REL_CD",
+#|         "self_codes": [
+#|          "0"
+#|         ],
+#|         "membership": [
+#|          "DEL_YN = 'N'"
+#|         ],
+#|         "relations": {
+#|          "1": "spouse",
+#|          "3": "child"
+#|         },
+#|         "single": [
+#|          "spouse"
+#|         ]
+#|        }
+#|       ]
+#|      },
+#|      "menu": {
+#|       "ui/ElderPay.clx": {
+#|        "stage": "DECIDE",
+#|        "program": "T:PRG"
+#|       }
+#|      },
+#|      "mybatis": {
+#|       "dao_methods": [
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectOne",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectList",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "insert",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "update",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "delete",
+#|         "arg": 0
+#|        }
+#|       ]
+#|      }
+#|     },
+#|     "code": {
+#|      "files": {
+#|       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|       "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|       "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND NOT EXISTS (SELECT 1 FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.DEL_YN = 'N' AND M.REL_CD = '1' AND M.AGE &gt;= 65)\n  </update>\n</mapper>\n"
+#|      }
+#|     },
+#|     "guide": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "not": {
+#|         "term": "T:AGE",
+#|         "subject": "any:rel:spouse",
+#|         "op": ">=",
+#|         "value": 65
+#|        }
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "not": {
+#|         "term": "T:AGE",
+#|         "subject": "any:rel:spouse",
+#|         "op": ">=",
+#|         "value": 65
+#|        }
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      }
+#|     ],
+#|     "alignment": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      }
+#|     ],
+#|     "config": {
+#|      "single_rels": [
+#|       "rel:spouse"
+#|      ]
+#|     }
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "좁음",
+#|      "counterexample": {
+#|       "what": "좁음",
+#|       "members": 1
+#|      }
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치"
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -122912,7 +124272,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/112.json 62495530ec1ef0fc1c62481bf2cad2b8101c9f09cf876c53f15267af8fa287f2
+#@FILE tests/corpus/cases/112.json 5eb50d390306695323ab84b166c1495acabc9794a4f793a150857b30f6b73043
 #|{
 #| "id": 112,
 #| "spec": "코드 EXISTS(가구원 ∧ 나이 ≥ 65)에 프로필의 구성원 정의(탈퇴 여부 = 'N')가 없음(판단 불가(구성원 정의 다름)가 정답, 일치면 실패, 구성원 조건이 있는 코드와 합치지 않음)",
@@ -123170,8 +124530,186 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-1",
+#|    "glossary": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int",
+#|      "physical": [
+#|       "AGE"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ],
+#|      "physical": [
+#|       "PAY_YN"
+#|      ],
+#|      "meanings": {
+#|       "Y": "지급",
+#|       "N": "미지급",
+#|       "H": "보류"
+#|      }
+#|     }
+#|    ],
+#|    "profile": {
+#|     "map_getters": [
+#|      "get",
+#|      "getString",
+#|      "getInt",
+#|      "getValue"
+#|     ],
+#|     "value_preserving_calls": [
+#|      "Integer.parseInt",
+#|      "String.valueOf",
+#|      "Double.parseDouble"
+#|     ],
+#|     "row_binding": {
+#|      "applicant_keys": [
+#|       "APPL_ID"
+#|      ],
+#|      "member_tables": [
+#|       {
+#|        "table": "HH_MEMBER",
+#|        "relation": "REL_CD",
+#|        "self_codes": [
+#|         "0"
+#|        ],
+#|        "membership": [
+#|         "DEL_YN = 'N'"
+#|        ],
+#|        "relations": {
+#|         "1": "spouse",
+#|         "3": "child"
+#|        },
+#|        "single": [
+#|         "spouse"
+#|        ]
+#|       }
+#|      ]
+#|     },
+#|     "menu": {
+#|      "ui/ElderPay.clx": {
+#|       "stage": "DECIDE",
+#|       "program": "T:PRG"
+#|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
+#|     }
+#|    },
+#|    "code": {
+#|     "files": {
+#|      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND EXISTS (SELECT 1 FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.AGE &gt;= 65)\n  </update>\n</mapper>\n"
+#|     }
+#|    },
+#|    "guide": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "any",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "any",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     }
+#|    ],
+#|    "alignment": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      }
+#|     }
+#|    ]
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "미분류 조건 의존",
+#|      "구성원 정의 다름"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -123334,7 +124872,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/114.json 32c17e68ef75afbdb33420971d265683ed59c3f8450b1445d4b07a2cdd5e2a43
+#@FILE tests/corpus/cases/114.json 9fa70fbe1e098c17287d9fb5e35d1e27babaf4e7be9434a2fec7728d1bc69974
 #|{
 #| "id": 114,
 #| "spec": "기준 테이블을 연도 조건 없이 selectOne으로 읽어 금액 산정(값이 opaque, 판단 불가(행 미결정)가 정답, 올해 값으로 펼쳐 일치면 실패)",
@@ -123545,8 +125083,243 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-1",
+#|    "glossary": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int",
+#|      "physical": [
+#|       "AGE"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ],
+#|      "physical": [
+#|       "PAY_YN"
+#|      ],
+#|      "meanings": {
+#|       "Y": "지급",
+#|       "N": "미지급",
+#|       "H": "보류"
+#|      }
+#|     },
+#|     {
+#|      "id": "T:AMT",
+#|      "domain": "money",
+#|      "physical": [
+#|       "PAY_AMT"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:BASE",
+#|      "domain": "money",
+#|      "physical": [
+#|       "BASE_AMT"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:SIZE",
+#|      "domain": "int",
+#|      "default_subject": "household",
+#|      "physical": [
+#|       "HH_SIZE"
+#|      ]
+#|     }
+#|    ],
+#|    "profile": {
+#|     "map_getters": [
+#|      "get",
+#|      "getString",
+#|      "getInt",
+#|      "getValue"
+#|     ],
+#|     "value_preserving_calls": [
+#|      "Integer.parseInt",
+#|      "String.valueOf",
+#|      "Double.parseDouble"
+#|     ],
+#|     "row_binding": {
+#|      "applicant_keys": [
+#|       "APPL_ID"
+#|      ]
+#|     },
+#|     "menu": {
+#|      "ui/ElderPay.clx": {
+#|       "stage": "PAY",
+#|       "program": "T:PRG"
+#|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
+#|     }
+#|    },
+#|    "code": {
+#|     "files": {
+#|      "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n    <cl:column name=\"hhSize\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/pay.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/pay.do\")\n    public void pay(Map<String, Object> param) {\n        service.pay(param);\n    }\n}\n",
+#|      "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void pay(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        int hhSize = Integer.parseInt(String.valueOf(param.get(\"hhSize\")));\n        if (age >= 65) {\n            commonDao.update(\"Pay.decide\", param);\n            if (hhSize == 1) {\n                Object amt = commonDao.selectOne(\"Base.amt\", param);\n                param.put(\"amt\", amt);\n                commonDao.update(\"Pay.amt\", param);\n            }\n        }\n    }\n}\n",
+#|      "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId}\n  </update>\n  <update id=\"amt\">\n    UPDATE ELDER_APPL SET PAY_AMT = #{amt} WHERE APPL_ID = #{applId}\n  </update>\n</mapper>\n",
+#|      "mappers/Base.xml": "<mapper namespace=\"Base\">\n  <select id=\"amt\">\n    SELECT BASE_AMT FROM BASE_TBL WHERE HH_SIZE = #{hhSize}\n  </select>\n</mapper>\n"
+#|     }
+#|    },
+#|    "guide": [
+#|     {
+#|      "id": "g",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "g_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      }
+#|     },
+#|     {
+#|      "id": "a",
+#|      "side": "guide",
+#|      "kind": "CALCULATION",
+#|      "role": "SET",
+#|      "when": {
+#|       "term": "T:SIZE",
+#|       "subject": "household",
+#|       "op": "=",
+#|       "value": 1
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "assign",
+#|        "term": "T:AMT",
+#|        "value": 820556
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "PAY"
+#|      },
+#|      "depends_on": {
+#|       "term": "T:PAY",
+#|       "kind": "ELIGIBILITY"
+#|      }
+#|     }
+#|    ],
+#|    "alignment": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      }
+#|     }
+#|    ],
+#|    "db": {
+#|     "tables": [
+#|      {
+#|       "table": "BASE_TBL",
+#|       "keys": [
+#|        "BASE_YEAR",
+#|        "HH_SIZE"
+#|       ],
+#|       "columns": [
+#|        {
+#|         "name": "BASE_YEAR"
+#|        },
+#|        {
+#|         "name": "HH_SIZE"
+#|        },
+#|        {
+#|         "name": "BASE_AMT"
+#|        }
+#|       ]
+#|      }
+#|     ]
+#|    }
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:PAY=Y@PAY",
+#|     "verdict": "일치"
+#|    },
+#|    {
+#|     "function": "T:AMT@PAY",
+#|     "verdict": "판단 불가",
+#|     "subtype": [
+#|      "미분류 조건 의존",
+#|      "행 미결정"
+#|     ]
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -123677,7 +125450,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/116.json 74e8e46371e012b2ca454a6ed44740e9f887042867c9f2d5c005bf3e15619a00
+#@FILE tests/corpus/cases/116.json c6d4ce626c9e6cda396d19725e2b2df18833202f238110fda3ebeb394c04d099
 #|{
 #| "id": 116,
 #| "spec": "공유 상태 테이블(사업 코드, 신청자, STAT): 사업 K 조사는 65세 이상이면 (K, '03'), 사업 P2 조사는 18세 이상이면 (P2, '03')을 씀, 지침 K \"조사 적합자에게 지급\"은 K의 '03'과 정렬, 지급 화면 A는 `사업 = 'K' AND STAT = '03'`, 지급 화면 B는 `EXISTS(신청자 행 ∧ STAT = '03')`(사업 조건 없음)(B가 P2 쓰기 경로를 받아 상태 수준이 안 되고 모두 펼쳐 A 일치, B 넓음(반례: 30세 P2 적합자)이 정답, 둘 다 상태 수준 일치면 실패)",
@@ -124031,8 +125804,348 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": {
+#|    "format": "code-1",
+#|    "glossary": [
+#|     {
+#|      "id": "T:AGE",
+#|      "domain": "int",
+#|      "physical": [
+#|       "AGE"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:PAY",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N",
+#|       "H"
+#|      ],
+#|      "physical": [
+#|       "PAY_YN"
+#|      ],
+#|      "meanings": {
+#|       "Y": "지급",
+#|       "N": "미지급",
+#|       "H": "보류"
+#|      }
+#|     },
+#|     {
+#|      "id": "T:STAT",
+#|      "domain": "code",
+#|      "codes": [
+#|       "01",
+#|       "03",
+#|       "09",
+#|       "Y",
+#|       "N"
+#|      ],
+#|      "null": {
+#|       "nullable": true
+#|      },
+#|      "physical": [
+#|       "STAT_CD"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:INV",
+#|      "domain": "code",
+#|      "codes": [
+#|       "Y",
+#|       "N"
+#|      ]
+#|     },
+#|     {
+#|      "id": "T:BIZ",
+#|      "domain": "code",
+#|      "codes": [
+#|       "K",
+#|       "P2"
+#|      ],
+#|      "physical": [
+#|       "BIZ_CD"
+#|      ]
+#|     }
+#|    ],
+#|    "profile": {
+#|     "map_getters": [
+#|      "get",
+#|      "getString",
+#|      "getInt",
+#|      "getValue"
+#|     ],
+#|     "value_preserving_calls": [
+#|      "Integer.parseInt",
+#|      "String.valueOf",
+#|      "Double.parseDouble"
+#|     ],
+#|     "row_binding": {
+#|      "applicant_keys": [
+#|       "APPL_ID"
+#|      ]
+#|     },
+#|     "menu": {
+#|      "ui/InvK.clx": {
+#|       "stage": "INVESTIGATE",
+#|       "program": "T:PRG"
+#|      },
+#|      "ui/InvP.clx": {
+#|       "stage": "INVESTIGATE",
+#|       "program": "T:PRG2"
+#|      },
+#|      "ui/PayA.clx": {
+#|       "stage": "DECIDE",
+#|       "program": "T:PRG"
+#|      },
+#|      "ui/PayB.clx": {
+#|       "stage": "DECIDE",
+#|       "program": "T:PRG"
+#|      }
+#|     },
+#|     "mybatis": {
+#|      "dao_methods": [
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectOne",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "selectList",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "insert",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "update",
+#|        "arg": 0
+#|       },
+#|       {
+#|        "type": "CommonDao",
+#|        "method": "delete",
+#|        "arg": 0
+#|       }
+#|      ]
+#|     },
+#|     "business_keys": [
+#|      "T:BIZ"
+#|     ]
+#|    },
+#|    "code": {
+#|     "files": {
+#|      "ui/InvK.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/invk.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/InvK.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/InvKCtr.java": "public class InvKCtr {\n    private final InvKService service;\n\n    public InvKCtr(InvKService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/invk.do\")\n    public void inv(Map<String, Object> param) {\n        service.inv(param);\n    }\n}\n",
+#|      "server/InvKService.java": "public class InvKService {\n    private final CommonDao commonDao;\n\n    public InvKService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void inv(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        if (age >= 65) {\n            commonDao.update(\"InvK.mark\", param);\n        }\n    }\n}\n",
+#|      "mappers/InvK.xml": "<mapper namespace=\"InvK\">\n  <update id=\"mark\">\n    UPDATE ELDER_STAT SET STAT_CD = '03' WHERE APPL_ID = #{applId} AND BIZ_CD = 'K'\n  </update>\n</mapper>\n",
+#|      "ui/InvP.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/invp.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/InvP.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/InvPCtr.java": "public class InvPCtr {\n    private final InvPService service;\n\n    public InvPCtr(InvPService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/invp.do\")\n    public void inv(Map<String, Object> param) {\n        service.inv(param);\n    }\n}\n",
+#|      "server/InvPService.java": "public class InvPService {\n    private final CommonDao commonDao;\n\n    public InvPService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void inv(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        if (age >= 18) {\n            commonDao.update(\"InvP.mark\", param);\n        }\n    }\n}\n",
+#|      "mappers/InvP.xml": "<mapper namespace=\"InvP\">\n  <update id=\"mark\">\n    UPDATE ELDER_STAT SET STAT_CD = '03' WHERE APPL_ID = #{applId} AND BIZ_CD = 'P2'\n  </update>\n</mapper>\n",
+#|      "ui/PayA.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/paya.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/PayA.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/PayACtr.java": "public class PayACtr {\n    private final PayAService service;\n\n    public PayACtr(PayAService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/paya.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|      "server/PayAService.java": "public class PayAService {\n    private final CommonDao commonDao;\n\n    public PayAService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"PayA.decide\", param);\n    }\n}\n",
+#|      "mappers/PayA.xml": "<mapper namespace=\"PayA\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND EXISTS (SELECT 1 FROM ELDER_STAT S WHERE S.APPL_ID = ELDER_APPL.APPL_ID AND S.BIZ_CD = 'K' AND S.STAT_CD = '03')\n  </update>\n</mapper>\n",
+#|      "ui/PayB.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/payb.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|      "ui/PayB.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|      "server/PayBCtr.java": "public class PayBCtr {\n    private final PayBService service;\n\n    public PayBCtr(PayBService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/payb.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|      "server/PayBService.java": "public class PayBService {\n    private final CommonDao commonDao;\n\n    public PayBService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"PayB.decide\", param);\n    }\n}\n",
+#|      "mappers/PayB.xml": "<mapper namespace=\"PayB\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND EXISTS (SELECT 1 FROM ELDER_STAT S WHERE S.APPL_ID = ELDER_APPL.APPL_ID AND S.STAT_CD = '03')\n  </update>\n</mapper>\n"
+#|     }
+#|    },
+#|    "guide": [
+#|     {
+#|      "id": "gi",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:INV",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "INVESTIGATE"
+#|      }
+#|     },
+#|     {
+#|      "id": "gi_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:AGE",
+#|       "subject": "self",
+#|       "op": ">=",
+#|       "value": 65
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:INV",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "INVESTIGATE"
+#|      }
+#|     },
+#|     {
+#|      "id": "gd",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "GRANT",
+#|      "when": {
+#|       "term": "T:INV",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "Y"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     },
+#|     {
+#|      "id": "gd_r",
+#|      "side": "guide",
+#|      "kind": "ELIGIBILITY",
+#|      "role": "REQUIRE",
+#|      "when": {
+#|       "term": "T:INV",
+#|       "subject": "self",
+#|       "op": "=",
+#|       "value": "Y"
+#|      },
+#|      "then": [
+#|       {
+#|        "type": "decide",
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      ],
+#|      "context": {
+#|       "program": "T:PRG",
+#|       "stage": "DECIDE"
+#|      }
+#|     }
+#|    ],
+#|    "alignment": [
+#|     {
+#|      "guide": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:PAY",
+#|       "value": "Y"
+#|      }
+#|     },
+#|     {
+#|      "guide": {
+#|       "term": "T:INV",
+#|       "value": "Y"
+#|      },
+#|      "code": {
+#|       "term": "T:STAT",
+#|       "value": "03"
+#|      }
+#|     }
+#|    ],
+#|    "db": {
+#|     "tables": [
+#|      {
+#|       "table": "ELDER_STAT",
+#|       "keys": [
+#|        "APPL_ID",
+#|        "BIZ_CD"
+#|       ],
+#|       "columns": [
+#|        {
+#|         "name": "APPL_ID"
+#|        },
+#|        {
+#|         "name": "BIZ_CD"
+#|        },
+#|        {
+#|         "name": "AGE"
+#|        },
+#|        {
+#|         "name": "STAT_CD"
+#|        }
+#|       ]
+#|      },
+#|      {
+#|       "table": "ELDER_APPL",
+#|       "keys": [
+#|        "APPL_ID"
+#|       ],
+#|       "columns": [
+#|        {
+#|         "name": "APPL_ID"
+#|        },
+#|        {
+#|         "name": "AGE"
+#|        },
+#|        {
+#|         "name": "INCOME"
+#|        },
+#|        {
+#|         "name": "STAT_CD"
+#|        },
+#|        {
+#|         "name": "PAY_YN"
+#|        }
+#|       ]
+#|      }
+#|     ]
+#|    }
+#|   },
+#|   "expect": [
+#|    {
+#|     "function": "T:INV=Y@INVESTIGATE",
+#|     "verdict": "일치"
+#|    },
+#|    {
+#|     "function": "T:PAY=Y@DECIDE",
+#|     "verdict": "넓음",
+#|     "warnings": [
+#|      "폐쇄 세계 전제"
+#|     ],
+#|     "counterexample": {
+#|      "what": "넓음",
+#|      "entry": "event:main:ui/PayB#btnRun.click"
+#|     }
+#|    },
+#|    {
+#|     "function": "code:T:STAT=03@INVESTIGATE",
+#|     "verdict": "코드 단독"
+#|    }
+#|   ]
 #|  }
 #| }
 #|}
@@ -127099,7 +129212,7 @@ if __name__ == "__main__":
 #|  }
 #| }
 #|}
-#@FILE tests/corpus/cases/127.json d4a6904170b3de5cb141c1691b28432f5390873616b4363f0902abbd3a86f8b2
+#@FILE tests/corpus/cases/127.json 94649c6fa004978102cb5f8c807541d89769d9addebef4cca13aa1d048e15f3c
 #|{
 #| "id": 127,
 #| "spec": "근로소득은 값 없음 허용·기본값 없음, 지침 \"본인 65세 이상 지급, 본인 근로소득 X 초과는 제외\", 코드 `WHERE 나이 >= 65 AND NOT (근로소득 > X)`(좁음(반례: 본인 70세 근로소득 ⊥)이 정답, NOT의 여집합에 ⊥을 넣어 일치면 실패). 변형: 코드 `NVL(근로소득, 0) <= X`는 일치가 정답",
@@ -127426,8 +129539,434 @@ if __name__ == "__main__":
 #|  },
 #|  "code": {
 #|   "stage": "M4",
-#|   "input": null,
-#|   "expect": null
+#|   "input": [
+#|    {
+#|     "format": "code-1",
+#|     "glossary": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int",
+#|       "physical": [
+#|        "AGE"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ],
+#|       "physical": [
+#|        "PAY_YN"
+#|       ],
+#|       "meanings": {
+#|        "Y": "지급",
+#|        "N": "미지급",
+#|        "H": "보류"
+#|       }
+#|      },
+#|      {
+#|       "id": "T:EARN",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       },
+#|       "physical": [
+#|        "EARN_AMT"
+#|       ]
+#|      }
+#|     ],
+#|     "profile": {
+#|      "map_getters": [
+#|       "get",
+#|       "getString",
+#|       "getInt",
+#|       "getValue"
+#|      ],
+#|      "value_preserving_calls": [
+#|       "Integer.parseInt",
+#|       "String.valueOf",
+#|       "Double.parseDouble"
+#|      ],
+#|      "row_binding": {
+#|       "applicant_keys": [
+#|        "APPL_ID"
+#|       ],
+#|       "member_tables": [
+#|        {
+#|         "table": "HH_MEMBER",
+#|         "relation": "REL_CD",
+#|         "self_codes": [
+#|          "0"
+#|         ],
+#|         "membership": [
+#|          "DEL_YN = 'N'"
+#|         ],
+#|         "relations": {
+#|          "1": "spouse",
+#|          "3": "child"
+#|         },
+#|         "single": [
+#|          "spouse"
+#|         ]
+#|        }
+#|       ]
+#|      },
+#|      "menu": {
+#|       "ui/ElderPay.clx": {
+#|        "stage": "DECIDE",
+#|        "program": "T:PRG"
+#|       }
+#|      },
+#|      "mybatis": {
+#|       "dao_methods": [
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectOne",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectList",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "insert",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "update",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "delete",
+#|         "arg": 0
+#|        }
+#|       ]
+#|      }
+#|     },
+#|     "code": {
+#|      "files": {
+#|       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|       "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|       "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND AGE &gt;= 65 AND NOT (EARN_AMT &gt; 100)\n  </update>\n</mapper>\n"
+#|      }
+#|     },
+#|     "guide": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "x",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "EXCLUDE",
+#|       "when": {
+#|        "term": "T:EARN",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      }
+#|     ],
+#|     "alignment": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      }
+#|     ]
+#|    },
+#|    {
+#|     "format": "code-1",
+#|     "glossary": [
+#|      {
+#|       "id": "T:AGE",
+#|       "domain": "int",
+#|       "physical": [
+#|        "AGE"
+#|       ]
+#|      },
+#|      {
+#|       "id": "T:PAY",
+#|       "domain": "code",
+#|       "codes": [
+#|        "Y",
+#|        "N",
+#|        "H"
+#|       ],
+#|       "physical": [
+#|        "PAY_YN"
+#|       ],
+#|       "meanings": {
+#|        "Y": "지급",
+#|        "N": "미지급",
+#|        "H": "보류"
+#|       }
+#|      },
+#|      {
+#|       "id": "T:EARN",
+#|       "domain": "money",
+#|       "null": {
+#|        "nullable": true
+#|       },
+#|       "physical": [
+#|        "EARN_AMT"
+#|       ]
+#|      }
+#|     ],
+#|     "profile": {
+#|      "map_getters": [
+#|       "get",
+#|       "getString",
+#|       "getInt",
+#|       "getValue"
+#|      ],
+#|      "value_preserving_calls": [
+#|       "Integer.parseInt",
+#|       "String.valueOf",
+#|       "Double.parseDouble"
+#|      ],
+#|      "row_binding": {
+#|       "applicant_keys": [
+#|        "APPL_ID"
+#|       ],
+#|       "member_tables": [
+#|        {
+#|         "table": "HH_MEMBER",
+#|         "relation": "REL_CD",
+#|         "self_codes": [
+#|          "0"
+#|         ],
+#|         "membership": [
+#|          "DEL_YN = 'N'"
+#|         ],
+#|         "relations": {
+#|          "1": "spouse",
+#|          "3": "child"
+#|         },
+#|         "single": [
+#|          "spouse"
+#|         ]
+#|        }
+#|       ]
+#|      },
+#|      "menu": {
+#|       "ui/ElderPay.clx": {
+#|        "stage": "DECIDE",
+#|        "program": "T:PRG"
+#|       }
+#|      },
+#|      "mybatis": {
+#|       "dao_methods": [
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectOne",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "selectList",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "insert",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "update",
+#|         "arg": 0
+#|        },
+#|        {
+#|         "type": "CommonDao",
+#|         "method": "delete",
+#|         "arg": 0
+#|        }
+#|       ]
+#|      }
+#|     },
+#|     "code": {
+#|      "files": {
+#|       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/decide.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+#|       "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+#|       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/decide.do\")\n    public void decide(Map<String, Object> param) {\n        service.decide(param);\n    }\n}\n",
+#|       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void decide(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        commonDao.update(\"Pay.decide\", param);\n    }\n}\n",
+#|       "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"decide\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND AGE &gt;= 65 AND NVL(EARN_AMT, 0) &lt;= 100\n  </update>\n</mapper>\n"
+#|      }
+#|     },
+#|     "guide": [
+#|      {
+#|       "id": "g",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "GRANT",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "g_r",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "REQUIRE",
+#|       "when": {
+#|        "term": "T:AGE",
+#|        "subject": "self",
+#|        "op": ">=",
+#|        "value": 65
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      },
+#|      {
+#|       "id": "x",
+#|       "side": "guide",
+#|       "kind": "ELIGIBILITY",
+#|       "role": "EXCLUDE",
+#|       "when": {
+#|        "term": "T:EARN",
+#|        "subject": "self",
+#|        "op": ">",
+#|        "value": 100
+#|       },
+#|       "then": [
+#|        {
+#|         "type": "decide",
+#|         "term": "T:PAY",
+#|         "value": "Y"
+#|        }
+#|       ],
+#|       "context": {
+#|        "program": "T:PRG",
+#|        "stage": "DECIDE"
+#|       }
+#|      }
+#|     ],
+#|     "alignment": [
+#|      {
+#|       "guide": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       },
+#|       "code": {
+#|        "term": "T:PAY",
+#|        "value": "Y"
+#|       }
+#|      }
+#|     ]
+#|    }
+#|   ],
+#|   "expect": [
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "좁음",
+#|      "counterexample": {
+#|       "what": "좁음",
+#|       "self": {
+#|        "T:EARN": null
+#|       }
+#|      }
+#|     }
+#|    ],
+#|    [
+#|     {
+#|      "function": "T:PAY=Y@DECIDE",
+#|      "verdict": "일치"
+#|     }
+#|    ]
+#|   ]
 #|  }
 #| }
 #|}
@@ -130777,7 +133316,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    write()
-#@FILE tests/corpus/code_m4_cases.py b0fb019f01efa42c58514abcd98061ec89de0a11740cbeb995892a227e491ab7
+#@FILE tests/corpus/code_m4_cases.py 6b6224f170f8534f1ffb6ace36db43e393cc7c45ad1d090770481c118c085224
 #|"""코드 층 M4 사례(설계도 §18 M4, 층 `code`, 형식 `code-1`)의 입력과 정답을 만드는 원본.
 #|
 #|입력은 `rulekit.engine.codeside` 형식(`code-1`): 합성 소스(화면·스크립트·자바·매퍼·배치 잡), 용어 사전, 프로필(사내 관례·
@@ -130814,6 +133353,8 @@ if __name__ == "__main__":
 #|    {"id": "T:BIZ", "domain": "code", "codes": ["K", "P2"], "physical": ["BIZ_CD"]},
 #|    {"id": "T:KIND", "domain": "code", "codes": ["1", "2"], "physical": ["KIND_CD"]},
 #|    {"id": "T:SEQ", "domain": "int", "physical": ["SEQ"]},
+#|    {"id": "T:EARN", "domain": "money", "null": {"nullable": True}, "physical": ["EARN_AMT"]},
+#|    {"id": "T:SIZE", "domain": "int", "default_subject": "household", "physical": ["HH_SIZE"]},
 #|]
 #|
 #|PROFILE = {
@@ -131453,9 +133994,135 @@ if __name__ == "__main__":
 #|    return out, [e + [irc.E("code:T:STAT=03@INVESTIGATE", "코드 단독")] for e in exps]
 #|
 #|
+#|# ---------------------------------------------------------------- 3단계: SQL 주체(가구원 양화·행 미결정·3치)
+#|
+#|# 가구원 테이블 결속 규칙(프로필 값, 탐지 후 사람이 확인, 설계도 §9.6): 관계 코드 열, 본인 관계 코드, 구성원 정의 술어,
+#|# 관계 코드의 이름(지침 용어 사전의 관계 이름과 같게), 1인 관계
+#|MEMBERS = {"table": "HH_MEMBER", "relation": "REL_CD", "self_codes": ["0"], "membership": ["DEL_YN = 'N'"],
+#|           "relations": {"1": "spouse", "3": "child"}, "single": ["spouse"]}
+#|OUTER = "ELDER_APPL.APPL_ID"
+#|
+#|
+#|def mem(conds, alias="M", neg=False, live=True):
+#|    """`[NOT] EXISTS (SELECT 1 FROM HH_MEMBER 별칭 WHERE 신청자 결속 [∧ 구성원 정의] ∧ conds)`."""
+#|    ws = [f"{alias}.APPL_ID = {OUTER}"] + ([f"{alias}.DEL_YN = 'N'"] if live else []) + [f"{alias}.{c}" for c in conds]
+#|    return ("NOT " if neg else "") + f"EXISTS (SELECT 1 FROM HH_MEMBER {alias} WHERE {' AND '.join(ws)})"
+#|
+#|
+#|def member_case(ir, exp, where, terms=("T:AGE", "T:PAY")):
+#|    """결정 화면 하나: `UPDATE … SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND where`."""
+#|    a = screen_app("ElderPay", "/elder/decide.do", "decide", jcall("Pay.decide"), "DECIDE", "Pay",
+#|                   [("update", "decide", f"{PAY_Y} AND {where}")])
+#|    files, menu, names = merge(a)
+#|    d = case(list(terms), guide_of(ir), files, menu, [PAYPAIR], {k: ir[k] for k in ("config",) if k in ir})
+#|    d["profile"]["row_binding"]["member_tables"] = [MEMBERS]
+#|    return d, rename(exp, {"E1": names[0]})
+#|
+#|
+#|def c81():
+#|    """지침 본인 65세 이상, 코드 `EXISTS(가구원 ∧ 구성원 정의 ∧ 나이 ≥ 65)` → 가구원 아무나(any)라 넓음(반례 2인 가구)."""
+#|    ir, exp = irc.c81()
+#|    return member_case(ir, exp, mem(["AGE &gt;= 65"]))
+#|
+#|
+#|def c84():
+#|    """코드 `나이 ≥ 65 ∧ (EXISTS(본인 행 FLAG = 'Y') ∨ NOT EXISTS(배우자 행 FLAG = 'Y'))`: FLAG는 용어가 아니라 행 결속이 다른
+#|    두 원자(본인 행·배우자 행) → 판단 불가(같은 원자로 보아 일치 증명이면 실패)."""
+#|    ir, exp = irc.c84()
+#|    me = mem(["REL_CD = '0'", "FLAG = 'Y'"], "A")
+#|    sp = mem(["REL_CD = '1'", "FLAG = 'Y'"], "B", neg=True)
+#|    where = f"AGE &gt;= 65 AND ({me} OR {sp})"
+#|    return member_case(ir, exp, where)
+#|
+#|
+#|def c100():
+#|    """지침 18세 미만 자녀가 있는 가구, 코드 `EXISTS(관계 = 자녀 ∧ 나이 < 18)`(관계 코드 '3' = 자녀) → 일치."""
+#|    ir, exp = irc.c100()
+#|    return member_case(ir, exp, mem(["REL_CD = '3'", "AGE &lt; 18"]))
+#|
+#|
+#|def c101():
+#|    """100의 지침, 코드는 자녀 행 중 첫 행(ROWNUM = 1)의 나이 < 18 → 여러 행 중 한 값 읽기라 행 미결정 원자, 판단 불가."""
+#|    ir, exp = irc.c101()
+#|    sub = ("(SELECT M.AGE FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.DEL_YN = 'N' "
+#|           "AND M.REL_CD = '3' AND ROWNUM = 1) &lt; 18")
+#|    return member_case(ir, exp, sub)
+#|
+#|
+#|def c108():
+#|    """지침 65세 이상 배우자가 없는 가구, 코드 A `EXISTS(배우자 ∧ 나이 < 65)`(조인과 같음, 배우자가 있어야 함)는 좁음(반례
+#|    1인 가구), 코드 B `NOT EXISTS(배우자 ∧ 나이 ≥ 65)`는 일치. 배우자는 프로필의 1인 관계(병합 변형은 4단계)."""
+#|    irs, exps = irc.c108()
+#|    out = [member_case(irs[0], exps[0], mem(["REL_CD = '1'", "AGE &lt; 65"])),
+#|           member_case(irs[1], exps[1], mem(["REL_CD = '1'", "AGE &gt;= 65"], neg=True))]
+#|    return [d for d, _ in out], [e for _, e in out]
+#|
+#|
+#|def c112():
+#|    """코드 `EXISTS(가구원 ∧ 나이 ≥ 65)`에 프로필의 구성원 정의(탈퇴 여부 = 'N')가 없음 → 구성원 정의 다름 원자, 판단 불가
+#|    (병합 변형은 4단계)."""
+#|    irs, exps = irc.c112()
+#|    return member_case(irs[0], exps[0], mem(["AGE &gt;= 65"], live=False))
+#|
+#|
+#|def c114():
+#|    """기준 테이블(키: 연도·가구원수)을 연도 조건 없이 selectOne으로 읽어 금액 열에 넣음 → 값이 행 미결정 원자, 판단 불가."""
+#|    ir, exp = irc.c114()
+#|    body = ('        int hhSize = Integer.parseInt(String.valueOf(param.get("hhSize")));\n'
+#|            '        if (age >= 65) {\n' + jcall("Pay.decide", indent=12) + "\n"
+#|            '            if (hhSize == 1) {\n'
+#|            '                Object amt = commonDao.selectOne("Base.amt", param);\n'
+#|            '                param.put("amt", amt);\n' + jcall("Pay.amt", indent=16) + "\n"
+#|            '            }\n        }')
+#|    files, e = online("ElderPay", "/elder/pay.do", "pay", AGE_LOCAL + body, columns=("applId", "age", "hhSize"))
+#|    files["mappers/Pay.xml"] = mapper("Pay", [("update", "decide", PAY_Y),
+#|                                              ("update", "amt", "UPDATE ELDER_APPL SET PAY_AMT = #{amt} "
+#|                                                                "WHERE APPL_ID = #{applId}")])
+#|    files["mappers/Base.xml"] = mapper("Base", [("select", "amt", "SELECT BASE_AMT FROM BASE_TBL WHERE HH_SIZE = #{hhSize}")])
+#|    d = case(["T:AGE", "T:PAY", "T:AMT", "T:SIZE", "T:BASE"], guide_of(ir), files, {"ui/ElderPay.clx": ctx("PAY")},
+#|             [PAYPAIR], {"db": {"tables": [table("BASE_TBL", ("BASE_YEAR", "HH_SIZE", "BASE_AMT"),
+#|                                                 keys=("BASE_YEAR", "HH_SIZE"))]}})
+#|    return d, rename(exp, {"E1": e})
+#|
+#|
+#|def c127():
+#|    """근로소득은 값 없음 허용·기본값 없음. 코드 `나이 >= 65 AND NOT (근로소득 > 100)`는 SQL 3치에서 ⊥ 행을 거르므로 좁음
+#|    (반례 근로소득 ⊥), 변형 `NVL(근로소득, 0) <= 100`은 일치."""
+#|    irs, exps = irc.c127()
+#|    out = [member_case(ir, exp, w, ("T:AGE", "T:PAY", "T:EARN"))
+#|           for ir, exp, w in zip(irs, exps, ("AGE &gt;= 65 AND NOT (EARN_AMT &gt; 100)",
+#|                                            "AGE &gt;= 65 AND NVL(EARN_AMT, 0) &lt;= 100"))]
+#|    return [d for d, _ in out], [e for _, e in out]
+#|
+#|
+#|def c116():
+#|    """공유 상태 테이블(키: 신청자·사업): K 조사 65세 이상 → (K, '03'), P2 조사 18세 이상 → (P2, '03'), 지급 화면 A는
+#|    `EXISTS(신청자 행 ∧ 사업 = 'K' ∧ STAT = '03')`(행 하나), 지급 화면 B는 `EXISTS(신청자 행 ∧ STAT = '03')`(사업 조건 없음,
+#|    신청자의 여러 사업 행을 도는 ∃ 읽기) → B가 P2 쓰기 경로를 받아 넓음(반례: 30세 P2 적합자). P2 조사 쓰기는 짝이 없는
+#|    코드 단독 효과다."""
+#|    ir, exp = irc.c116()
+#|    def inv(app, biz, age, prg):
+#|        return screen_app(app, f"/elder/{app.lower()}.do", "inv", guarded(f"age >= {age}", f"{app}.mark"), "INVESTIGATE",
+#|                          app, [("update", "mark", "UPDATE ELDER_STAT SET STAT_CD = '03' WHERE APPL_ID = #{applId} "
+#|                                                   f"AND BIZ_CD = '{biz}'")], program=prg)
+#|    def pay(app, cond):
+#|        sub = ("EXISTS (SELECT 1 FROM ELDER_STAT S WHERE S.APPL_ID = ELDER_APPL.APPL_ID AND "
+#|               + " AND ".join(f"S.{c}" for c in cond) + ")")
+#|        return screen_app(app, f"/elder/{app.lower()}.do", "decide", jcall(f"{app}.decide"), "DECIDE", app,
+#|                          [("update", "decide", f"{PAY_Y} AND {sub}")])
+#|    files, menu, names = merge(inv("InvK", "K", 65, PRG), inv("InvP", "P2", 18, "T:PRG2"),
+#|                               pay("PayA", ["BIZ_CD = 'K'", "STAT_CD = '03'"]), pay("PayB", ["STAT_CD = '03'"]))
+#|    d = case(["T:AGE", "T:PAY", "T:STAT", "T:INV", "T:BIZ"], guide_of(ir), files, menu, [PAYPAIR, inv_pair("03")],
+#|             {"db": {"tables": [table("ELDER_STAT", ("APPL_ID", "BIZ_CD", "AGE", "STAT_CD"), keys=("APPL_ID", "BIZ_CD")),
+#|                                table()]}})
+#|    d["profile"]["business_keys"] = ["T:BIZ"]
+#|    return d, rename(exp, {"B": names[3]}) + [irc.E("code:T:STAT=03@INVESTIGATE", "코드 단독")]
+#|
+#|
 #|CASE_FNS = {1: c1, 4: c4, 11: c11, 18: c18, 20: c20, 24: c24, 79: c79, 80: c80,
 #|            32: c32, 33: c33, 46: c46, 60: c60, 61: c61, 67: c67, 89: c89, 118: c118, 128: c128, 130: c130,
-#|            94: c94, 105: c105, 124: c124, 132: c132}
+#|            94: c94, 105: c105, 124: c124, 132: c132,
+#|            81: c81, 84: c84, 100: c100, 101: c101, 108: c108, 112: c112, 114: c114, 127: c127, 116: c116}
 #|
 #|
 #|def build(n):

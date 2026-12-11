@@ -34,6 +34,8 @@ GLOSSARY = [
     {"id": "T:BIZ", "domain": "code", "codes": ["K", "P2"], "physical": ["BIZ_CD"]},
     {"id": "T:KIND", "domain": "code", "codes": ["1", "2"], "physical": ["KIND_CD"]},
     {"id": "T:SEQ", "domain": "int", "physical": ["SEQ"]},
+    {"id": "T:EARN", "domain": "money", "null": {"nullable": True}, "physical": ["EARN_AMT"]},
+    {"id": "T:SIZE", "domain": "int", "default_subject": "household", "physical": ["HH_SIZE"]},
 ]
 
 PROFILE = {
@@ -673,9 +675,135 @@ def c132():
     return out, [e + [irc.E("code:T:STAT=03@INVESTIGATE", "코드 단독")] for e in exps]
 
 
+# ---------------------------------------------------------------- 3단계: SQL 주체(가구원 양화·행 미결정·3치)
+
+# 가구원 테이블 결속 규칙(프로필 값, 탐지 후 사람이 확인, 설계도 §9.6): 관계 코드 열, 본인 관계 코드, 구성원 정의 술어,
+# 관계 코드의 이름(지침 용어 사전의 관계 이름과 같게), 1인 관계
+MEMBERS = {"table": "HH_MEMBER", "relation": "REL_CD", "self_codes": ["0"], "membership": ["DEL_YN = 'N'"],
+           "relations": {"1": "spouse", "3": "child"}, "single": ["spouse"]}
+OUTER = "ELDER_APPL.APPL_ID"
+
+
+def mem(conds, alias="M", neg=False, live=True):
+    """`[NOT] EXISTS (SELECT 1 FROM HH_MEMBER 별칭 WHERE 신청자 결속 [∧ 구성원 정의] ∧ conds)`."""
+    ws = [f"{alias}.APPL_ID = {OUTER}"] + ([f"{alias}.DEL_YN = 'N'"] if live else []) + [f"{alias}.{c}" for c in conds]
+    return ("NOT " if neg else "") + f"EXISTS (SELECT 1 FROM HH_MEMBER {alias} WHERE {' AND '.join(ws)})"
+
+
+def member_case(ir, exp, where, terms=("T:AGE", "T:PAY")):
+    """결정 화면 하나: `UPDATE … SET PAY_YN = 'Y' WHERE APPL_ID = #{applId} AND where`."""
+    a = screen_app("ElderPay", "/elder/decide.do", "decide", jcall("Pay.decide"), "DECIDE", "Pay",
+                   [("update", "decide", f"{PAY_Y} AND {where}")])
+    files, menu, names = merge(a)
+    d = case(list(terms), guide_of(ir), files, menu, [PAYPAIR], {k: ir[k] for k in ("config",) if k in ir})
+    d["profile"]["row_binding"]["member_tables"] = [MEMBERS]
+    return d, rename(exp, {"E1": names[0]})
+
+
+def c81():
+    """지침 본인 65세 이상, 코드 `EXISTS(가구원 ∧ 구성원 정의 ∧ 나이 ≥ 65)` → 가구원 아무나(any)라 넓음(반례 2인 가구)."""
+    ir, exp = irc.c81()
+    return member_case(ir, exp, mem(["AGE &gt;= 65"]))
+
+
+def c84():
+    """코드 `나이 ≥ 65 ∧ (EXISTS(본인 행 FLAG = 'Y') ∨ NOT EXISTS(배우자 행 FLAG = 'Y'))`: FLAG는 용어가 아니라 행 결속이 다른
+    두 원자(본인 행·배우자 행) → 판단 불가(같은 원자로 보아 일치 증명이면 실패)."""
+    ir, exp = irc.c84()
+    me = mem(["REL_CD = '0'", "FLAG = 'Y'"], "A")
+    sp = mem(["REL_CD = '1'", "FLAG = 'Y'"], "B", neg=True)
+    where = f"AGE &gt;= 65 AND ({me} OR {sp})"
+    return member_case(ir, exp, where)
+
+
+def c100():
+    """지침 18세 미만 자녀가 있는 가구, 코드 `EXISTS(관계 = 자녀 ∧ 나이 < 18)`(관계 코드 '3' = 자녀) → 일치."""
+    ir, exp = irc.c100()
+    return member_case(ir, exp, mem(["REL_CD = '3'", "AGE &lt; 18"]))
+
+
+def c101():
+    """100의 지침, 코드는 자녀 행 중 첫 행(ROWNUM = 1)의 나이 < 18 → 여러 행 중 한 값 읽기라 행 미결정 원자, 판단 불가."""
+    ir, exp = irc.c101()
+    sub = ("(SELECT M.AGE FROM HH_MEMBER M WHERE M.APPL_ID = ELDER_APPL.APPL_ID AND M.DEL_YN = 'N' "
+           "AND M.REL_CD = '3' AND ROWNUM = 1) &lt; 18")
+    return member_case(ir, exp, sub)
+
+
+def c108():
+    """지침 65세 이상 배우자가 없는 가구, 코드 A `EXISTS(배우자 ∧ 나이 < 65)`(조인과 같음, 배우자가 있어야 함)는 좁음(반례
+    1인 가구), 코드 B `NOT EXISTS(배우자 ∧ 나이 ≥ 65)`는 일치. 배우자는 프로필의 1인 관계(병합 변형은 4단계)."""
+    irs, exps = irc.c108()
+    out = [member_case(irs[0], exps[0], mem(["REL_CD = '1'", "AGE &lt; 65"])),
+           member_case(irs[1], exps[1], mem(["REL_CD = '1'", "AGE &gt;= 65"], neg=True))]
+    return [d for d, _ in out], [e for _, e in out]
+
+
+def c112():
+    """코드 `EXISTS(가구원 ∧ 나이 ≥ 65)`에 프로필의 구성원 정의(탈퇴 여부 = 'N')가 없음 → 구성원 정의 다름 원자, 판단 불가
+    (병합 변형은 4단계)."""
+    irs, exps = irc.c112()
+    return member_case(irs[0], exps[0], mem(["AGE &gt;= 65"], live=False))
+
+
+def c114():
+    """기준 테이블(키: 연도·가구원수)을 연도 조건 없이 selectOne으로 읽어 금액 열에 넣음 → 값이 행 미결정 원자, 판단 불가."""
+    ir, exp = irc.c114()
+    body = ('        int hhSize = Integer.parseInt(String.valueOf(param.get("hhSize")));\n'
+            '        if (age >= 65) {\n' + jcall("Pay.decide", indent=12) + "\n"
+            '            if (hhSize == 1) {\n'
+            '                Object amt = commonDao.selectOne("Base.amt", param);\n'
+            '                param.put("amt", amt);\n' + jcall("Pay.amt", indent=16) + "\n"
+            '            }\n        }')
+    files, e = online("ElderPay", "/elder/pay.do", "pay", AGE_LOCAL + body, columns=("applId", "age", "hhSize"))
+    files["mappers/Pay.xml"] = mapper("Pay", [("update", "decide", PAY_Y),
+                                              ("update", "amt", "UPDATE ELDER_APPL SET PAY_AMT = #{amt} "
+                                                                "WHERE APPL_ID = #{applId}")])
+    files["mappers/Base.xml"] = mapper("Base", [("select", "amt", "SELECT BASE_AMT FROM BASE_TBL WHERE HH_SIZE = #{hhSize}")])
+    d = case(["T:AGE", "T:PAY", "T:AMT", "T:SIZE", "T:BASE"], guide_of(ir), files, {"ui/ElderPay.clx": ctx("PAY")},
+             [PAYPAIR], {"db": {"tables": [table("BASE_TBL", ("BASE_YEAR", "HH_SIZE", "BASE_AMT"),
+                                                 keys=("BASE_YEAR", "HH_SIZE"))]}})
+    return d, rename(exp, {"E1": e})
+
+
+def c127():
+    """근로소득은 값 없음 허용·기본값 없음. 코드 `나이 >= 65 AND NOT (근로소득 > 100)`는 SQL 3치에서 ⊥ 행을 거르므로 좁음
+    (반례 근로소득 ⊥), 변형 `NVL(근로소득, 0) <= 100`은 일치."""
+    irs, exps = irc.c127()
+    out = [member_case(ir, exp, w, ("T:AGE", "T:PAY", "T:EARN"))
+           for ir, exp, w in zip(irs, exps, ("AGE &gt;= 65 AND NOT (EARN_AMT &gt; 100)",
+                                            "AGE &gt;= 65 AND NVL(EARN_AMT, 0) &lt;= 100"))]
+    return [d for d, _ in out], [e for _, e in out]
+
+
+def c116():
+    """공유 상태 테이블(키: 신청자·사업): K 조사 65세 이상 → (K, '03'), P2 조사 18세 이상 → (P2, '03'), 지급 화면 A는
+    `EXISTS(신청자 행 ∧ 사업 = 'K' ∧ STAT = '03')`(행 하나), 지급 화면 B는 `EXISTS(신청자 행 ∧ STAT = '03')`(사업 조건 없음,
+    신청자의 여러 사업 행을 도는 ∃ 읽기) → B가 P2 쓰기 경로를 받아 넓음(반례: 30세 P2 적합자). P2 조사 쓰기는 짝이 없는
+    코드 단독 효과다."""
+    ir, exp = irc.c116()
+    def inv(app, biz, age, prg):
+        return screen_app(app, f"/elder/{app.lower()}.do", "inv", guarded(f"age >= {age}", f"{app}.mark"), "INVESTIGATE",
+                          app, [("update", "mark", "UPDATE ELDER_STAT SET STAT_CD = '03' WHERE APPL_ID = #{applId} "
+                                                   f"AND BIZ_CD = '{biz}'")], program=prg)
+    def pay(app, cond):
+        sub = ("EXISTS (SELECT 1 FROM ELDER_STAT S WHERE S.APPL_ID = ELDER_APPL.APPL_ID AND "
+               + " AND ".join(f"S.{c}" for c in cond) + ")")
+        return screen_app(app, f"/elder/{app.lower()}.do", "decide", jcall(f"{app}.decide"), "DECIDE", app,
+                          [("update", "decide", f"{PAY_Y} AND {sub}")])
+    files, menu, names = merge(inv("InvK", "K", 65, PRG), inv("InvP", "P2", 18, "T:PRG2"),
+                               pay("PayA", ["BIZ_CD = 'K'", "STAT_CD = '03'"]), pay("PayB", ["STAT_CD = '03'"]))
+    d = case(["T:AGE", "T:PAY", "T:STAT", "T:INV", "T:BIZ"], guide_of(ir), files, menu, [PAYPAIR, inv_pair("03")],
+             {"db": {"tables": [table("ELDER_STAT", ("APPL_ID", "BIZ_CD", "AGE", "STAT_CD"), keys=("APPL_ID", "BIZ_CD")),
+                                table()]}})
+    d["profile"]["business_keys"] = ["T:BIZ"]
+    return d, rename(exp, {"B": names[3]}) + [irc.E("code:T:STAT=03@INVESTIGATE", "코드 단독")]
+
+
 CASE_FNS = {1: c1, 4: c4, 11: c11, 18: c18, 20: c20, 24: c24, 79: c79, 80: c80,
             32: c32, 33: c33, 46: c46, 60: c60, 61: c61, 67: c67, 89: c89, 118: c118, 128: c128, 130: c130,
-            94: c94, 105: c105, 124: c124, 132: c132}
+            94: c94, 105: c105, 124: c124, 132: c132,
+            81: c81, 84: c84, 100: c100, 101: c101, 108: c108, 112: c112, 114: c114, 127: c127, 116: c116}
 
 
 def build(n):
