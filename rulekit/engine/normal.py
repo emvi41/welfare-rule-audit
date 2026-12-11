@@ -130,11 +130,20 @@ def _sorted_vals(vals):
     return tuple(sorted(uniq, key=lambda v: (v is BOTTOM, type(v).__name__, str(v))))
 
 
-def normalize_pred(p: Pred, t: TermDef | None) -> Cond:
-    """술어 하나를 정규화한다. 결과는 술어 또는 술어의 논리식이다."""
+def normalize_pred(p: Pred, t: TermDef | None, split_between: bool = True) -> Cond:
+    """술어 하나를 정규화한다. 결과는 술어 또는 술어의 논리식이다.
+
+    between은 두 술어로 나누되, 주체가 any(가구원 중 누구라도)이면 나누지 않는다: `∃m (a ≤ t(m) ≤ b)`는
+    `∃m t(m) ≥ a ∧ ∃m t(m) ≤ b`가 아니다(한 가구원에 대한 묶음, §10.0.6). 인원 술어의 φ도 나누지 않는다.
+    """
     dom = t.domain if t else None
     op, v = p.op, p.value
     if p.ref is not None:
+        return p
+    if op == "between" and (not split_between or p.subject.startswith("any")):
+        lo, hi = v
+        if dom in INT_DOMAINS and isinstance(lo, int) and isinstance(hi, int) and lo == hi:
+            return normalize_pred(Pred(p.term, p.subject, "=", lo), t)
         return p
     if op == "between":
         lo, hi = v
@@ -150,7 +159,7 @@ def normalize_pred(p: Pred, t: TermDef | None) -> Cond:
     if op in ("in", "not_in"):
         vals = _sorted_vals(v)
         if t is not None and t.codes is not None:
-            bad = [x for x in vals if x not in t.codes]
+            bad = [x for x in vals if x not in t.codes and not (x is BOTTOM and t.nullable)]
             if bad:
                 raise NormalError(f"{p.term}: 코드 그룹에 없는 값 {bad}")
         if dom == "code" and t is not None and t.codes is not None:
@@ -170,6 +179,14 @@ def normalize_pred(p: Pred, t: TermDef | None) -> Cond:
 def _negatable(p: Pred, t: TermDef | None) -> bool:
     """⊥을 허용하지 않는다고 확인된 용어만 비교어를 뒤집을 수 있다. 용어 형식을 모르면 뒤집지 않는다."""
     return t is not None and not t.nullable and p.op in NEGATE and p.ref is None
+
+
+def _flip_quant(subject: str) -> str:
+    if subject.startswith("any"):
+        return "all" + subject[3:]
+    if subject.startswith("all"):
+        return "any" + subject[3:]
+    return subject
 
 
 def nnf(c: Cond, terms: dict, neg: bool = False) -> Cond:
@@ -192,12 +209,13 @@ def nnf(c: Cond, terms: dict, neg: bool = False) -> Cond:
         if not neg:
             return q
         if _negatable(q, t):
-            return nnf(Pred(q.term, q.subject, NEGATE[q.op], q.value), terms, False)
+            # ¬∃φ = ∀¬φ, ¬∀φ = ∃¬φ(값 없음을 허용하지 않는 용어만 여기 온다)
+            return nnf(Pred(q.term, _flip_quant(q.subject), NEGATE[q.op], q.value, unit=q.unit), terms, False)
         return Not(q)
     if isinstance(c, Count):
         w = c.where
         if w is not None:
-            wn = normalize_pred(w, terms.get(w.term))
+            wn = normalize_pred(w, terms.get(w.term), split_between=False)
             if not isinstance(wn, Pred):
                 raise NormalError(f"count.where {w.term}: 정규화 뒤 단일 술어가 아님(묶음 opaque로 둘 것)")
             w = wn
