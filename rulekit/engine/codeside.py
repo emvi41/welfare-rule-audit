@@ -1,0 +1,1116 @@
+"""2단계 코드 쪽 규칙화(설계도 §9.5~§9.8, M4): 연결 그래프(link-1) 위에서 진입점마다 효과 지점까지의 경로를 따라가
+경로 조건과 효과를 IR 규칙으로 만든다.
+
+- 진입점: 그래프의 화면 이벤트(`event:`)와 배치 잡(`batch:`) 노드. 따라가는 간선: 처리 함수·서브미션·주소·매핑·호출·
+  재정의·매퍼 인터페이스·DAO 호출·잡. 호출 지점마다 그 함수 안의 지배 조건(e2e `Guards`)을 붙인다. 반복문·catch 안의
+  호출처럼 지배 조건을 구하지 못하는 곳은 버리지 않고 위치 원자(opaque)를 붙인다: 그 아래 효과는 판단 불가 쪽으로 간다.
+- 문장: 매퍼 XML을 다시 읽어 `<include>`를 풀고, `<if>`·`<choose>`의 갈래 조합(변형)마다 따로 그린다. 갈래 조건
+  (OGNL test)은 매개변수 이름 흐름(§9.5)으로 용어 술어나 상수가 되고, 못 풀면 위치 원자다(동적 SQL은 버리지 않는다).
+- 값 흐름(§9.5): `#{키}`의 값은 DAO를 부른 메서드부터 거꾸로 호출자들에서 그 Map에 넣은 값(`put`)을 찾고, 없으면
+  화면 요청 데이터의 열이다. 그 열이 선택 컨트롤(콤보 등)에 묶였으면 항목 값마다 선택 원자(`kind: choice`, 출처 =
+  그 컨트롤)이고, 입력 컨트롤이나 출처를 모르면 값 집합 미상이다. 자바 식은 프로필의 수 함수 표로 산식이 된다.
+- 효과: UPDATE SET·INSERT VALUES의 열 값. 용어의 형식이 코드·참거짓이면 결정(ELIGIBILITY), 수량이면 대입·산식
+  (CALCULATION)이다. 값을 모르는 쓰기는 장부의 미해석이다(효과를 지어내지 않는다).
+- 맥락(§9.7): 진입점의 메뉴 소속(프로필 `menu`: 화면 파일·배치 잡 → 사업·단계)이다. 사업이 없으면 맥락 미상으로 둔다.
+- 전제(§9.6): 프로필이 정한 범주(절차·기술·권한)의 용어에 대한 술어는 조건에서 빼어 `premises`로 옮긴다.
+
+이름·태그·함수 표는 모두 프로필 값이다(`rulekit/platforms/*.json`, 사례·작업 폴더 프로필이 덮어씀).
+"""
+from __future__ import annotations
+
+import copy
+import itertools
+import re
+import tempfile
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import codeatoms as ca
+from . import sql3
+from .e2e import Glossary, Guards, Unsupported, _find_fn, _split_commas, _Src, norm_name
+from .ir import FALSE, TRUE, And, Atom, Cond, IRError, Not, Or, Origin, Pred, RowBinding, canon_json, cond_to_json
+from .substitute import conj
+
+FORMAT = "code-1"
+DECIDE_DOMAINS = ("code", "bool")
+FREE_VIAS = ("handler", "action", "mapping", "override", "batch_job", "mapper_interface")
+GUARDED_VIAS = ("call", "callback", "submission_ref", "dao_call")
+ENTRY_KINDS = ("event", "batch_job")
+
+
+class CodeError(IRError):
+    pass
+
+
+class _NoVal(Exception):
+    """값 흐름을 끝까지 풀지 못함(사유)."""
+
+
+def _local(tag) -> str:
+    return tag.split("}")[-1].lower() if isinstance(tag, str) else ""
+
+
+# ================================================================ 값
+
+@dataclass
+class Val:
+    kind: str                     # lit | expr | choice | unknown
+    value: object = None          # lit 값 / 산식 JSON
+    items: tuple = ()             # 선택 항목 값
+    origin: str | None = None     # 선택 원자 출처(컨트롤)
+    labels: dict = field(default_factory=dict)
+    reason: str = ""
+
+
+def _lit(v) -> Val:
+    return Val("lit", v)
+
+
+# ================================================================ 경로
+
+@dataclass
+class Hop:
+    src: str
+    via: str
+    line: int | None
+    dst: str
+
+
+@dataclass
+class Trail:
+    entry: str
+    hops: list
+    conds: list
+    stmt: str
+    approx: list = field(default_factory=list)      # 지배 조건을 못 구한 호출 지점(사유)
+
+
+# ================================================================ OGNL test(동적 SQL 갈래 조건)
+
+_OG_TOK = re.compile(r"""\s*(?:(?P<str>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|(?P<num>-?\d+(?:\.\d+)?)
+    |(?P<op>==|!=|<=|>=|&&|\|\||[<>!()])|(?P<id>[A-Za-z_$][\w$.]*(?:\(\))?))""", re.X)
+_OG_WORDS = {"and": "&&", "or": "||", "not": "!", "eq": "==", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+_OG_CMP = {"==": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
+_FLIP = {"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+
+
+def _og_tokens(s: str) -> list:
+    out, i = [], 0
+    while i < len(s):
+        m = _OG_TOK.match(s, i)
+        if not m or m.end() == i:
+            if s[i:].strip() == "":
+                break
+            raise _NoVal(f"OGNL 글자 {s[i:i + 10]!r}")
+        k = m.lastgroup
+        t = m.group(k)
+        if k == "id" and t.lower() in _OG_WORDS:
+            k, t = "op", _OG_WORDS[t.lower()]
+        elif k == "id" and t in ("null", "true", "false"):
+            k = "kw"
+        out.append((k, t))
+        i = m.end()
+    return out
+
+
+class _Ognl:
+    """OGNL 조건식 → IR. 이름은 `name(key)`가 풀고(값·용어·None), 못 풀면 그 조건 전체를 원자로 둔다."""
+
+    def __init__(self, text, name, opaque):
+        self.toks, self.i, self.name, self.opaque, self.text = _og_tokens(text), 0, name, opaque, text
+
+    def parse(self) -> Cond:
+        c = self.or_()
+        if self.i != len(self.toks):
+            raise _NoVal("OGNL 끝")
+        return c
+
+    def peek(self):
+        return self.toks[self.i] if self.i < len(self.toks) else (None, None)
+
+    def or_(self):
+        xs = [self.and_()]
+        while self.peek() == ("op", "||"):
+            self.i += 1
+            xs.append(self.and_())
+        return xs[0] if len(xs) == 1 else Or(tuple(xs))
+
+    def and_(self):
+        xs = [self.not_()]
+        while self.peek() == ("op", "&&"):
+            self.i += 1
+            xs.append(self.not_())
+        return xs[0] if len(xs) == 1 else And(tuple(xs))
+
+    def not_(self):
+        if self.peek() == ("op", "!"):
+            self.i += 1
+            return Not(self.not_())
+        if self.peek() == ("op", "("):
+            self.i += 1
+            c = self.or_()
+            if self.peek() != ("op", ")"):
+                raise _NoVal("OGNL 괄호")
+            self.i += 1
+            return c
+        return self.cmp()
+
+    def operand(self):
+        k, t = self.peek()
+        self.i += 1
+        if k == "str":
+            return ("const", t[1:-1])
+        if k == "num":
+            return ("const", float(t) if "." in t else int(t))
+        if k == "kw":
+            return ("const", {"null": None, "true": True, "false": False}[t])
+        if k == "id":
+            return ("name", t)
+        raise _NoVal(f"OGNL 피연산자 {t!r}")
+
+    def cmp(self):
+        start = self.i
+        a = self.operand()
+        k, t = self.peek()
+        if k == "op" and t in _OG_CMP:
+            self.i += 1
+            b = self.operand()
+            return self.compare(a, _OG_CMP[t], b, start)
+        return self.compare(a, "=", ("const", True), start)
+
+    def compare(self, a, op, b, start):
+        text = " ".join(t for _, t in self.toks[start:self.i])
+        if a[0] == "const" and b[0] == "name":
+            a, b, op = b, a, _FLIP[op]
+        if a[0] != "name" or b[0] != "const":
+            return self.opaque(text)
+        r = self.name(a[1])
+        if r is None:
+            return self.opaque(text)
+        if r[0] == "const":
+            v, k = r[1], b[1]
+            if k is None or v is None:
+                hit = (v is None) == (k is None) if op in ("=", "!=") else None
+                if hit is None:
+                    return self.opaque(text)
+                return TRUE if hit == (op == "=") else FALSE
+            try:
+                ok = {"=": v == k, "!=": v != k, "<": v < k, "<=": v <= k, ">": v > k, ">=": v >= k}[op]
+            except TypeError:
+                return self.opaque(text)
+            return TRUE if ok else FALSE
+        _, term, subj = r
+        if b[1] is None:
+            return Pred(term, subj, "is_null" if op == "=" else "not_null") if op in ("=", "!=") else self.opaque(text)
+        if isinstance(b[1], bool):
+            return self.opaque(text)
+        return Pred(term, subj, op, b[1])
+
+
+# ================================================================ 코드 쪽
+
+class CodeSide:
+    def __init__(self, graph, read, gloss: Glossary, profile: dict, platform: dict, db: dict | None = None,
+                 cfg: dict | None = None):
+        """graph: `linker.Graph`, read(system, rel) → 바이트, profile: 사내 관례(맵 접근자·결속·메뉴·전제 범주),
+        platform: 플랫폼 프로필(이름 → 값), db: 테이블 명세(§9.9), cfg: 경로 수·깊이·변형 수 상한."""
+        self.g, self.read, self.gloss, self.profile, self.plat = graph, read, gloss, profile, platform
+        self.db = db or {}
+        self.cfg = dict({"max_depth": 24, "max_trails": 2000, "max_variants": 64}, **(cfg or {}))
+        self.keys = {norm_name(k) for k in (profile.get("row_binding") or {}).get("applicant_keys", ())}
+        self.premise_cats = set(profile.get("premise_categories") or ("procedure", "technical", "authority"))
+        self._srcs, self._texts, self._fns, self._stmts = {}, {}, {}, {}
+        self.ledger: list = []                     # 미해석·근사(장부, §9.10)
+        self.stats = {"entries": 0, "trails": 0, "effects": 0, "variants": 0, "unresolved_writes": 0,
+                      "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
+
+    # ---------------------------------------------------------------- 파일
+    def text(self, system, rel) -> str:
+        k = (system, rel)
+        if k not in self._texts:
+            data = self.read(system, rel)
+            if data is None:
+                raise CodeError(f"파일 없음 {system}:{rel}")
+            self._texts[k] = data.decode("utf-8") if isinstance(data, bytes) else data
+        return self._texts[k]
+
+    def src(self, system, rel) -> _Src:
+        k = (system, rel)
+        if k not in self._srcs:
+            lang = "java" if rel.endswith(".java") else "js"
+            self._srcs[k] = _Src(rel, self.text(system, rel).encode("utf-8"), lang)
+        return self._srcs[k]
+
+    def fn_of(self, node_id):
+        """노드 → (_Src, 함수 AST)."""
+        if node_id in self._fns:
+            return self._fns[node_id]
+        n = self.g.node(node_id)
+        if n is None or not n.get("file"):
+            raise Unsupported(f"함수 {node_id}의 파일 없음")
+        src = self.src(n["system"], n["file"])
+        if node_id.startswith("js:"):
+            name = node_id.split("#")[-1]
+        else:
+            name = re.sub(r"\(.*\)$", "", node_id).split(".")[-1]
+        fn = _find_fn(src, name, n.get("line"))
+        if fn is None:
+            raise Unsupported(f"함수 {node_id}를 찾지 못함")
+        self._fns[node_id] = (src, fn)
+        return self._fns[node_id]
+
+    def guards(self, node_id) -> Guards:
+        src, fn = self.fn_of(node_id)
+        return Guards(src, fn, self.gloss, self.profile)
+
+    # ---------------------------------------------------------------- 진입점과 맥락
+    def entries(self):
+        return self.g.of_kind(*ENTRY_KINDS)
+
+    def owner(self, entry) -> list:
+        """메뉴 표의 열쇠 후보(앞이 우선): 노드 ID, 시스템:파일[#잡], 파일[#잡]."""
+        n = self.g.node(entry) or {}
+        f = n.get("file") or ""
+        if n.get("kind") == "batch_job":
+            f = f"{f}#{entry.split('#', 1)[1]}"
+        return [entry, f"{n.get('system')}:{f}", f]
+
+    def context(self, entry):
+        menu = self.profile.get("menu") or {}
+        for k in self.owner(entry):
+            if k in menu:
+                ctx = dict(menu[k])
+                return {x: ctx[x] for x in ("program", "stage") if ctx.get(x) is not None}
+        return None
+
+    # ---------------------------------------------------------------- 경로
+    def trails(self, entry) -> list:
+        out: list = []
+        self._walk(entry, entry, [], [], [], set(), 0, out)
+        return out
+
+    def _walk(self, entry, node, hops, conds, approx, seen, depth, out):
+        if depth > self.cfg["max_depth"] or len(out) >= self.cfg["max_trails"]:
+            self.stats["truncated"] += 1
+            self.ledger.append({"kind": "truncated", "entry": entry, "at": node})
+            return
+        if node.startswith("sql:"):
+            out.append(Trail(entry, list(hops), list(conds), node, list(approx)))
+            return
+        for e in self.g.out(node):
+            lines = (self.g.sites(node, e["to"], e["via"]) or [e["line"]]) if e["via"] in GUARDED_VIAS else [e["line"]]
+            for line in lines:
+                self._step(entry, node, e, line, hops, conds, approx, seen, depth, out)
+
+    def _step(self, entry, node, e, line, hops, conds, approx, seen, depth, out):
+        via, nxt = e["via"], e["to"]
+        if via in FREE_VIAS:
+            c, ap = TRUE, None
+        elif via in GUARDED_VIAS and line is not None:
+            try:
+                c, ap = self.guards(node).at(line), None
+            except Unsupported as x:
+                self.stats["loop_approx"] += 1
+                c = Atom("unknown", f"지배 조건 미상: {x}", None, site=f"{node}@{line}", side="code")
+                ap = str(x)
+        else:
+            if via == "statement_literal":
+                self.ledger.append({"kind": "statement_not_via_dao", "entry": entry, "at": node, "stmt": nxt})
+            return
+        key = (nxt, line)
+        if key in seen:
+            return
+        self._walk(entry, nxt, hops + [Hop(node, via, line, nxt)], conds + [c],
+                   approx + ([ap] if ap else []), seen | {key}, depth + 1, out)
+
+    # ---------------------------------------------------------------- 문장(동적 SQL 변형)
+    def statement(self, stmt):
+        """문장 노드 → (종류, [(그린 SQL, 갈래 [(test, 극성 또는 None, 위치)])]). 변형 수가 상한을 넘으면 Unsupported."""
+        if stmt in self._stmts:
+            return self._stmts[stmt]
+        n = self.g.node(stmt)
+        if n is None:
+            raise Unsupported(f"문장 {stmt}의 노드 없음")
+        system, rel = n["system"], n["file"]
+        root = ET.fromstring(ca._blank_doctype(self.text(system, rel)))
+        ns = root.get("namespace", "")
+        full = stmt.split(":", 2)[2]
+        el = next((x for x in root if _local(x.tag) and (f"{ns}.{x.get('id')}" if ns else x.get("id")) == full), None)
+        if el is None:
+            raise Unsupported(f"문장 {stmt}을 {rel}에서 찾지 못함")
+        frags = self._fragments(system)
+        tree = self._inline(el, frags, ns, {}, ())
+        counter = itertools.count(1)
+        variants = self._expand(tree, f"{rel}:{n.get('line')}", counter)
+        if len(variants) > self.cfg["max_variants"]:
+            raise Unsupported(f"동적 SQL 변형 {len(variants)}개(상한 {self.cfg['max_variants']}, {stmt})")
+        out = []
+        for t, tests in variants:
+            sql, _ = ca._mybatis_sql(t, {}, ns)
+            out.append((" ".join(sql.split()), tests))
+        self._stmts[stmt] = (_local(el.tag), out)
+        return self._stmts[stmt]
+
+    def _fragments(self, system) -> dict:
+        k = ("frags", system)
+        if k not in self._stmts:
+            frags = {}
+            for sid in self.g.of_kind("statement"):
+                nd = self.g.node(sid)
+                if nd["system"] != system:
+                    continue
+                try:
+                    root = ET.fromstring(ca._blank_doctype(self.text(system, nd["file"])))
+                except (ET.ParseError, CodeError):
+                    continue
+                ns = root.get("namespace", "")
+                for x in root:
+                    if _local(x.tag) == "sql" and x.get("id"):
+                        frags[f"{ns}.{x.get('id')}" if ns else x.get("id")] = ET.tostring(x, encoding="unicode")
+            self._stmts[k] = frags
+        return self._stmts[k]
+
+    def _inline(self, el, frags, ns, props, trail):
+        """`<include>`를 조각 내용으로 바꾼 사본(조각은 이름 없는 `frag` 요소, 렌더러가 그대로 이어 붙인다)."""
+        new = ET.Element(el.tag, dict(el.attrib))
+        new.text, new.tail = el.text, el.tail
+        for c in el:
+            if not isinstance(c.tag, str):
+                continue
+            if _local(c.tag) == "include":
+                refid = ca._PROP.sub(lambda m: props.get(m.group(1), m.group(0)), c.get("refid") or "")
+                full = refid if "." in refid or not ns else f"{ns}.{refid}"
+                sub = dict(props)
+                for pr in c:
+                    if _local(pr.tag) == "property" and pr.get("name"):
+                        sub[pr.get("name")] = ca._PROP.sub(lambda m: props.get(m.group(1), m.group(0)),
+                                                           pr.get("value") or "")
+                w = ET.Element("frag")
+                w.tail = c.tail
+                if full in frags and full not in trail:
+                    fe = self._inline(ca._fragment(frags[full], sub), frags,
+                                      full.rsplit(".", 1)[0] if "." in full else ns, sub, trail + (full,))
+                    w.text = fe.text
+                    for x in fe:
+                        w.append(x)
+                else:
+                    raise Unsupported(f"조각 {full}을 풀지 못함")
+                new.append(w)
+            else:
+                new.append(self._inline(c, frags, ns, props, trail))
+        return new
+
+    def _expand(self, el, site, counter):
+        """요소 하나의 변형 목록 [(요소, 갈래 조건 목록)]. `<if>`는 넣음·뺌, `<choose>`는 갈래 하나."""
+        options_per_child = []
+        for c in el:
+            tag = _local(c.tag)
+            if tag == "if":
+                n = next(counter)
+                where = f"{site}#if{n}"
+                opts = [(self._empty(c.tail), [(c.get("test"), False, where)])]
+                for cc, conds in self._expand(c, site, counter):
+                    cc.tag = "frag"
+                    opts.append((cc, [(c.get("test"), True, where)] + conds))
+                options_per_child.append(opts)
+            elif tag == "choose":
+                n = next(counter)
+                whens = [x for x in c if _local(x.tag) == "when"]
+                other = next((x for x in c if _local(x.tag) == "otherwise"), None)
+                opts = []
+                for i, w in enumerate(whens):
+                    pre = [(x.get("test"), False, f"{site}#choose{n}.{j}") for j, x in enumerate(whens[:i])]
+                    for cc, conds in self._expand(w, site, counter):
+                        cc.tag, cc.tail = "frag", c.tail
+                        opts.append((cc, pre + [(w.get("test"), True, f"{site}#choose{n}.{i}")] + conds))
+                allno = [(x.get("test"), False, f"{site}#choose{n}.{j}") for j, x in enumerate(whens)]
+                if other is not None:
+                    for cc, conds in self._expand(other, site, counter):
+                        cc.tag, cc.tail = "frag", c.tail
+                        opts.append((cc, allno + conds))
+                else:
+                    opts.append((self._empty(c.tail), allno))
+                options_per_child.append(opts)
+            else:
+                options_per_child.append(self._expand(c, site, counter))
+        out = []
+        cap = self.cfg["max_variants"] + 1
+        for combo in itertools.product(*options_per_child) if options_per_child else [()]:
+            new = ET.Element(el.tag, dict(el.attrib))
+            new.text, new.tail = el.text, el.tail
+            conds = []
+            for cc, cs in combo:
+                new.append(copy.deepcopy(cc))
+                conds += cs
+            out.append((new, conds))
+            if len(out) >= cap:
+                break
+        return out
+
+    @staticmethod
+    def _empty(tail):
+        e = ET.Element("frag")
+        e.tail = tail
+        return e
+
+    # ---------------------------------------------------------------- 값 흐름(§9.5)
+    def _map_arg(self, node_id, line, callee_name):
+        """node_id 함수의 line 줄에서 callee_name을 부르는 호출의 인자 글자 목록."""
+        src, fn = self.fn_of(node_id)
+        for n in ca._walk(fn):
+            if n.type not in ("method_invocation", "call_expression") or not src.holds(n, line):
+                continue
+            nm = n.child_by_field_name("name") or n.child_by_field_name("function")
+            if nm is None or src.text(nm).split(".")[-1] != callee_name:
+                continue
+            al = n.child_by_field_name("arguments")
+            return [src.text(c) for c in (al.named_children if al is not None else []) if c.type != "comment"]
+        return None
+
+    def _params(self, node_id):
+        src, fn = self.fn_of(node_id)
+        ps = fn.child_by_field_name("parameters")
+        out = []
+        for p in (ps.named_children if ps is not None else []):
+            nm = p.child_by_field_name("name")
+            if nm is not None:
+                out.append(src.text(nm))
+        return out
+
+    def value(self, trail: Trail, key: str) -> Val:
+        """`#{key}`의 값: 자바 호출자들의 put → 화면 요청 데이터 → 미상."""
+        hops = trail.hops
+        # DAO 호출 메서드에서 Map 인자 이름
+        last = hops[-1]
+        callee, sid_pos = self._dao_method_name(last)
+        args = self._map_arg(last.src, last.line, callee) if callee else None
+        rest = [a for i, a in enumerate(args or []) if i != sid_pos]
+        var = rest[0].strip() if len(rest) == 1 else None
+        i = len(hops) - 1
+        node, line = last.src, last.line
+        while var is not None and node.startswith("java:"):
+            if not re.fullmatch(r"[A-Za-z_$][\w$]*", var):
+                return Val("unknown", reason=f"Map 인자 식 {var}")
+            v = self._put_value(node, line, var, key)
+            if v is not None:
+                return v
+            # 호출자로: 이 메서드의 형식 매개변수 위치 → 호출 지점 인자
+            ps = self._params(node)
+            if var not in ps:
+                return Val("unknown", reason=f"Map {var}의 출처가 매개변수가 아님({node})")
+            pos = ps.index(var)
+            j = i - 1
+            while j >= 0 and hops[j].dst != node:
+                j -= 1
+            if j < 0:
+                break
+            h = hops[j]
+            if h.via in ("mapping",):
+                return self._request_value(trail, key)
+            if h.via not in ("call", "override", "mapper_interface"):
+                break
+            if h.via == "override":
+                node, i = h.src, j
+                continue
+            cargs = self._map_arg(h.src, h.line, re.sub(r"\(.*\)$", "", node).split(".")[-1])
+            if not cargs or pos >= len(cargs):
+                return Val("unknown", reason=f"호출 인자 위치({h.src}:{h.line})")
+            var, node, line, i = cargs[pos].strip(), h.src, h.line, j
+        if node.startswith("java:") or var is None:
+            return Val("unknown", reason=f"#{{{key}}}의 출처 미상")
+        return self._request_value(trail, key)
+
+    def _dao_method_name(self, hop):
+        src, fn = self.fn_of(hop.src)
+        sid = hop.dst.split(":", 2)[2]
+        for n in ca._walk(fn):
+            if n.type == "method_invocation" and src.holds(n, hop.line):
+                al = n.child_by_field_name("arguments")
+                kids = [c for c in (al.named_children if al is not None else []) if c.type != "comment"]
+                for i, c in enumerate(kids):
+                    if c.type == "string_literal" and ca._strip_quotes(src.text(c)) == sid:
+                        return src.text(n.child_by_field_name("name")), i
+        return None, None
+
+    def _put_value(self, node, line, var, key):
+        """메서드 node에서 line 앞의 `var.put("key", 식)`. 없으면 None, 하나이고 지배하면 그 값, 그 밖은 미상."""
+        src, fn = self.fn_of(node)
+        g = Guards(src, fn, self.gloss, self.profile)
+        puts = []
+        for n in ca._walk(fn):
+            if n.type != "method_invocation":
+                continue
+            obj, nm = n.child_by_field_name("object"), n.child_by_field_name("name")
+            if obj is None or src.text(obj) != var or src.text(nm) not in self._putters():
+                continue
+            al = n.child_by_field_name("arguments")
+            a = [c for c in (al.named_children if al is not None else []) if c.type != "comment"]
+            if len(a) == 2 and a[0].type in ("string_literal",) and ca._strip_quotes(src.text(a[0])) == key:
+                if src.span(n)[0] < line:
+                    puts.append((n, a[1]))
+        if not puts:
+            return None
+        if len(puts) > 1:
+            return Val("unknown", reason=f"{var}.put(\"{key}\") 여러 곳(조건부 값)")
+        n, e = puts[0]
+        try:
+            pre = g.at(src.span(n)[0])
+            here = g.at(line)
+        except Unsupported as x:
+            return Val("unknown", reason=str(x))
+        if canon_json(cond_to_json(pre)) != canon_json(cond_to_json(here)) and pre != TRUE:
+            return Val("unknown", reason=f"{var}.put(\"{key}\")이 호출을 지배하지 않음(조건부 값)")
+        try:
+            return self._jval(g, e, 0)
+        except _NoVal as x:
+            return Val("unknown", reason=str(x))
+
+    def _putters(self):
+        return set(self.profile.get("map_putters") or ("put",))
+
+    # ---- 자바 식 → 값
+    def _java(self) -> dict:
+        return self.plat.get("java-spring") or {}
+
+    def _jtype(self, g: Guards, n, depth=0):
+        """'int' | 'real' | None(모름)."""
+        if depth > 12 or n is None:
+            return None
+        src = g.src
+        t = n.type
+        if t in ("decimal_integer_literal",):
+            return "int"
+        if t in ("decimal_floating_point_literal",):
+            return "real"
+        if t == "parenthesized_expression":
+            return self._jtype(g, n.named_children[0], depth + 1)
+        if t == "cast_expression":
+            ty = src.text(n.child_by_field_name("type"))
+            return "int" if ty in ("int", "long", "short", "byte") else ("real" if ty in ("double", "float") else None)
+        if t == "identifier":
+            decl = self._decl_type(g, src.text(n))
+            if decl in ("int", "long", "short", "byte", "Integer", "Long"):
+                return "int"
+            if decl in ("double", "float", "Double", "Float", "BigDecimal"):
+                return "real"
+            v = g.env.get(src.text(n))
+            return self._jtype(g, v, depth + 1) if v is not None else None
+        if t == "method_invocation":
+            callee, _ = g._callee(n)
+            j = self._java()
+            if callee in (j.get("integral_calls") or ()):
+                return "int"
+            if callee in (j.get("real_calls") or ()):
+                return "real"
+            fn = (j.get("numeric_calls") or {}).get(callee)
+            if fn and fn.get("type"):
+                return fn["type"]
+            return None
+        if t == "binary_expression":
+            a = self._jtype(g, n.child_by_field_name("left"), depth + 1)
+            b = self._jtype(g, n.child_by_field_name("right"), depth + 1)
+            if a is None or b is None:
+                return None
+            return "int" if a == b == "int" else "real"
+        return None
+
+    def _decl_type(self, g: Guards, name):
+        src = g.src
+        for n in ca._walk(g.fn):
+            if n.type in ("local_variable_declaration", "formal_parameter"):
+                ty = n.child_by_field_name("type")
+                for d in n.named_children:
+                    nm = d.child_by_field_name("name") if d.type == "variable_declarator" else (
+                        n.child_by_field_name("name") if n.type == "formal_parameter" else None)
+                    if nm is not None and src.text(nm) == name and ty is not None:
+                        return src.text(ty)
+        return None
+
+    def _jval(self, g: Guards, n, depth) -> Val:
+        e = self._jexpr(g, n, depth)
+        if isinstance(e, (int, float, str)) and not (isinstance(e, str) and e.startswith("T:")):
+            return _lit(e)
+        return Val("expr", e)
+
+    def _jexpr(self, g: Guards, n, depth):
+        """자바 식 → 산식 인자(수, 글자 상수, 용어 ID, 산식). 못 풀면 _NoVal."""
+        if depth > 16 or n is None:
+            raise _NoVal("식 깊이")
+        src = g.src
+        t = n.type
+        v, ok = g._lit(n)
+        if ok:
+            return v
+        if t == "parenthesized_expression":
+            return self._jexpr(g, n.named_children[0], depth + 1)
+        if t == "cast_expression":
+            ty = src.text(n.child_by_field_name("type"))
+            inner = self._jexpr(g, n.child_by_field_name("value"), depth + 1)
+            if ty in ("int", "long", "short", "byte"):
+                return {"op": "trunc", "args": [inner, 0]}
+            if ty in ("double", "float"):
+                return inner
+            raise _NoVal(f"형 변환 {ty}")
+        if t == "identifier":
+            nm = g.name_of(n)
+            if nm is not None:
+                return self._term_ref(nm)
+            val = g.env.get(src.text(n))
+            if val is not None:
+                return self._jexpr(g, val, depth + 1)
+            raise _NoVal(f"변수 {src.text(n)}의 값 미상")
+        if t == "method_invocation":
+            nm = g.name_of(n)
+            if nm is not None:
+                return self._term_ref(nm)
+            callee, args = g._callee(n)
+            spec = (self._java().get("numeric_calls") or {}).get(callee)
+            if spec is None:
+                raise _NoVal(f"호출 {callee}의 값 미상")
+            vals = [self._jexpr(g, a, depth + 1) for a in args]
+            return _fill(spec["expr"], vals)
+        if t == "binary_expression":
+            op = src.text(n.child_by_field_name("operator"))
+            a = self._jexpr(g, n.child_by_field_name("left"), depth + 1)
+            b = self._jexpr(g, n.child_by_field_name("right"), depth + 1)
+            if op in ("+", "-", "*"):
+                return {"op": op, "args": [a, b]}
+            if op == "/":
+                ta = self._jtype(g, n.child_by_field_name("left"))
+                tb = self._jtype(g, n.child_by_field_name("right"))
+                if ta is None or tb is None:
+                    raise _NoVal("나눗셈 피연산자 형식 미상")
+                q = {"op": "/", "args": [a, b]}
+                return {"op": "trunc", "args": [q, 0]} if ta == tb == "int" else q
+            raise _NoVal(f"연산 {op}")
+        raise _NoVal(f"식 {t}")
+
+    def _term_ref(self, name):
+        tid = self.gloss.term_of(name)
+        if tid is None:
+            raise _NoVal(f"이름 {name}에 용어 없음")
+        return tid
+
+    # ---- 화면 요청 데이터
+    def _ui(self) -> dict:
+        return self.plat.get("exbuilder6") or {}
+
+    def _request_value(self, trail: Trail, key: str) -> Val:
+        sub = next((h.dst for h in trail.hops if h.dst.startswith("sub:")), None)
+        if sub is None:
+            return Val("unknown", reason=f"#{{{key}}}: 화면 요청이 아닌 진입점의 매개변수")
+        n = self.g.node(sub)
+        if n is None or not n.get("file"):
+            return Val("unknown", reason=f"서브미션 {sub}의 화면 파일 없음")
+        ui = self._ui()
+        root = ET.fromstring(ca._blank_doctype(self.text(n["system"], n["file"])))
+        sid = sub.split("#", 1)[1]
+        cid = ui.get("control_id_attr", "id")
+        sub_el = next((x for x in root.iter() if _local(x.tag) in _lower(ui.get("submission_tags") or ["submission"])
+                       and x.get(cid) == sid), None)
+        if sub_el is None:
+            return Val("unknown", reason=f"서브미션 {sid} 요소 없음")
+        data_ids = [x.get(ui.get("request_data_attr", "dataid")) for x in sub_el.iter()
+                    if _local(x.tag) in _lower(ui.get("request_data_tags") or ["requestdata"])]
+        data_ids = [d for d in data_ids if d]
+        battr = ui.get("value_bind_attrs") or {}
+        hits = []
+        for el in root.iter():
+            for b in el:
+                if _local(b.tag) not in _lower(ui.get("value_bind_tags") or ()):
+                    continue
+                prop = b.get(battr.get("property", "property"))
+                if prop is not None and prop != ui.get("value_property", "value"):
+                    continue
+                if b.get(battr.get("data", "datacontrolid")) in data_ids and b.get(battr.get("column", "columnname")) == key:
+                    hits.append(el)
+        if not hits:
+            cols = self._data_columns(root, data_ids)
+            if key in cols:
+                return Val("unknown", reason=f"요청 열 {key}에 묶인 컨트롤 없음(값 출처 미상)")
+            return Val("unknown", reason=f"요청 데이터에 열 {key} 없음")
+        if len(hits) > 1:
+            return Val("unknown", reason=f"요청 열 {key}에 컨트롤 여럿")
+        ctl = hits[0]
+        if _local(ctl.tag) not in _lower(ui.get("choice_tags") or ()):
+            return Val("unknown", reason=f"요청 열 {key}은 입력 컨트롤({_local(ctl.tag)}) 값")
+        items = [x for x in ctl.iter() if _local(x.tag) in _lower(ui.get("item_tags") or ["item"])]
+        va, la = ui.get("item_value_attr", "value"), ui.get("item_label_attr", "label")
+        vals = [x.get(va) for x in items if x.get(va) is not None]
+        if not vals:
+            return Val("unknown", reason=f"선택 컨트롤 {ctl.get(cid)}의 항목 값 미상")
+        app = sub.split(":", 2)[2].split("#")[0]
+        return Val("choice", items=tuple(vals), origin=f"ui:{n['system']}:{app}#{ctl.get(cid)}",
+                   labels={x.get(va): x.get(la) for x in items})
+
+    def _data_columns(self, root, data_ids):
+        ui = self._ui()
+        cid = ui.get("control_id_attr", "id")
+        cols = set()
+        for el in root.iter():
+            if el.get(cid) in data_ids:
+                for c in el.iter():
+                    if _local(c.tag) in _lower(ui.get("data_column_tags") or ["column"]):
+                        cols.add(c.get(ui.get("data_column_name_attr", "name")))
+        return cols
+
+    # ---------------------------------------------------------------- 문장 → 조건·효과
+    def _bind_key(self, text):
+        m = re.fullmatch(r"\s*[#$]\{\s*([\w.]+)[^}]*\}\s*", text)
+        return m.group(1) if m else None
+
+    def _resolver(self, trail, site, rowsel_keys):
+        cs = self
+
+        class R(sql3.Resolver):
+            def operand(self, text):
+                k = cs._bind_key(text)
+                if k is not None:
+                    v = cs.value(trail, k)
+                    return ("const", v.value) if v.kind == "lit" else None
+                tid = cs.gloss.term_of(text.split(".")[-1])
+                return ("term", tid, cs.gloss.subject(tid)) if tid else None
+        return R(site=site)
+
+    def _test_cond(self, trail, test, polarity, where) -> Cond:
+        def name(key):
+            v = self.value(trail, key)
+            if v.kind == "lit":
+                return ("const", v.value)
+            tid = self.gloss.term_of(key)
+            return ("term", tid, self.gloss.subject(tid)) if tid else None
+
+        def opaque(text):
+            return Atom("unknown", text, None, site=f"{where}:{text}", side="code")
+        try:
+            c = _Ognl(test or "", name, opaque).parse()
+        except _NoVal:
+            c = Atom("unknown", test or "", None, site=where, side="code")
+        return c if polarity else Not(c)
+
+    def effects(self, trail: Trail):
+        """경로 하나 → [(조건, 행 선택 열, [(열, 용어, Val)], 종류, 테이블)] (변형마다)."""
+        kind, variants = self.statement(trail.stmt)
+        if kind not in ("update", "insert"):
+            self.stats["reads_unmodeled"] += 1
+            return []
+        out = []
+        site = f"{trail.stmt}"
+        for sql, tests in variants:
+            self.stats["variants"] += 1
+            tc = [self._test_cond(trail, t, p, w) for t, p, w in tests]
+            table, sets, where = _parse_write(kind, sql)
+            if table is None:
+                raise Unsupported(f"{kind.upper()} 모양({trail.stmt})")
+            wc, rowsel = self._where(trail, where, site)
+            vals = []
+            for col, val in sets:
+                tid = self.gloss.term_of(col)
+                if tid is None:
+                    continue
+                vals.append((col.upper(), tid, self._sql_value(trail, val)))
+            out.append((conj(*trail.conds, *tc, wc), rowsel, vals, kind, table))
+        return out
+
+    def _where(self, trail, where, site):
+        conds, rowsel = [], []
+        res = self._resolver(trail, site, self.keys)
+        for part in _split_and(where):
+            m = re.fullmatch(r"([\w.]+)\s*=\s*([#$]\{[^}]*\}|:\w+)|([#$]\{[^}]*\}|:\w+)\s*=\s*([\w.]+)", part.strip())
+            col = (m.group(1) or m.group(4)) if m else None
+            if col and norm_name(col.split(".")[-1]) in self.keys:
+                rowsel.append(col.split(".")[-1].upper())
+                continue
+            conds.append(sql3.filter_cond(part, res))
+        return conj(*conds), rowsel
+
+    def _sql_value(self, trail, text) -> Val:
+        t = text.strip()
+        k = self._bind_key(t)
+        if k is not None:
+            return self.value(trail, k)
+        v, ok = _sql_lit(t)
+        if ok:
+            return _lit(v)
+        return Val("unknown", reason=f"SQL 식 값 {t}")
+
+    # ---------------------------------------------------------------- 규칙
+    def _domain(self, tid):
+        return (self.gloss.entries.get(tid) or {}).get("domain")
+
+    def _split_premises(self, cond):
+        """맨 바깥 연언에서 전제 범주 용어만 쓰는 항을 뺀다 → (남은 조건, 전제 목록)."""
+        items = list(cond.items) if isinstance(cond, And) else [cond]
+        keep, prem = [], {}
+        for x in items:
+            terms = {p.term for p in _walk_preds(x)}
+            atoms = list(_walk_atoms(x))
+            if terms and not atoms and all(self._category(t) in self.premise_cats for t in terms) and len(terms) == 1:
+                t = next(iter(terms))
+                prem.setdefault(t, []).append(x)
+            else:
+                keep.append(x)
+        out = []
+        for t, cs in sorted(prem.items()):
+            e = self.gloss.entries[t]
+            codes = e.get("codes")
+            if not codes:
+                keep.extend(cs)
+                continue
+            allowed = [c for c in codes if all(_eval_code(x, t, c) for x in cs)]
+            base = {"term": t, "category": self._category(t), "confirmed_by": "profile"}
+            if len(allowed) == 1:
+                out.append(base | {"op": "=", "value": allowed[0]})
+            else:
+                out.append(base | {"op": "in", "value": allowed})
+        return conj(*keep), out
+
+    def _category(self, tid):
+        return (self.gloss.entries.get(tid) or {}).get("category")
+
+    def build(self) -> tuple[list, list, list]:
+        raw = []
+        for entry in self.entries():
+            self.stats["entries"] += 1
+            ctx = self.context(entry)
+            if ctx is None or "program" not in ctx:
+                self.stats["context_unknown"] += 1
+                self.ledger.append({"kind": "context_unknown", "entry": entry})
+            ctx = ctx or {}
+            for tr in self.trails(entry):
+                self.stats["trails"] += 1
+                try:
+                    effs = self.effects(tr)
+                except Unsupported as x:
+                    self.stats["unresolved_writes"] += 1
+                    self.ledger.append({"kind": "unresolved_statement", "entry": entry, "stmt": tr.stmt,
+                                        "reason": str(x)})
+                    continue
+                for cond, rowsel, vals, kind, table in effs:
+                    for col, tid, v in vals:
+                        raw.append({"entry": entry, "ctx": ctx, "cond": cond, "col": col, "term": tid, "val": v,
+                                    "rowsel": rowsel, "table": table, "stmt": tr.stmt, "approx": tr.approx})
+        rules, seen = [], set()
+        for r in raw:
+            for rule in self._rules(r):
+                k = canon_json({x: y for x, y in rule.items() if x != "id"})
+                if k in seen:
+                    continue
+                seen.add(k)
+                rule["id"] = f"code.{len(rules) + 1}"
+                rules.append(rule)
+        self.raw = raw
+        return rules, [], []
+
+    def _rules(self, r) -> list:
+        v, tid = r["val"], r["term"]
+        dom = self._domain(tid)
+        base_cond = r["cond"]
+        if v.kind == "unknown":
+            self.stats["unresolved_writes"] += 1
+            self.ledger.append({"kind": "unresolved_value", "entry": r["entry"], "stmt": r["stmt"],
+                                "column": r["col"], "reason": v.reason})
+            return []
+        outs = []
+        if v.kind == "choice":
+            for item in v.items:
+                lab = v.labels.get(item) or item
+                atom = Atom("choice", f"{lab} 선택", Origin(v.origin, RowBinding("self")), side="code")
+                outs.append((conj(base_cond, atom), _lit(item)))
+        else:
+            outs.append((base_cond, v))
+        rules = []
+        for cond, val in outs:
+            when, prem = self._split_premises(cond)
+            if dom in DECIDE_DOMAINS:
+                if val.kind != "lit":
+                    self.ledger.append({"kind": "unresolved_value", "entry": r["entry"], "stmt": r["stmt"],
+                                        "column": r["col"], "reason": "코드 열에 식 값"})
+                    continue
+                kind, role, eff = "ELIGIBILITY", "GRANT", {"type": "decide", "term": tid, "value": val.value}
+            elif val.kind == "lit":
+                kind, role, eff = "CALCULATION", "SET", {"type": "assign", "term": tid, "value": val.value}
+            else:
+                kind, role, eff = "CALCULATION", "SET", {"type": "compute", "term": tid, "expr": val.value}
+            rule = {"side": "code", "kind": kind, "role": role, "when": cond_to_json(when), "then": [eff],
+                    "context": dict(r["ctx"]), "entry": r["entry"]}
+            if prem:
+                rule["premises"] = prem
+            self.stats["effects"] += 1
+            rules.append(rule)
+        return rules
+
+
+# ================================================================ 도움
+
+def _lower(xs):
+    return {x.lower() for x in xs}
+
+
+def _fill(tpl, vals):
+    if isinstance(tpl, str) and re.fullmatch(r"\$\d+", tpl):
+        i = int(tpl[1:])
+        if i >= len(vals):
+            raise _NoVal("수 함수 인자 수")
+        return vals[i]
+    if isinstance(tpl, dict):
+        return {k: _fill(v, vals) for k, v in tpl.items()}
+    if isinstance(tpl, list):
+        return [_fill(v, vals) for v in tpl]
+    return tpl
+
+
+def _walk_preds(c):
+    if isinstance(c, Pred):
+        yield c
+    for x in getattr(c, "items", ()) or ():
+        yield from _walk_preds(x)
+    if hasattr(c, "item"):
+        yield from _walk_preds(c.item)
+
+
+def _walk_atoms(c):
+    if isinstance(c, Atom):
+        yield c
+    for x in getattr(c, "items", ()) or ():
+        yield from _walk_atoms(x)
+    if hasattr(c, "item"):
+        yield from _walk_atoms(c.item)
+
+
+def _eval_code(c, term, code) -> bool:
+    if c == TRUE:
+        return True
+    if c == FALSE:
+        return False
+    if isinstance(c, Pred):
+        if c.term != term:
+            raise CodeError("전제 평가")
+        if c.op == "=":
+            return code == c.value
+        if c.op == "!=":
+            return code != c.value
+        if c.op == "in":
+            return code in c.value
+        if c.op == "not_in":
+            return code not in c.value
+        if c.op == "not_null":
+            return True
+        if c.op == "is_null":
+            return False
+        raise CodeError(f"전제 연산 {c.op}")
+    if isinstance(c, Not):
+        return not _eval_code(c.item, term, code)
+    if isinstance(c, And):
+        return all(_eval_code(x, term, code) for x in c.items)
+    if isinstance(c, Or):
+        return any(_eval_code(x, term, code) for x in c.items)
+    raise CodeError("전제 식")
+
+
+_UPDATE = re.compile(r"^\s*UPDATE\s+([\w$#.]+)(?:\s+\w+)?\s+SET\s+(.*?)(?:\s+WHERE\s+(.*))?\s*$", re.I | re.S)
+_INSERT = re.compile(r"^\s*INSERT\s+INTO\s+([\w$#.]+)\s*\((.*?)\)\s*VALUES\s*\((.*)\)\s*$", re.I | re.S)
+
+
+def _parse_write(kind, sql):
+    if kind == "update":
+        m = _UPDATE.match(sql)
+        if not m:
+            return None, [], ""
+        sets = []
+        for x in _split_commas(m.group(2)):
+            if "=" not in x:
+                return None, [], ""
+            a, b = x.split("=", 1)
+            sets.append((a.strip(), b.strip()))
+        return m.group(1).upper(), sets, m.group(3) or ""
+    m = _INSERT.match(sql)
+    if not m:
+        return None, [], ""
+    cols = [c.strip() for c in m.group(2).split(",")]
+    vals = _split_commas(m.group(3))
+    if len(cols) != len(vals):
+        return None, [], ""
+    return m.group(1).upper(), list(zip(cols, [v.strip() for v in vals])), ""
+
+
+def _sql_lit(v: str):
+    v = v.strip()
+    if v.startswith("'") and v.endswith("'"):
+        return v[1:-1].replace("''", "'"), True
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", v):
+        return (float(v) if "." in v else int(v)), True
+    return None, False
+
+
+def _split_and(where: str) -> list:
+    if not where.strip():
+        return []
+    joins: list = []
+    parts = ca._split_top(where, ("AND", "OR"), joins)
+    if any(j.upper() == "OR" for j in joins):
+        return [where]
+    return [p.strip() for p in parts]
+
+
+# ================================================================ 사례 실행(code-1)
+
+def _platform(case_profile: dict) -> dict:
+    from .. import platform as P
+    prof = P.load()
+    for k, v in (case_profile or {}).items():
+        if k in prof and isinstance(v, dict):
+            prof[k] = dict(prof[k]) | v
+    return prof
+
+
+def build(data: dict) -> tuple[dict, dict]:
+    """code-1 입력 → (IR 묶음, 측정·장부). 지침 쪽은 IR 규칙 그대로(지침 층은 M6)."""
+    from .. import facts as F, linker as L
+    if data.get("format") != FORMAT:
+        raise CodeError(f"형식이 {FORMAT}이 아님")
+    gloss = Glossary(data["glossary"])
+    profile = data.get("profile") or {}
+    plat = _platform(profile)
+    roots = data["code"]["roots"] if "roots" in data["code"] else {"": data["code"]["files"]}
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        args, files = [], {}
+        for label, fs in sorted(roots.items()):
+            base = td / "src" / (label or "main")
+            for rel, text in fs.items():
+                p = base / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(text.encode("utf-8"))
+                files[(label or "main", rel)] = text
+            args.append(f"{label}={base}" if label else str(base))
+        F.build(args if len(args) > 1 else args[0], td / "facts.sqlite", profile=plat, workers=1)
+        L.link(td / "facts.sqlite", td / "graph.sqlite", plat)
+        g = L.Graph(td / "graph.sqlite")
+        try:
+            cs = CodeSide(g, lambda s, r: files.get((s, r)), gloss, profile, plat, data.get("db"), data.get("limits"))
+            crules, paths, reads = cs.build()
+        finally:
+            g.close()
+    grules = [dict(r, side="guide", id=r.get("id") or f"guide.{i}") for i, r in enumerate(data.get("guide") or (), 1)]
+    pairs = []
+    for a in data.get("alignment") or ():
+        pairs.append({"guide": a["guide"], "code": dict(a["code"], paths=[])})
+    bundle = {"format": "ir-case-1", "terms": gloss.ir_terms(), "rules": grules + crules, "paths": paths,
+              "reads": reads, "pairs": pairs}
+    for k in ("align", "config", "checks"):
+        if data.get(k) is not None:
+            bundle[k] = data[k]
+    return bundle, {"code": cs.stats, "ledger": cs.ledger}
+
+
+def run(data):
+    from . import pipeline
+    if isinstance(data, list):
+        return [run(x) for x in data]
+    bundle, _ = build(data)
+    return pipeline.run(bundle)
+
+
+__all__ = ["FORMAT", "CodeSide", "CodeError", "Val", "Trail", "build", "run"]

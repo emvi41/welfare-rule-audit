@@ -450,8 +450,533 @@
   },
   "code": {
    "stage": "M4",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "code-1",
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int",
+       "physical": [
+        "AGE"
+       ]
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "physical": [
+        "PAY_YN"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {
+      "map_getters": [
+       "get",
+       "getString",
+       "getInt",
+       "getValue"
+      ],
+      "value_preserving_calls": [
+       "Integer.parseInt",
+       "String.valueOf",
+       "Double.parseDouble"
+      ],
+      "row_binding": {
+       "applicant_keys": [
+        "APPL_ID"
+       ]
+      },
+      "menu": {
+       "ui/ElderPay.clx": {
+        "stage": "DECIDE",
+        "program": "T:PRG"
+       },
+       "batch/elderJob.xml#elderJob": {
+        "stage": "DECIDE",
+        "program": "T:PRG"
+       }
+      },
+      "mybatis": {
+       "dao_methods": [
+        {
+         "type": "CommonDao",
+         "method": "selectOne",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "selectList",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "insert",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "update",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "delete",
+         "arg": 0
+        }
+       ]
+      }
+     },
+     "code": {
+      "files": {
+       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/run.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+       "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/run.do\")\n    public void run(Map<String, Object> param) {\n        service.run(param);\n    }\n}\n",
+       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void run(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        if (age >= 65) {\n            commonDao.update(\"Pay.run\", param);\n        }\n    }\n}\n",
+       "batch/elderJob.xml": "<beans xmlns=\"http://www.springframework.org/schema/beans\" xmlns:batch=\"http://www.springframework.org/schema/batch\">\n  <bean id=\"tElderTasklet\" class=\"ElderTasklet\"/>\n  <batch:job id=\"elderJob\"><batch:step id=\"s1\"><batch:tasklet ref=\"tElderTasklet\"/></batch:step></batch:job>\n</beans>\n",
+       "batch/ElderTasklet.java": "public class ElderTasklet {\n    private CommonDao commonDao;\n\n    public Object execute(Object contribution, Object context) {\n        Map<String, Object> p = new HashMap<>();\n        commonDao.update(\"ElderBatch.run\", p);\n        return null;\n    }\n}\n",
+       "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"run\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId}\n  </update>\n</mapper>\n",
+       "mappers/ElderBatch.xml": "<mapper namespace=\"ElderBatch\">\n  <update id=\"run\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE AGE >= 70\n  </update>\n</mapper>\n"
+      }
+     },
+     "guide": [
+      {
+       "id": "g",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "g_r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      }
+     ],
+     "alignment": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      }
+     ]
+    },
+    {
+     "format": "code-1",
+     "glossary": [
+      {
+       "id": "T:AGE",
+       "domain": "int",
+       "physical": [
+        "AGE"
+       ]
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "physical": [
+        "PAY_YN"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      }
+     ],
+     "profile": {
+      "map_getters": [
+       "get",
+       "getString",
+       "getInt",
+       "getValue"
+      ],
+      "value_preserving_calls": [
+       "Integer.parseInt",
+       "String.valueOf",
+       "Double.parseDouble"
+      ],
+      "row_binding": {
+       "applicant_keys": [
+        "APPL_ID"
+       ]
+      },
+      "menu": {
+       "ui/ElderPay.clx": {
+        "stage": "DECIDE",
+        "program": "T:PRG"
+       },
+       "batch/elderJob.xml#elderJob": {
+        "stage": "DECIDE",
+        "program": "T:PRG"
+       }
+      },
+      "mybatis": {
+       "dao_methods": [
+        {
+         "type": "CommonDao",
+         "method": "selectOne",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "selectList",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "insert",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "update",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "delete",
+         "arg": 0
+        }
+       ]
+      }
+     },
+     "code": {
+      "files": {
+       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/run.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+       "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/run.do\")\n    public void run(Map<String, Object> param) {\n        service.run(param);\n    }\n}\n",
+       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void run(Map<String, Object> param) {\n        int age = Integer.parseInt(String.valueOf(param.get(\"age\")));\n        if (age >= 65) {\n            commonDao.update(\"Pay.run\", param);\n        }\n    }\n}\n",
+       "batch/elderJob.xml": "<beans xmlns=\"http://www.springframework.org/schema/beans\" xmlns:batch=\"http://www.springframework.org/schema/batch\">\n  <bean id=\"tElderTasklet\" class=\"ElderTasklet\"/>\n  <batch:job id=\"elderJob\"><batch:step id=\"s1\"><batch:tasklet ref=\"tElderTasklet\"/></batch:step></batch:job>\n</beans>\n",
+       "batch/ElderTasklet.java": "public class ElderTasklet {\n    private CommonDao commonDao;\n\n    public Object execute(Object contribution, Object context) {\n        Map<String, Object> p = new HashMap<>();\n        commonDao.update(\"ElderBatch.run\", p);\n        return null;\n    }\n}\n",
+       "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"run\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE APPL_ID = #{applId}\n  </update>\n</mapper>\n",
+       "mappers/ElderBatch.xml": "<mapper namespace=\"ElderBatch\">\n  <update id=\"run\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y' WHERE AGE >= 60\n  </update>\n</mapper>\n"
+      }
+     },
+     "guide": [
+      {
+       "id": "g",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "g_r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      }
+     ],
+     "alignment": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      }
+     ]
+    },
+    {
+     "format": "code-1",
+     "glossary": [
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ],
+       "physical": [
+        "PAY_YN"
+       ],
+       "meanings": {
+        "Y": "지급",
+        "N": "미지급",
+        "H": "보류"
+       }
+      },
+      {
+       "id": "T:AMT",
+       "domain": "money",
+       "physical": [
+        "PAY_AMT"
+       ]
+      }
+     ],
+     "profile": {
+      "map_getters": [
+       "get",
+       "getString",
+       "getInt",
+       "getValue"
+      ],
+      "value_preserving_calls": [
+       "Integer.parseInt",
+       "String.valueOf",
+       "Double.parseDouble"
+      ],
+      "row_binding": {
+       "applicant_keys": [
+        "APPL_ID"
+       ]
+      },
+      "menu": {
+       "ui/ElderPay.clx": {
+        "stage": "PAY",
+        "program": "T:PRG"
+       },
+       "batch/elderJob.xml#elderJob": {
+        "stage": "PAY",
+        "program": "T:PRG"
+       }
+      },
+      "mybatis": {
+       "dao_methods": [
+        {
+         "type": "CommonDao",
+         "method": "selectOne",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "selectList",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "insert",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "update",
+         "arg": 0
+        },
+        {
+         "type": "CommonDao",
+         "method": "delete",
+         "arg": 0
+        }
+       ]
+      }
+     },
+     "code": {
+      "files": {
+       "ui/ElderPay.clx": "<cl:screen xmlns:cl=\"urn:welfare-audit:fixture:clx\" xmlns:std=\"urn:welfare-audit:fixture:std\">\n  <cl:dataMap id=\"dmAppl\">\n    <cl:column name=\"applId\"/>\n    <cl:column name=\"age\"/>\n  </cl:dataMap>\n  <cl:submission id=\"subRun\" action=\"/elder/run.do\" mediaType=\"application/json\">\n    <cl:requestData dataid=\"dmAppl\"/>\n  </cl:submission>\n  <cl:button id=\"btnRun\" value=\"처리\">\n    <cl:listener std:sid=\"listener-1\" name=\"click\" handler=\"onRun\"/>\n  </cl:button>\n</cl:screen>\n",
+       "ui/ElderPay.js": "function onRun(e) {\n    app.lookup(\"subRun\").send();\n}\n",
+       "server/ElderPayCtr.java": "public class ElderPayCtr {\n    private final ElderPayService service;\n\n    public ElderPayCtr(ElderPayService service) {\n        this.service = service;\n    }\n\n    @RequestMapping(\"/elder/run.do\")\n    public void run(Map<String, Object> param) {\n        service.run(param);\n    }\n}\n",
+       "server/ElderPayService.java": "public class ElderPayService {\n    private final CommonDao commonDao;\n\n    public ElderPayService(CommonDao commonDao) {\n        this.commonDao = commonDao;\n    }\n\n    public void run(Map<String, Object> param) {\n        commonDao.update(\"Pay.run\", param);\n    }\n}\n",
+       "batch/elderJob.xml": "<beans xmlns=\"http://www.springframework.org/schema/beans\" xmlns:batch=\"http://www.springframework.org/schema/batch\">\n  <bean id=\"tElderTasklet\" class=\"ElderTasklet\"/>\n  <batch:job id=\"elderJob\"><batch:step id=\"s1\"><batch:tasklet ref=\"tElderTasklet\"/></batch:step></batch:job>\n</beans>\n",
+       "batch/ElderTasklet.java": "public class ElderTasklet {\n    private CommonDao commonDao;\n\n    public Object execute(Object contribution, Object context) {\n        Map<String, Object> p = new HashMap<>();\n        commonDao.update(\"ElderBatch.run\", p);\n        return null;\n    }\n}\n",
+       "mappers/Pay.xml": "<mapper namespace=\"Pay\">\n  <update id=\"run\">\n    UPDATE ELDER_APPL SET PAY_YN = 'Y', PAY_AMT = 820556 WHERE APPL_ID = #{applId}\n  </update>\n</mapper>\n",
+       "mappers/ElderBatch.xml": "<mapper namespace=\"ElderBatch\">\n  <update id=\"run\">\n    UPDATE ELDER_APPL SET PAY_AMT = 820000\n  </update>\n</mapper>\n"
+      }
+     },
+     "guide": [
+      {
+       "id": "g",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": true,
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       }
+      },
+      {
+       "id": "g_r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": true,
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       }
+      },
+      {
+       "id": "a",
+       "side": "guide",
+       "kind": "CALCULATION",
+       "role": "SET",
+       "when": true,
+       "then": [
+        {
+         "type": "assign",
+         "term": "T:AMT",
+         "value": 820556
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       },
+       "depends_on": {
+        "term": "T:PAY",
+        "kind": "ELIGIBILITY"
+       }
+      }
+     ],
+     "alignment": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      }
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "진입점 좁음",
+      "counterexample": {
+       "what": "진입점 좁음",
+       "entry": "batch:main:batch/elderJob.xml#elderJob",
+       "self": {
+        "T:AGE": 65
+       }
+      }
+     }
+    ],
+    [
+     {
+      "function": "T:PAY=Y@DECIDE",
+      "verdict": "넓음",
+      "counterexample": {
+       "what": "넓음",
+       "entry": "batch:main:batch/elderJob.xml#elderJob"
+      }
+     }
+    ],
+    [
+     {
+      "function": "T:PAY=Y@PAY",
+      "verdict": "일치"
+     },
+     {
+      "function": "T:AMT@PAY",
+      "verdict": "값 불일치",
+      "value": {
+       "event:main:ui/ElderPay#btnRun.click": "일치",
+       "batch:main:batch/elderJob.xml#elderJob": "값 불일치"
+      }
+     }
+    ]
+   ]
   }
  }
 }

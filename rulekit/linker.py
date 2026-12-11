@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS edges(src TEXT, dst TEXT, via TEXT, file TEXT, line I
 CREATE UNIQUE INDEX IF NOT EXISTS edges_key ON edges(src, dst, via);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst);
 CREATE TABLE IF NOT EXISTS gaps(kind TEXT, ref TEXT, count INTEGER, examples TEXT, PRIMARY KEY(kind, ref));
+CREATE TABLE IF NOT EXISTS sites(src TEXT, dst TEXT, via TEXT, line INTEGER, data TEXT, PRIMARY KEY(src, dst, via, line));
 """
 
 
@@ -375,7 +376,7 @@ class Linker:
         self.g.execute("PRAGMA journal_mode=WAL")
         self.g.execute("PRAGMA synchronous=OFF")
         self.g.executescript(_SCHEMA)
-        self.nbuf, self.ebuf = [], []
+        self.nbuf, self.ebuf, self.sbuf = [], [], []
         self._java_nodes()
         self._java_calls()
         self._overrides()
@@ -408,7 +409,10 @@ class Linker:
             self._flush()
 
     def edge(self, src, dst, via, file=None, line=None, data=None):
-        self.ebuf.append((src, dst, via, file, line, json.dumps(data, ensure_ascii=False) if data else None))
+        dj = json.dumps(data, ensure_ascii=False) if data else None
+        self.ebuf.append((src, dst, via, file, line, dj))
+        if line is not None:          # 같은 두 노드 사이 호출 자리가 여럿이어도 모두 남긴다(간선은 하나)
+            self.sbuf.append((src, dst, via, line, dj))
         if len(self.ebuf) >= 50000:
             self._flush()
 
@@ -419,6 +423,9 @@ class Linker:
         if self.ebuf:
             self.g.executemany("INSERT OR IGNORE INTO edges VALUES(?,?,?,?,?,?)", self.ebuf)
             self.ebuf = []
+        if self.sbuf:
+            self.g.executemany("INSERT OR IGNORE INTO sites VALUES(?,?,?,?,?)", self.sbuf)
+            self.sbuf = []
         if final:
             self.g.commit()
 
@@ -947,6 +954,9 @@ class Linker:
         verb = {"insert": "INSERT", "update": "UPDATE", "delete": "DELETE"}
         for node, st in self.stmt_info.items():
             s = node.split(":", 2)[1]
+            # 문장도 노드로 둔다(M4 코드 쪽이 매퍼 파일·줄을 찾는다). data: 종류·쓰는 테이블
+            self.node(node, "statement", s, st["rel"], st["line"],
+                      data={"kind": st["kind"], "writes": st["writes"]} if st["kind"] or st["writes"] else None)
             for inc in st["includes"]:
                 tgt = self._stmt(s, inc)
                 if tgt:
@@ -1081,6 +1091,15 @@ class Graph:
                 for d, v, f, ln, x in self.con.execute(
                     "SELECT dst, via, file, line, data FROM edges WHERE src = ? ORDER BY dst, via", (src,))]
 
+    def sites(self, src, dst, via):
+        """src → dst(via) 호출 자리 줄 번호 전부(간선 하나에 묶인 여러 호출)."""
+        try:
+            r = self.con.execute("SELECT line FROM sites WHERE src = ? AND dst = ? AND via = ? ORDER BY line",
+                                 (src, dst, via)).fetchall()
+        except sqlite3.OperationalError:       # 표가 없던 그래프
+            r = []
+        return [x[0] for x in r]
+
     def into(self, dst):
         return [{"from": s, "via": v, "file": f, "line": ln}
                 for s, v, f, ln in self.con.execute(
@@ -1107,6 +1126,10 @@ class Graph:
                     prev[d] = x
                     q.append(d)
         return None
+
+    def of_kind(self, *kinds):
+        q = "SELECT id FROM nodes WHERE kind IN (%s) ORDER BY id" % ",".join("?" * len(kinds))
+        return [r[0] for r in self.con.execute(q, kinds)]
 
     def gaps(self, kind=None):
         q = "SELECT kind, ref, count, examples FROM gaps" + (" WHERE kind = ?" if kind else "") + " ORDER BY kind, ref"

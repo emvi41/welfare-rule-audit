@@ -28,6 +28,9 @@ def run(layer: str, data):
     if layer == "code" and _fmt(data) == "code-link-1":
         from .. import linker
         return linker.run_case(data)
+    if layer == "code" and _fmt(data) == "code-1":
+        from . import codeside
+        return codeside.run(data)
     raise NotYet(f"{layer} 층 실행기는 아직 없음")
 
 

@@ -193,6 +193,19 @@ class CorpusBuilderTest(unittest.TestCase):
             self.assertEqual(lay["expect"], exp, n)
 
 
+    def test_code_m4_cases_match_builder(self):
+        try:
+            from tests.corpus import code_m4_cases
+        except ImportError:
+            self.skipTest("만드는 스크립트가 없는 설치(반입본)")
+        cases = dict((c["id"], c) for _, c in load_cases())
+        for n in sorted(code_m4_cases.CASE_FNS):
+            inp, exp = code_m4_cases.build(n)
+            lay = cases[n]["layers"]["code"]
+            self.assertEqual(lay["input"], inp, n)
+            self.assertEqual(lay["expect"], exp, n)
+
+
 class CorpusCaseTest(unittest.TestCase):
     """사례·층마다 시험 하나. 이름: test_case_NNN_<layer>."""
 

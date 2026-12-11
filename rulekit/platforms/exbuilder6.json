@@ -1,5 +1,5 @@
 {
-  "about": "플랫폼 프로필 exbuilder6(설계도 §9.2·§9.4). 화면 파일 안의 이름(태그·속성)은 여기 값만 쓴다. 실제 산출물 형식은 P0에서 실제 화면 3개로 확인한다.",
+  "about": "플랫폼 프로필 exbuilder6(설계도 §9.2·§9.4). 화면 파일 안의 이름(태그·속성)은 여기 값만 쓴다. 실제 산출물 형식은 P0에서 실제 화면 3개로 확인한다. 요청 데이터·값 결속·선택 컨트롤 태그(M4)도 [가정]이다.",
   "screen_extensions": [".clx"],
   "listener_tags": ["listener"],
   "listener_event_attr": "name",
@@ -7,5 +7,17 @@
   "control_id_attr": "id",
   "app_control_name": "app",
   "app_ref_attrs": {"embeddedapp": ["app"], "dialog": ["app"], "mdifolder": ["app"]},
-  "screen_ref_needs_slash": true
+  "screen_ref_needs_slash": true,
+  "submission_tags": ["submission"],
+  "request_data_tags": ["requestdata"],
+  "request_data_attr": "dataid",
+  "data_column_tags": ["column"],
+  "data_column_name_attr": "name",
+  "value_bind_tags": ["datamapbind", "datasetbind"],
+  "value_bind_attrs": {"data": "datacontrolid", "column": "columnname", "property": "property"},
+  "value_property": "value",
+  "choice_tags": ["combobox", "radiobutton", "listbox", "checkboxgroup"],
+  "item_tags": ["item"],
+  "item_value_attr": "value",
+  "item_label_attr": "label"
 }

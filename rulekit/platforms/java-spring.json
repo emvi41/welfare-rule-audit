@@ -14,5 +14,15 @@
   "primitives": ["int", "long", "short", "byte", "double", "float", "boolean", "char", "void", "var"],
   "bean_annotations": ["Service", "Component", "Repository", "Controller", "RestController", "Configuration"],
   "qualifier_annotations": {"Qualifier": "value", "Resource": "name"},
-  "entry_annotations": ["Scheduled"]
+  "entry_annotations": ["Scheduled"],
+  "integral_calls": ["Integer.parseInt", "Long.parseLong", "Integer.valueOf", "Long.valueOf"],
+  "real_calls": ["Double.parseDouble", "Float.parseFloat", "Double.valueOf"],
+  "numeric_calls": {
+    "Math.floor": {"expr": {"op": "floor", "args": ["$0"]}, "type": "real"},
+    "Math.ceil": {"expr": {"op": "ceil", "args": ["$0"]}, "type": "real"},
+    "Math.abs": {"expr": {"op": "abs", "args": ["$0"]}},
+    "Math.max": {"expr": {"op": "max", "args": ["$0", "$1"]}},
+    "Math.min": {"expr": {"op": "min", "args": ["$0", "$1"]}},
+    "Math.round": {"expr": {"op": "floor", "args": [{"op": "+", "args": ["$0", 0.5]}]}, "type": "int"}
+  }
 }
