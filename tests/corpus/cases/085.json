@@ -4,8 +4,151 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "c1",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "and": [
+        {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        {
+         "opaque": true,
+         "kind": "unknown",
+         "text": "FLAG = 'Y'",
+         "origin": {
+          "source": "sql:x.sel#FLAG",
+          "row": {
+           "role": "self",
+           "select": []
+          }
+         }
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "S1"
+     },
+     {
+      "id": "c2",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "and": [
+        {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        {
+         "opaque": true,
+         "kind": "unknown",
+         "text": "FLAG = 'Y'",
+         "origin": {
+          "source": "sql:x.sel#FLAG",
+          "row": {
+           "role": "rel:spouse",
+           "select": []
+          }
+         }
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "S2"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ],
+    "checks": [
+     "merge"
+    ]
+   },
+   "expect": [
+    {
+     "function": "병합:code",
+     "verdict": "합치지 않음"
+    }
+   ]
   },
   "code": {
    "stage": "M4",

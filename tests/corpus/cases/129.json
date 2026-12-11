@@ -4,8 +4,221 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:INC",
+      "domain": "money",
+      "null": {
+       "nullable": true
+      }
+     },
+     {
+      "id": "T:MARK",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ],
+      "null": {
+       "nullable": true
+      }
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "and": [
+        {
+         "term": "T:AGE",
+         "subject": "any",
+         "op": ">=",
+         "value": 65
+        },
+        {
+         "not": {
+          "term": "T:INC",
+          "subject": "any",
+          "op": ">",
+          "value": 100
+         }
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "and": [
+        {
+         "term": "T:AGE",
+         "subject": "any",
+         "op": ">=",
+         "value": 65
+        },
+        {
+         "not": {
+          "term": "T:INC",
+          "subject": "any",
+          "op": ">",
+          "value": 100
+         }
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "c",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:MARK",
+       "subject": "any",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "E1"
+     }
+    ],
+    "paths": [
+     {
+      "id": "W",
+      "column": "MARK",
+      "values": [
+       "Y"
+      ],
+      "cond": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "row_subject": "member"
+     },
+     {
+      "id": "Z",
+      "column": "MARK",
+      "values": [
+       "N"
+      ],
+      "cond": {
+       "term": "T:INC",
+       "subject": "self",
+       "op": ">",
+       "value": 100
+      },
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "source_state": [
+       "Y"
+      ],
+      "row_subject": "member"
+     }
+    ],
+    "reads": [
+     {
+      "id": "R",
+      "column": "MARK",
+      "op": "=",
+      "term": "T:MARK",
+      "pred": {
+       "term": "T:MARK",
+       "subject": "any",
+       "op": "=",
+       "value": "Y"
+      },
+      "value": "Y",
+      "mode": "exists"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "판단 불가",
+     "subtype": [
+      "미분류 조건 의존"
+     ],
+     "warnings": [
+      "상태 이탈 순서 전제",
+      "폐쇄 세계 전제"
+     ]
+    }
+   ]
   }
  }
 }

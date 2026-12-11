@@ -4,8 +4,207 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:AMT",
+      "domain": "money"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     },
+     {
+      "id": "T:SIZE",
+      "domain": "int",
+      "default_subject": "household"
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "a",
+      "side": "guide",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": {
+       "term": "T:SIZE",
+       "subject": "household",
+       "op": "=",
+       "value": 1
+      },
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 820556
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "depends_on": {
+       "term": "T:PAY",
+       "kind": "ELIGIBILITY"
+      }
+     },
+     {
+      "id": "c",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     },
+     {
+      "id": "ca",
+      "side": "code",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": {
+       "and": [
+        {
+         "term": "T:AGE",
+         "subject": "self",
+         "op": ">=",
+         "value": 65
+        },
+        {
+         "term": "T:SIZE",
+         "subject": "household",
+         "op": "=",
+         "value": 1
+        }
+       ]
+      },
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": {
+         "opaque": true,
+         "kind": "unknown",
+         "text": "기준 금액",
+         "origin": {
+          "source": "sql:base.selectOne#AMT",
+          "row": {
+           "role": "self",
+           "select": [
+            "가구원수 = #{n}"
+           ]
+          }
+         },
+         "reason": "행 미결정"
+        }
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@PAY",
+     "verdict": "일치"
+    },
+    {
+     "function": "T:AMT@PAY",
+     "verdict": "판단 불가",
+     "subtype": [
+      "미분류 조건 의존",
+      "행 미결정"
+     ]
+    }
+   ]
   },
   "code": {
    "stage": "M4",

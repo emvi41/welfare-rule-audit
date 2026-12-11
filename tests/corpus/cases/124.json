@@ -4,8 +4,301 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:INV",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N"
+      ]
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     },
+     {
+      "id": "T:SEQ",
+      "domain": "int"
+     },
+     {
+      "id": "T:STAT",
+      "domain": "code",
+      "codes": [
+       "01",
+       "03",
+       "09",
+       "Y",
+       "N"
+      ],
+      "null": {
+       "nullable": true
+      }
+     }
+    ],
+    "rules": [
+     {
+      "id": "gi",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:INV",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      }
+     },
+     {
+      "id": "gi_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:INV",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      }
+     },
+     {
+      "id": "gd",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:INV",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "gd_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:INV",
+       "subject": "self",
+       "op": "=",
+       "value": "Y"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "cd",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:STAT",
+       "subject": "self",
+       "op": "=",
+       "value": "03"
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "E1"
+     }
+    ],
+    "paths": [
+     {
+      "id": "I_K",
+      "column": "STAT",
+      "values": [
+       "03"
+      ],
+      "cond": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "context": {
+       "program": "T:PRG",
+       "stage": "INVESTIGATE"
+      },
+      "keys": {
+       "T:BIZ": [
+        "K"
+       ],
+       "T:KIND": null
+      },
+      "key_origins": {
+       "T:KIND": {
+        "source": "req:kindCd",
+        "row": {
+         "role": "self",
+         "select": []
+        }
+       }
+      },
+      "current": "new_latest",
+      "inserts": true
+     },
+     {
+      "id": "I_P2",
+      "column": "STAT",
+      "values": [
+       "03"
+      ],
+      "cond": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 18
+      },
+      "context": {
+       "program": "T:PRG2",
+       "stage": "INVESTIGATE"
+      },
+      "keys": {
+       "T:BIZ": [
+        "P2"
+       ],
+       "T:KIND": [
+        "1"
+       ]
+      }
+     }
+    ],
+    "reads": [
+     {
+      "id": "R",
+      "column": "STAT",
+      "op": "=",
+      "term": "T:STAT",
+      "pred": {
+       "term": "T:STAT",
+       "subject": "self",
+       "op": "=",
+       "value": "03"
+      },
+      "value": "03",
+      "keys": {
+       "T:BIZ": [
+        "K"
+       ],
+       "T:KIND": [
+        "1"
+       ]
+      },
+      "current": {
+       "term": "T:SEQ",
+       "subject": "self",
+       "op": "=",
+       "value": 0
+      }
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ],
+    "align": {
+     "T:PRG|INVESTIGATE": {
+      "T:INV": "none"
+     }
+    },
+    "config": {
+     "business_keys": [
+      "T:BIZ"
+     ]
+    }
+   },
+   "expect": [
+    {
+     "function": "T:INV=Y@INVESTIGATE",
+     "verdict": "적용 제외",
+     "subtype": [
+      "대응 코드 효과 없음(펼침으로 비교)"
+     ]
+    },
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "판단 불가",
+     "subtype": [
+      "미분류 조건 의존",
+      "행 선택 미상 경로 의존"
+     ],
+     "warnings": [
+      "폐쇄 세계 전제"
+     ]
+    }
+   ]
   },
   "code": {
    "stage": "M4",

@@ -212,6 +212,22 @@ def _lit(dim, s):
     return [bx.Box.of({dim: s})] if not s.empty() else []
 
 
+def _num_gap(p: Pred, dom) -> tuple | None:
+    """`!= v`·`not_in` 술어가 빼는 값이 빈틈 없는 한 구간 [a, b]이면 (a, b). 정수 용어는 연속 정수 목록, 그 밖은 한 값만."""
+    if p.op == "!=" and isinstance(p.value, (int, float)) and not isinstance(p.value, bool):
+        return (p.value, p.value)
+    if p.op != "not_in" or not isinstance(p.value, tuple) or not p.value:
+        return None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in p.value):
+        return None
+    vals = sorted(set(p.value))
+    if len(vals) == 1:
+        return (vals[0], vals[0])
+    if dom.integer and all(isinstance(v, int) for v in vals) and vals == list(range(vals[0], vals[-1] + 1)):
+        return (vals[0], vals[-1])
+    return None
+
+
 def _bool(dim, v=True):
     return _lit(dim, bx.FinSet({v}, bx.BOOL.universe))
 
@@ -395,6 +411,10 @@ class Converter:
                 base = sp.intersect(ex, _lit(mx, S(op, p.value)))
             elif op in ("<=", "<"):
                 base = sp.intersect(ex, _lit(mn, S(op, p.value)))
+            elif (gap := _num_gap(p, dmx)) is not None:
+                # 어느 가구원이 값 구간 [a, b] 밖(⊥ 아님) = 최솟값 < a 또는 최댓값 > b(구간에 빈틈이 없을 때만)
+                a, b = gap
+                base = sp.intersect(ex, sp.union(_lit(mn, S("<", a)), _lit(mx, S(">", b))))
             else:
                 return self._atom(p)
         else:

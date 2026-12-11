@@ -8,7 +8,8 @@
 - `rules`: IR-1 규칙(지침·코드). 코드 규칙의 `entry`는 진입점.
 - `paths`: 상태 쓰기·이탈 경로(`StatePath.from_dict`) + `context`(그 경로의 코드 효과 지점 맥락 {program, stage}).
 - `reads`: 코드가 상태를 읽는 곳. `StateRead` 칸 + `pred`(코드 식 안의 그 술어) + `rules`(그 술어가 이 읽기인 코드 규칙,
-  없으면 그 술어를 가진 모든 코드 규칙).
+  없으면 그 술어를 가진 모든 코드 규칙) + `of_path`(이 읽기가 그 경로 자신의 원래 상태 조건이면 그 경로 ID: 그 경로의
+  "실행 직전 상태"라 그 경로를 뺀 나머지 경로로 치환한다, §9.7 다단 치환).
 - `pairs`: 효과 정렬 결과. 지침 효과 (용어, 값) ↔ 코드 효과 (용어, 값)과 그 코드 효과 지점에 속한 경로(`paths`).
 - `align`: 맥락("사업|단계") → 정렬 항목 → 상태(`done`·`none`·`technical`·`outside`는 닫힘, 나머지는 미완).
   항목이 객체면 `{"status", "rule"}`이고, 그 규칙이 결정 함수에 들어가지 않는 규칙(MANUAL 등)이면 막지 않는다.
@@ -54,6 +55,7 @@ class Read:
     sr: su.StateRead
     pred: Pred
     rules: tuple | None
+    of_path: str | None = None
 
 
 @dataclass
@@ -153,7 +155,7 @@ def load(d: dict) -> Bundle:
         cur = cond_from_json(r["current"], f"read {r['id']}.current") if r.get("current") is not None else None
         sr = su.StateRead(r["id"], r["column"], r["op"], value, r.get("term", pred.term), r.get("mode", "row"),
                           r.get("rel"), r.get("keys"), cur, r.get("row_subject", "self"), bool(r.get("members", True)))
-        reads.append(Read(sr, pred, tuple(r["rules"]) if r.get("rules") is not None else None))
+        reads.append(Read(sr, pred, tuple(r["rules"]) if r.get("rules") is not None else None, r.get("of_path")))
     pairs = [Pair((p["guide"]["term"], p["guide"].get("value")), (p["code"]["term"], p["code"].get("value")),
                   tuple(p["code"].get("paths") or ())) for p in d.get("pairs") or []]
     return Bundle(terms, rules, paths, path_ctx, reads, pairs, d.get("align") or {}, d.get("config") or {},
@@ -254,7 +256,8 @@ class Pipeline:
 
     def sub(self, rd: Read) -> su.Substitution:
         if rd.sr.id not in self._subs:
-            self._subs[rd.sr.id] = su.substitute_deep(rd.sr, self.b.paths, self.b.terms, self.scfg, depth=self.depth)
+            paths = [p for p in self.b.paths if p.id != rd.of_path]
+            self._subs[rd.sr.id] = su.substitute_deep(rd.sr, paths, self.b.terms, self.scfg, depth=self.depth)
         return self._subs[rd.sr.id]
 
     def concept(self, rd: Read):
@@ -692,8 +695,12 @@ def _recheck_value(judge, g: vd.GuideValue, c: vd.CodeValue, v: vd.Verdict, dep,
 
 
 def _out(label, v: vd.Verdict, cx_ok, extra_notes=()) -> dict:
-    d = {"function": label, "verdict": v.kind, "label": v.label, "proof": v.proof,
-         "subtypes": list(v.subtypes) + [r for r in v.reasons if r not in v.subtypes],
+    kind, subs = v.kind, list(v.subtypes) + [r for r in v.reasons if r not in v.subtypes]
+    if kind == vd.V_NO_AREA:
+        # 함수 판정의 "비교 영역 없음"은 판단 불가의 하위 유형이다(§10.4, 일치로 세지 않음). 진입점 표시는 그대로 둔다.
+        kind, subs = vd.V_UNKNOWN, [vd.V_NO_AREA] + subs
+    d = {"function": label, "verdict": kind, "label": v.label, "proof": v.proof,
+         "subtypes": subs,
          "warnings": list(v.warnings), "excluded": list(v.excluded), "notes": list(v.notes) + list(extra_notes),
          "counterexamples": list(v.counterexamples) + [cx for e in v.entries.values() for cx in e.counterexamples],
          "counterexample_ok": cx_ok}

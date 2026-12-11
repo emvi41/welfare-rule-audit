@@ -54,6 +54,7 @@ TERMS = {
     "T:AUTH": {"id": "T:AUTH", "domain": "bool", "category": "permission"},
     "T:TA": {"id": "T:TA", "domain": "code", "codes": ["Y", "N"]},       # 지침 임시 효과 용어(A장)
     "T:TB": {"id": "T:TB", "domain": "code", "codes": ["Y", "N"]},       # 지침 임시 효과 용어(B장)
+    "T:STATX": {"id": "T:STATX", "domain": "code", "null": {"nullable": True}},   # 코드 그룹 없는 상태 열
 }
 
 
@@ -820,6 +821,648 @@ def c70():
     return (bundle([G("g", "GRANT", AGE65), C("c1", AND(AGE65, a), "S1"), C("c2", AND(b, AGE65), "S2")],
                    checks=["merge"]),
             [E("병합:code", "합침", notes=["c1,c2"])])
+
+
+@case(74)
+def c74():
+    """A장 "근로소득이 있는 가구에 지급"(임시 효과 t_A, 코드 효과로 확정), B장 "소득인정액이 기준 이하인 경우 급여를 지원"
+    (t_B, 효과 정렬 대기) → 같은 맥락에 정렬 미완 항목이 있어 A장 함수의 확정 판정(거짓 좁음)을 통합 대기로 보류."""
+    return (bundle([G("a", "GRANT", EARN, then=eff("T:TA", "Y")), G("b", "GRANT", INC100, then=eff("T:TB", "Y")),
+                    C("c", AND(EARN, INC100))],
+                   pairs=[PAIR("T:TA", "Y", "T:PAY", "Y")], align={"T:PRG|DECIDE": {"T:TB": "pending"}}),
+            [E("T:TA=Y@DECIDE", "판단 불가", sub=[HOLD]), E("T:TB=Y@DECIDE", "미구현 후보", sub=["효과 미정렬"])])
+
+
+@case(75)
+def c75():
+    """지침 효과는 모두 정렬됐으나 같은 맥락에 정렬되지 않은 코드 효과 지점(같은 지급 효과를 다른 열에 씀)이 남음 → 통합 대기."""
+    return (bundle([*G2("g", AGE65), C("c", AGE65), C("c2", P("T:AGE", ">=", 60), "E2", then=eff("T:FLAGCOL", "Y"))],
+                   align={"T:PRG|DECIDE": {"code:T:FLAGCOL": "pending"}}),
+            [E(F, "판단 불가", sub=[HOLD]), E("code:T:FLAGCOL=Y@DECIDE", "코드 단독")])
+
+
+CHILD = P("T:AGE", "<", 18)
+
+
+def _child_guide():
+    """지침: 아동(18세 미만) 지급 + 시설 아동 특칙(대상 구분 용어가 시설 여부)."""
+    sp = dict(population=FACY, specificity="special")
+    return [*G2("g", CHILD), G("s", "GRANT", CHILD, overrides=["g"], **sp),
+            G("sr", "REQUIRE", CHILD, overrides=["g_r"], **sp)]
+
+
+@case(76)
+def c76():
+    """시설 화면 A는 시설 ∧ 12세 미만, 통합 화면 B는 대상 술어 없이 18세 미만 전체 → B에 대상 근거가 없어 모든 진입점 대상이
+    정의역 전체, A의 진입점 좁음(일치 아님)."""
+    return (bundle([*_child_guide(), C("a", AND(FACY, P("T:AGE", "<", 12)), "A"), C("b", CHILD, "B")]),
+            [E(F, "진입점 좁음", cx=CX("진입점 좁음", entry="A"))])
+
+
+@case(77)
+def c77():
+    """76의 지침, 시설 화면 A는 시설 ∧ 12세 미만, 재가 화면 B는 ¬시설 ∧ 18세 미만(둘 다 경로 조건이 대상 근거) → 합이 좁음
+    (반례: 시설 12~17세)."""
+    return (bundle([*_child_guide(), C("a", AND(FACY, P("T:AGE", "<", 12)), "A"),
+                    C("b", AND(P("T:FAC", "=", "N"), CHILD), "B")]),
+            [E(F, "좁음", cx=CX("좁음", T_FAC="Y"))])
+
+
+ONE = P("T:SIZE", "=", 1, s="household")
+DEP = {"depends_on": {"term": "T:PAY", "kind": "ELIGIBILITY"}}
+
+
+@case(78)
+def c78():
+    """1인 기준액 지침 820,556, 온라인 계산 820,556, 배치 재계산 820,000 → 온라인 일치·배치 값 불일치(11번의 값 효과판)."""
+    return (bundle([*G2("g", AGE65, stage="PAY"), GS("a", ONE, 820556, **DEP), C("c", AGE65, stage="PAY"),
+                    CS("on", AND(AGE65, ONE), 820556, entry="ONLINE"), CS("bt", AND(AGE65, ONE), 820000, entry="BATCH")]),
+            [E("T:PAY=Y@PAY", "일치"), E(FA, "값 불일치", value={"ONLINE": "일치", "BATCH": "값 불일치"})])
+
+
+@case(79)
+def c79():
+    """한 진입점에서 호출 순서가 동적인 두 매퍼 쿼리가 겹치는 행(70세 이상)에 다른 금액을 씀 → 코드 내부 값 충돌."""
+    return (bundle([*G2("g", AGE65, stage="PAY"), GS("a", AGE65, 100, **DEP), C("c", AGE65, stage="PAY"),
+                    CS("q1", AGE65, 100), CS("q2", P("T:AGE", ">=", 70), 200)]),
+            [E("T:PAY=Y@PAY", "일치"), E(FA, "판단 불가", sub=["코드 내부 값 충돌"])])
+
+
+PICK = OPQ("choice", "지급 선택", source="ui:dec#cmb_pay")
+
+
+@case(80)
+def c80():
+    """지침 "65세 이상 지급", 코드는 담당자가 화면에서 "지급"을 골라야만 지급하고 다른 조건 없음 → 수동 결정 의존."""
+    return (bundle([*G2("g", AGE65), C("c", PICK)]),
+            [E(F, "수동 결정", sub=["수동 결정 의존(하한을 사람 선택에 맡김)"])])
+
+
+ANY65 = P("T:AGE", ">=", 65, s="any")
+
+
+@case(81)
+def c81():
+    """지침 "신청자 본인이 만 65세 이상인 경우에 한하여 지급"(L = U), 코드는 가구원 아무나 65세 이상 → 넓음(반례: 2인 가구)."""
+    return (bundle([*G2("g", AGE65), C("c", ANY65)]),
+            [E(F, "넓음", cx=CX("넓음", entry="E1", members=2))])
+
+
+@case(82)
+def c82():
+    """81의 지침, 코드 본인 ≥ 65 ∧ EXISTS(가구원 ≥ 65) → 본인이 65세 이상이면 존재도 참이라 좁음 반례 가구가 없어 일치."""
+    return (bundle([*G2("g", AGE65), C("c", AND(AGE65, ANY65))]), [E(F, "일치")])
+
+
+@case(83)
+def c83():
+    """지침 "가구원 중 만 65세 이상인 사람이 있는 가구에 한하여 지급", 코드 EXISTS(가구원 나이 ≥ 65) → 일치."""
+    return (bundle([*G2("g", ANY65), C("c", ANY65)]), [E(F, "일치")])
+
+
+FLAG_SELF = OPQ("unknown", "FLAG = 'Y'", source="sql:x.sel#FLAG", role="self")
+FLAG_SPOUSE = OPQ("unknown", "FLAG = 'Y'", source="sql:x.sel#FLAG", role="rel:spouse")
+
+
+@case(84)
+def c84():
+    """81의 지침, 코드 `if (A.FLAG = 'Y') 나이 ≥ 65 → 지급; else if (B.FLAG <> 'Y') 나이 ≥ 65 → 지급`(A 본인 행, B 배우자 행)
+    → 행 결속이 달라 서로 다른 원자라 조건이 65세 ∧ (a ∨ ¬b)로 남아 판단 불가(같은 원자로 보아 일치 증명이면 실패)."""
+    code = OR(AND(FLAG_SELF, AGE65), AND(NOT(FLAG_SELF), NOT(FLAG_SPOUSE), AGE65))
+    return (bundle([*G2("g", AGE65), C("c", code)]), [E(F, "판단 불가", sub=[OPAQUE])])
+
+
+@case(85)
+def c85():
+    """두 진입점이 같은 테이블 열을 읽되 한쪽은 본인 행, 다른 쪽은 배우자 행 → 다른 원자라 합치지 않음(70과 대비)."""
+    return (bundle([G("g", "GRANT", AGE65), C("c1", AND(AGE65, FLAG_SELF), "S1"), C("c2", AND(AGE65, FLAG_SPOUSE), "S2")],
+                   checks=["merge"]),
+            [E("병합:code", "합치지 않음")])
+
+
+@case(88)
+def c88():
+    """45와 같지만 시설 여부가 지침 population에 없고 메뉴 근거도 없음 → 진입점 대상이 정의역 전체라 진입점 좁음."""
+    fac, home = FACY, P("T:FAC", "=", "N")
+    return (bundle([*G2("g", INC100), C("cf", AND(fac, INC100), "FAC"), C("ch", AND(home, INC100), "HOME")]),
+            [E(F, "진입점 좁음")])
+
+
+@case(89)
+def c89():
+    """코드 그룹이 없는 상태 열, 한 경로의 쓰기 값 집합을 구하지 못함 → 관측된 상태 값마다 미해석으로 계상, 단계 간 미해석."""
+    rules = [*G2("gi", AGE65, then=eff("T:INV", "Y"), stage="INVESTIGATE"), *G2("gd", P("T:INV", "=", "Y")),
+             C("ci", AGE65, "E0", then=eff("T:STATX", "Y"), stage="INVESTIGATE"), C("cd", P("T:STATX", "=", "Y"))]
+    paths = [W("A", "STATX", ["Y"], AGE65, stage="INVESTIGATE"), W("B", "STATX", None, True, stage="INVESTIGATE")]
+    return (bundle(rules, paths=paths, reads=[RD("P", "STATX", "=", "Y", term="T:STATX")],
+                   pairs=[PAYPAIR, PAIR("T:INV", "Y", "T:STATX", "Y", paths=["A"])]),
+            [E(FI, "일치"), E(F, "판단 불가", sub=["단계 간 미해석"])])
+
+
+@case(90)
+def c90():
+    """지침 "소득인정액이 기준 이하인 경우에 한하여 지급"(주체 표지 없음, 용어 기본 주체 가구, 값 없음 불허), 코드 가구 소득인정액
+    열 비교 → 일치(⊥ 허용 변형은 111)."""
+    h = P("T:HINC", "<=", 100, s="household")
+    return (bundle([*G2("g", h), C("c", h)]), [E(F, "일치")])
+
+
+@case(91)
+def c91():
+    """같은 사업·결정 단계에서 화면 A가 65세 이상에게 자격을 결정해 상태를 쓰고, 산정 배치 B는 자격 상태인 사람에게 1인 820,000,
+    지침 1인 820,556(depends_on = 자격) → 정의역은 자격 전체(코드 전체 합)라 B의 값 불일치(산정만 하는 진입점이 사라지지 않음)."""
+    st = P("T:STAT", "=", "Y")
+    rules = [*G2("g", AGE65), GS("a", ONE, 820556, stage="DECIDE", **DEP),
+             C("ca", AGE65, "A", then=eff("T:STAT", "Y")), CS("cb", AND(st, ONE), 820000, entry="B", stage="DECIDE")]
+    return (bundle(rules, paths=[W("W", "STAT", ["Y"], AGE65)], reads=[RD("P", "STAT", "=", "Y")],
+                   pairs=[PAIR("T:PAY", "Y", "T:STAT", "Y", paths=["W"])]),
+            [E(F, "일치"), E("T:AMT@DECIDE", "값 불일치", value={"B": "값 불일치"})])
+
+
+@case(92)
+def c92():
+    """값 효과의 짝이 있으나 코드의 자격(60세 미만)과 값 진입점 guard가 지침 자격(65세 이상)과 전혀 겹치지 않음 → 값 정의역이
+    비어 비교 영역 없음(판단 불가의 하위 유형, 일치로 세지 않음). 자격 함수 자체는 겹침."""
+    young = P("T:AGE", "<", 60)
+    return (bundle([*G2("g", AGE65, stage="PAY"), GS("a", True, 820556, **DEP), C("c", young, stage="PAY"),
+                    CS("ca", young, 820556)]),
+            [E("T:PAY=Y@PAY", "겹침"), E(FA, "판단 불가", sub=["비교 영역 없음"])])
+
+
+@case(93)
+def c93():
+    """조사 A장 "근로소득이 있으면 조사 적합"(코드 짝 없음, "없음"으로 닫힘), B장 "소득인정액이 기준을 넘으면 부적합"(임시 효과,
+    정렬 대기), 결정 장 "조사 적합자에게 지급"(정렬 완료), 코드 결정 근로소득 ∧ 소득 ≤ 기준 → 결정 함수가 펼쳐 넣은 조사 맥락에
+    정렬 미완 항목이 있어 결정 맥락의 확정 판정(거짓 좁음)도 통합 대기."""
+    rules = [*G2("ga", EARN, then=eff("T:INV", "Y"), stage="INVESTIGATE"),
+             G("gb", "GRANT", P("T:INC", ">", 100), then=eff("T:TB", "Y"), stage="INVESTIGATE"),
+             *G2("gd", P("T:INV", "=", "Y")), C("c", AND(EARN, INC100))]
+    return (bundle(rules, align={"T:PRG|INVESTIGATE": {"T:INV": "none", "T:TB": "pending"},
+                                 "T:PRG|DECIDE": {"T:PAY": "done"}}),
+            [E(F, "판단 불가", sub=[HOLD]), E(FI, "적용 제외", sub=["대응 코드 효과 없음(펼침으로 비교)"]),
+             E("T:TB=Y@INVESTIGATE", "미구현 후보", sub=["효과 미정렬"])])
+
+
+CTX_B = OPQ("context", "사업 = #{bizCd}", source="job:B#bizCd")
+GEN = AND(AGE65, INC100)
+
+
+@case(94)
+def c94():
+    """여러 사업이 쓰는 지급 결정 열, 화면 A(사업 P 메뉴)는 65세 이상 ∧ 소득 ≤ 기준, 사업 코드를 잡 매개변수로 받는 배치 B는
+    소득 검사 없이 같은 열에 지급 → B가 맥락 원자 진입점으로 P 함수의 상한 쪽에만 들어가 판단 불가(맥락 미상 경로 의존)."""
+    return (bundle([*G2("g", GEN), C("a", GEN, "A"), C("b", AND(CTX_B, AGE65), "B")]),
+            [E(F, "판단 불가", sub=[OPAQUE, "맥락 미상 경로 의존"])])
+
+
+@case(95)
+def c95():
+    """94와 같지만 배치 B도 65세 이상 ∧ 소득 ≤ 기준을 검사 → B의 상한이 지침 상한 안이라 일치."""
+    return (bundle([*G2("g", GEN), C("a", GEN, "A"), C("b", AND(CTX_B, GEN), "B")]),
+            [E(F, "일치")])
+
+
+@case(96)
+def c96():
+    """94와 같지만 화면 A는 65~69세, 배치 B(맥락 미상)는 70세 이상 → B는 상한에만 들어가 거짓 좁음이 없고, A의 진입점 좁음.
+    합은 맥락 미상 경로 진입점을 넣어야 지침 하한을 채우므로 근거에 적는다(§10.0.7)."""
+    a = AND(AGE65, P("T:AGE", "<", 70), INC100)
+    b = AND(CTX_B, P("T:AGE", ">=", 70), INC100)
+    return (bundle([*G2("g", GEN), C("a", a, "A"), C("b", b, "B")]),
+            [E(F, "진입점 좁음", cx=CX("진입점 좁음", entry="A"), notes=["맥락 미상 경로 진입점을 넣어야"])])
+
+
+@case(97)
+def c97():
+    """같은 맥락에서 정렬되지 않은 것이 MANUAL 안내 규칙 하나뿐 → 결정 함수에 들어가지 않는 항목이라 보류 없이 일치."""
+    m = G("m", "GRANT", P("T:DIS", "=", "S"), then=eff("T:OTHER", "Y"), target={"value": "MANUAL", "reason": "안내"})
+    return (bundle([*G2("g", AGE65), m, C("c", AGE65)],
+                   align={"T:PRG|DECIDE": {"T:PAY": "done", "T:OTHER": {"status": "pending", "rule": "m"}}}),
+            [E(F, "일치"), E("rule:m", "적용 제외", sub=["MANUAL"])])
+
+
+@case(98)
+def c98():
+    """같은 맥락에서 정렬되지 않은 코드 효과 지점이 프로필이 확인한 감사 열(최종 수정 일시)뿐 → 자동 "기술"로 닫혀 보류 없이 일치.
+    기술 쓰기 열은 코드층이 업무 효과 규칙으로 내지 않으므로 묶음에는 정렬 항목만 있다."""
+    return (bundle([*G2("g", AGE65), C("c", AGE65)],
+                   align={"T:PRG|DECIDE": {"T:PAY": "done", "code:T:UPDDT": "technical"}}),
+            [E(F, "일치")])
+
+
+@case(99)
+def c99():
+    """넓음 반례가 본인(30~40세)·배우자(50~60세)·최솟값 가구원(10세 미만)·최댓값 가구원(80세 이상)을 모두 다른 사람으로 요구
+    → 가구원 4명 가구를 만들어 넓음 확정(실현 불가로 보아 일치면 실패)."""
+    box = AND(P("T:AGE", ">=", 30), P("T:AGE", "<=", 40),
+              P("T:AGE", ">=", 50, s="any:rel:spouse"), P("T:AGE", "<=", 60, s="any:rel:spouse"),
+              P("T:AGE", "<", 10, s="any"), P("T:AGE", ">=", 80, s="any"))
+    return (bundle([*G2("g", AGE65), C("c", OR(AGE65, box))], config={"single_rels": ["rel:spouse"]}),
+            [E(F, "넓음", cx=CX("넓음", entry="E1", members=4))])
+
+
+KID18 = P("T:AGE", "<", 18, s="any:rel:child")
+
+
+@case(100)
+def c100():
+    """지침 "18세 미만 자녀가 있는 가구에 한하여 지급", 코드 EXISTS(관계 = 자녀 ∧ 나이 < 18)(관계 부분집합 양화) → 일치."""
+    return (bundle([*G2("g", KID18), C("c", KID18)]), [E(F, "일치")])
+
+
+@case(101)
+def c101():
+    """100의 지침, 코드는 자녀 관계 행 중 첫 행만 읽어 나이 < 18 검사 → 여러 행 중 한 값 읽기라 opaque(행 미결정), 판단 불가."""
+    first = OPQ("unknown", "나이 < 18", source="sql:x.sel#AGE", role="rel:child", select=["ROWNUM = 1"],
+                reason="행 미결정")
+    return (bundle([*G2("g", KID18), C("c", first)]), [E(F, "판단 불가", sub=[OPAQUE, "행 미결정"])])
+
+
+@case(102)
+def c102():
+    """같은 사업·단계에서 화면 W가 65세 이상이면 상태 S = 'Y'를 쓰고, 지급 화면 A는 S = 'Y'를 읽어 지급, 지급 화면 B는
+    나이 ≥ 65로 지급, 지침 "65세 이상인 경우에 한하여 지급"(지침 쪽에 대응 효과 없음) → S를 펼쳐 일치."""
+    return (bundle([*G2("g", AGE65), C("a", P("T:STAT", "=", "Y"), "A"), C("b", AGE65, "B")],
+                   paths=[W("W", "STAT", ["Y"], AGE65)], reads=[RD("R", "STAT", "=", "Y")]),
+            [E(F, "일치", warn=[CLOSED])])
+
+
+@case(103)
+def c103():
+    """지침 결정 장 "조사 결과 적합자에게 지급"(조사 적합 ↔ STAT = '03' 정렬), 코드 결정 화면은 STAT를 읽지 않고 65세 이상
+    ∧ 소득 ≤ 기준을 다시 검사, 지침 조사 장의 조건도 같음 → 지침 쪽을 펼쳐 일치."""
+    path = W("W", "STAT", ["03"], GEN, stage="INVESTIGATE")
+    rules = [*G2("gi", GEN, then=eff("T:INV", "Y"), stage="INVESTIGATE"), *G2("gd", P("T:INV", "=", "Y")),
+             C("ci", GEN, "E0", then=eff("T:STAT", "03"), stage="INVESTIGATE"), C("cd", GEN)]
+    return (bundle(rules, paths=[path], pairs=[PAYPAIR, PAIR("T:INV", "Y", "T:STAT", "03", paths=["W"])]),
+            [E(FI, "일치"), E(F, "일치")])
+
+
+def _shared_stat(p2_keys=None, p2_origin=None):
+    """공유 상태 테이블(사업 코드, 신청자, STAT): 사업 K 조사는 65세 이상이면 (K, '03'), 사업 P2 조사는 18세 이상이면
+    (P2, '03'), K 결정은 사업 = 'K' 행의 STAT = '03'이면 지급, 지침 K "조사 적합자에게 지급"은 STAT와 정렬 안 됨
+    (조사 적합 효과는 코드 짝 없음으로 닫힘)."""
+    k = W("I_K", "STAT", ["03"], AGE65, stage="INVESTIGATE", keys={"T:BIZ": ["K"]})
+    p2 = W("I_P2", "STAT", ["03"], P("T:AGE", ">=", 18), keys=p2_keys or {"T:BIZ": ["P2"]},
+           context=ctx("INVESTIGATE", program="T:PRG2"))
+    if p2_origin:
+        p2["key_origins"] = p2_origin
+    rules = [*G2("gi", AGE65, then=eff("T:INV", "Y"), stage="INVESTIGATE"), *G2("gd", P("T:INV", "=", "Y")),
+             C("cd", P("T:STAT", "=", "03"))]
+    return bundle(rules, paths=[k, p2], reads=[RD("R", "STAT", "=", "03", keys={"T:BIZ": ["K"]})],
+                  align={"T:PRG|INVESTIGATE": {"T:INV": "none"}}, config={"business_keys": ["T:BIZ"]})
+
+
+NOFI = E(FI, "적용 제외", sub=["대응 코드 효과 없음(펼침으로 비교)"])
+
+
+@case(104)
+def c104():
+    """공유 상태 테이블에서 K 결정은 `Inv(STAT = '03' | 사업 = 'K')` = 65세 이상 → 일치(P2의 18세 이상이 섞이면 넓음, 실패)."""
+    return (_shared_stat(), [NOFI, E(F, "일치", warn=[CLOSED])])
+
+
+@case(105)
+def c105():
+    """104와 같지만 P2 쓰기 경로의 사업 코드 값이 잡 매개변수에서 옴 → 그 경로가 맥락 원자로 상한 쪽에만 들어가
+    판단 불가(맥락 미상 경로 의존)."""
+    return (_shared_stat({"T:BIZ": None}, {"T:BIZ": {"source": "job:P2#bizCd", "row": {"role": "self", "select": []}}}),
+            [NOFI, E(F, "판단 불가", sub=[OPAQUE, "맥락 미상 경로 의존"], warn=[CLOSED])])
+
+
+@case(106)
+def c106():
+    """배치가 가구원 행마다 그 행의 나이 ≥ 65이면 노인 표시를 쓰고, 결정은 신청자 행의 노인 표시를 읽어 지급, 지침 "신청자
+    본인 65세 이상" → 치환 조건이 t(본인) ≥ 65라 일치(max_t ≥ 65로 바뀌면 넓음, 실패)."""
+    return (bundle([*G2("g", AGE65), C("c", P("T:MARK", "=", "Y"))],
+                   paths=[W("B", "MARK", ["Y"], AGE65, row_subject="member")],
+                   reads=[RD("R", "MARK", "=", "Y", term="T:MARK")]),
+            [E(F, "일치", warn=[CLOSED])])
+
+
+@case(107)
+def c107():
+    """지침 "가구원 3인 이상 가구에 한하여 지급", 코드 가구원 수 ≥ 3 ∧ EXISTS(가구원 나이 ≥ 65) → 채움 가구원으로 65세 미만
+    3인 가구를 만들어 좁음 확정."""
+    n3 = CNT(None, ">=", 3)
+    return (bundle([*G2("g", n3), C("c", AND(n3, ANY65))]), [E(F, "좁음", cx=CX("좁음", members=3))])
+
+
+SP65 = P("T:AGE", ">=", 65, s="any:rel:spouse")
+
+
+@case(108)
+def c108():
+    """지침 "65세 이상 배우자가 없는 가구에 한하여 지급", 코드 A `JOIN 가구원 S ON 배우자 WHERE 나이(S) < 65`(배우자 있어야 함),
+    코드 B `NOT EXISTS(배우자 ∧ 나이 ≥ 65)` → A는 배우자 없는 가구를 빠뜨려 좁음, B는 일치, 둘은 합치지 않음."""
+    g = G2("g", NOT(SP65))
+    a = C("a", P("T:AGE", "<", 65, s="any:rel:spouse"), "A")
+    b = C("b", NOT(SP65), "B")
+    one = {"single_rels": ["rel:spouse"]}
+    return ([bundle([*g, a], config=one), bundle([*g, b], config=one),
+             bundle([G("g", "GRANT", NOT(SP65)), a, b], config=one, checks=["merge"])],
+            [[E(F, "좁음", cx=CX("좁음", members=1))], [E(F, "일치")], [E("병합:code", "합치지 않음")]])
+
+
+@case(109)
+def c109():
+    """지침 "18세 미만 자녀가 2명 이상인 가구", 코드 C1 `COUNT(자녀 ∧ 나이 < 18) >= 2`는 일치, C2 `COUNT(자녀) >= 2`는
+    18세 이상 자녀를 넣은 가구로 넓음."""
+    kids = CNT("rel:child", ">=", 2, where=P("T:AGE", "<", 18))
+    g = G2("g", kids)
+    return ([bundle([*g, C("c1", kids)]), bundle([*g, C("c2", CNT("rel:child", ">=", 2))])],
+            [[E(F, "일치")], [E(F, "넓음", cx=CX("넓음", entry="E1", members=3))]])
+
+
+@case(110)
+def c110():
+    """지침 "자녀가 있는 가구", 코드는 인원 용어 "자녀 수" 열 ≥ 1 → 인원 정의(관계 자녀)로 존재형이 되어 일치."""
+    return (bundle([*G2("g", EXISTS("rel:child")), C("c", P("T:NKIDS", ">=", 1, s="household"))]),
+            [E(F, "일치")])
+
+
+@case(111)
+def c111():
+    """용어 형식 "소득 없음 = 0", 지침 "소득인정액이 기준 이하인 경우에 한하여 지급", 코드 D1 `소득인정액 <= 기준`(값 없음 행
+    제외)은 값 없음 가구로 좁음, D2 `NVL(소득인정액, 0) <= 기준`은 일치(지침은 ⊥을 0으로 평가)."""
+    h = P("T:HINC0", "<=", 100, s="household")
+    g = G2("g", h)
+    return ([bundle([*g, C("d1", h)]), bundle([*g, C("d2", OR(h, P("T:HINC0", "is_null", s="household")))])],
+            [[E(F, "좁음", cx=CX("좁음"))], [E(F, "일치")]])
+
+
+@case(112)
+def c112():
+    """코드 EXISTS(가구원 ∧ 나이 ≥ 65)에 프로필의 구성원 정의(탈퇴 여부 = 'N')가 없음 → 그 가구원 집합은 지침의 가구원이 아니라
+    opaque(구성원 정의 다름), 판단 불가. 구성원 조건이 있는 코드와는 합치지 않음."""
+    loose = OPQ("unknown", "EXISTS(나이 >= 65)", source="sql:x.sel#AGE", role="member", select=["가구원 조인(탈퇴 조건 없음)"],
+                reason="구성원 정의 다름")
+    g = G2("g", ANY65)
+    return ([bundle([*g, C("a", loose, "A")]),
+             bundle([G("g", "GRANT", ANY65), C("a", loose, "A"), C("b", ANY65, "B")], checks=["merge"])],
+            [[E(F, "판단 불가", sub=[OPAQUE, "구성원 정의 다름"])], [E("병합:code", "합치지 않음")]])
+
+
+@case(113)
+def c113():
+    """두 경로가 같은 신청자의 상태 열을 읽되 한쪽은 사업 K 행, 다른 쪽은 사업 P2 행 → 행 선택 술어가 달라 다른 원자, 합치지 않음."""
+    k = OPQ("unknown", "STAT = '03'", source="sql:x.sel#STAT", select=["BIZ = 'K'"])
+    p2 = OPQ("unknown", "STAT = '03'", source="sql:x.sel#STAT", select=["BIZ = 'P2'"])
+    return (bundle([G("g", "GRANT", AGE65), C("c1", AND(AGE65, k), "S1"), C("c2", AND(AGE65, p2), "S2")],
+                   checks=["merge"]),
+            [E("병합:code", "합치지 않음")])
+
+
+@case(114)
+def c114():
+    """기준 테이블을 연도 조건 없이 selectOne으로 읽어 금액 산정 → 값이 opaque(행 미결정)라 판단 불가(올해 값으로 펼쳐 일치면 실패)."""
+    amt = OPQ("unknown", "기준 금액", source="sql:base.selectOne#AMT", select=["가구원수 = #{n}"], reason="행 미결정")
+    return (bundle([*G2("g", AGE65, stage="PAY"), GS("a", ONE, 820556, **DEP), C("c", AGE65, stage="PAY"),
+                    CS("ca", AND(AGE65, ONE), amt)]),
+            [E("T:PAY=Y@PAY", "일치"), E(FA, "판단 불가", sub=[OPAQUE, "행 미결정"])])
+
+
+@case(116)
+def c116():
+    """공유 상태 테이블: K 조사 65세 이상 → (K, '03'), P2 조사 18세 이상 → (P2, '03'), 지침 K "조사 적합자에게 지급"은 K의 '03'과
+    정렬, 지급 화면 A는 `사업 = 'K' AND STAT = '03'`, 지급 화면 B는 `EXISTS(신청자 행 ∧ STAT = '03')`(사업 조건 없음) → B가 P2
+    쓰기 경로를 받아 상태 수준이 안 되고 모두 펼쳐 A는 맞고 B는 넓음(반례: 30세 P2 적합자)."""
+    k = W("I_K", "STAT", ["03"], AGE65, stage="INVESTIGATE", keys={"T:BIZ": ["K"]})
+    p2 = W("I_P2", "STAT", ["03"], P("T:AGE", ">=", 18), keys={"T:BIZ": ["P2"]},
+           context=ctx("INVESTIGATE", program="T:PRG2"))
+    st = P("T:STAT", "=", "03")
+    rules = [*G2("gi", AGE65, then=eff("T:INV", "Y"), stage="INVESTIGATE"), *G2("gd", P("T:INV", "=", "Y")),
+             C("ci", AGE65, "E0", then=eff("T:STAT", "03"), stage="INVESTIGATE"), C("a", st, "A"), C("b", st, "B")]
+    reads = [RD("RA", "STAT", "=", "03", keys={"T:BIZ": ["K"]}, rules=["a"]),
+             RD("RB", "STAT", "=", "03", mode="exists", members=False, keys={"T:BIZ": None}, rules=["b"])]
+    return (bundle(rules, paths=[k, p2], reads=reads, config={"business_keys": ["T:BIZ"]},
+                   pairs=[PAYPAIR, PAIR("T:INV", "Y", "T:STAT", "03", paths=["I_K"])]),
+            [E(FI, "일치"), E(F, "넓음", warn=[CLOSED], cx=CX("넓음", entry="B"))])
+
+
+INCX = P("T:INC", ">", 100)
+FP = "T:PAY=Y@PAY"
+
+
+def _stop_case(z, extra_paths=(), guide_exclude=True, extra_rules=()):
+    """결정 W(65세 이상이면 STAT = 'Y'), 이탈 경로 z, 지급 P(STAT = 'Y'면 지급), 상태 정렬 없음.
+    지침은 지급 장 "65세 이상에게 지급"(guide_exclude면 "소득이 X를 넘으면 제외"도)."""
+    rules = [*G2("g", AGE65, stage="PAY"), C("p", P("T:STAT", "=", "Y"), stage="PAY"), *extra_rules]
+    if guide_exclude:
+        rules.append(G("x", "EXCLUDE", INCX, stage="PAY"))
+    return bundle(rules, paths=[W("W", "STAT", ["Y"], AGE65), *([z] if z else []), *extra_paths],
+                  reads=[RD("R", "STAT", "=", "Y")])
+
+
+@case(117)
+def c117():
+    """중지 배치 Z가 STAT = 'Y'인 행 중 소득 > X이면 '09'(전이 이탈) → P의 조건이 65세 이상 ∧ 소득 ≤ X가 되어 일치
+    (경고: 상태 이탈 순서 전제)."""
+    z = W("Z", "STAT", ["09"], INCX, stage="SUSPEND", source_state=["Y"])
+    return (_stop_case(z), [E(FP, "일치", warn=[ORDER, CLOSED])])
+
+
+@case(118)
+def c118():
+    """117과 같지만 Z가 원래 상태를 보지 않고 소득 > X이면 '09'(순서 미정 이탈) → 겹치는 영역이 판단 불가(상태 쓰기 순서 의존)."""
+    z = W("Z", "STAT", ["09"], INCX, stage="SUSPEND")
+    return (_stop_case(z), [E(FP, "판단 불가", sub=[OPAQUE, "상태 쓰기 순서 의존"], warn=[CLOSED])])
+
+
+@case(119)
+def c119():
+    """117의 W·P에 담당자 중지 화면(대상을 골라 '09', 업무 조건 없음)만 있음 → 수동 이탈이라 P는 일치(경고: 수동 상태 변경 경로
+    있음), 중지 화면은 자기 효과로 따로 본다(지침에 짝이 없어 코드 단독). 변형: W가 60세 이상에 'Y'면 넓음 확정."""
+    stop = PICK
+    m = W("M", "STAT", ["09"], stop, stage="SUSPEND")
+    cm = C("m", stop, "M", then=eff("T:STAT", "09"), stage="SUSPEND")
+    a60 = P("T:AGE", ">=", 60)
+    v1 = _stop_case(None, [m], guide_exclude=False, extra_rules=[cm])
+    v2 = _stop_case(None, [m], guide_exclude=False, extra_rules=[cm])
+    v2["paths"][0] = W("W", "STAT", ["Y"], a60)
+    own = E("code:T:STAT=09@SUSPEND", "코드 단독")
+    return ([v1, v2],
+            [[E(FP, "일치", warn=[MANUAL_W, CLOSED]), own],
+             [E(FP, "넓음", warn=[MANUAL_W, CLOSED], cx=CX("넓음", entry="E1")), own]])
+
+
+@case(120)
+def c120():
+    """장애 등급(값 없음 허용, 기본값 없음), 지침 "모든 가구원이 장애 1~3급인 가구", 코드 `NOT EXISTS(가구원 ∧ 등급 NOT IN (1,2,3))`
+    → 등급 없는 가구원은 `NOT IN`을 참으로 만들지 않아 NOT EXISTS가 참이므로 가구 {본인 등급 없음}에서 코드만 참이라 넓음
+    (설계 §10.0.6의 예 {본인 2급, 배우자 등급 없음}도 반례이고, 엔진은 가장 작은 가구를 낸다)."""
+    g = P("T:GRD", "in", [1, 2, 3], s="all")
+    return (bundle([*G2("g", g), C("c", NOT(P("T:GRD", "not_in", [1, 2, 3], s="any")))]),
+            [E(F, "넓음", cx=CX("넓음", entry="E1", members=1, T_GRD=None))])
+
+
+@case(121)
+def c121():
+    """근로소득(값 없음 허용, 기본값 없음), 지침 "본인에게 근로소득이 있는 경우에 한하여 지급", 코드 `EXISTS(가구원 ∧ 근로소득 IS
+    NOT NULL)` → 가구 {본인 근로소득 없음, 배우자 300만}으로 넓음."""
+    return (bundle([*G2("g", P("T:EARN", "not_null")), C("c", P("T:EARN", "not_null", s="any"))]),
+            [E(F, "넓음", cx=CX("넓음", entry="E1", members=2))])
+
+
+@case(122)
+def c122():
+    """배치가 가구원 행마다 65세 이상이면서 장애이면 표시 'Y', 결정은 `EXISTS(가구원 행 ∧ 표시 = 'Y')`, 지침 "가구원 중 65세 이상인
+    사람이 있고 장애인이 있는 가구" → 치환 조건이 한 가구원에 대한 묶음 ∃라 opaque, 판단 불가."""
+    mark = P("T:MARK", "=", "Y", s="any")
+    g = AND(ANY65, P("T:DISB", "=", True, s="any"))
+    return (bundle([*G2("g", g), C("c", mark)],
+                   paths=[W("B", "MARK", ["Y"], AND(AGE65, P("T:DISB", "=", True)), row_subject="member")],
+                   reads=[RD("R", "MARK", "=", "Y", term="T:MARK", pred=mark, mode="exists")]),
+            [E(F, "판단 불가", sub=[OPAQUE], warn=[CLOSED])])
+
+
+@case(123)
+def c123():
+    """지침 "65세 이상 가구원이 2인 이상인 가구", 코드 `COUNT(가구원 ∧ 나이 ≥ 65) >= 2` → 인원 차원 cnt_φ로 일치."""
+    n = CNT(None, ">=", 2, where=AGE65)
+    return (bundle([*G2("g", n), C("c", n)]), [E(F, "일치")])
+
+
+@case(124)
+def c124():
+    """104와 같지만 K 조사 경로가 쓰는 행의 급여 종류 키 값이 요청 매개변수이고 결정은 `급여 종류 = '1'` 행을 읽음, 차수는
+    `MAX(차수) + 1`로 쓰고 결정은 최종 차수 행을 읽음 → 차수는 현재 행 조건이라 양립 검사에서 빠지고, 급여 종류 때문에 행 원자가
+    붙어 판단 불가(행 선택 미상 경로 의존)."""
+    k = W("I_K", "STAT", ["03"], AGE65, stage="INVESTIGATE", keys={"T:BIZ": ["K"], "T:KIND": None},
+          key_origins={"T:KIND": {"source": "req:kindCd", "row": {"role": "self", "select": []}}},
+          current="new_latest", inserts=True)
+    p2 = W("I_P2", "STAT", ["03"], P("T:AGE", ">=", 18), keys={"T:BIZ": ["P2"], "T:KIND": ["1"]},
+           context=ctx("INVESTIGATE", program="T:PRG2"))
+    rules = [*G2("gi", AGE65, then=eff("T:INV", "Y"), stage="INVESTIGATE"), *G2("gd", P("T:INV", "=", "Y")),
+             C("cd", P("T:STAT", "=", "03"))]
+    rd = RD("R", "STAT", "=", "03", keys={"T:BIZ": ["K"], "T:KIND": ["1"]}, current=P("T:SEQ", "=", 0))
+    return (bundle(rules, paths=[k, p2], reads=[rd], align={"T:PRG|INVESTIGATE": {"T:INV": "none"}},
+                   config={"business_keys": ["T:BIZ"]}),
+            [NOFI, E(F, "판단 불가", sub=[OPAQUE, "행 선택 미상 경로 의존"], warn=[CLOSED])])
+
+
+def _inv_stop(guide_exclude=True, stop_guide=None, stop_pair=False, align=None):
+    """조사 I(65세 이상이면 STAT = '03'), 중지 배치 Z(`WHERE STAT = '03' AND 소득 > X`이면 '09', 전이 이탈), 지급 P(STAT = '03'),
+    지침 조사 장 "65세 이상 조사 적합"(STAT '03'과 정렬)과 지급 장 "조사 적합자에게 지급"."""
+    i = W("I", "STAT", ["03"], AGE65, stage="INVESTIGATE")
+    z = W("Z", "STAT", ["09"], INCX, stage="SUSPEND", source_state=["03"])
+    st = P("T:STAT", "=", "03")
+    rules = [*G2("gi", AGE65, then=eff("T:INV", "Y"), stage="INVESTIGATE"),
+             *G2("gd", P("T:INV", "=", "Y"), stage="PAY"),
+             C("ci", AGE65, "E0", then=eff("T:STAT", "03"), stage="INVESTIGATE"),
+             C("p", st, stage="PAY")]
+    reads = [RD("R", "STAT", "=", "03", rules=["p"])]
+    pairs = [PAYPAIR, PAIR("T:INV", "Y", "T:STAT", "03", paths=["I"])]
+    if guide_exclude:
+        rules.append(G("x", "EXCLUDE", INCX, stage="PAY"))
+    if stop_guide is not None:
+        rules += G2("gs", stop_guide, then=eff("T:STOP", "Y"), stage="SUSPEND")
+    if stop_pair:
+        rules.append(C("cz", AND(st, INCX), "Z", then=eff("T:STAT", "09"), stage="SUSPEND"))
+        reads.append(RD("RZ", "STAT", "=", "03", rules=["cz"], of_path="Z"))
+        pairs.append(PAIR("T:STOP", "Y", "T:STAT", "09", paths=["Z"]))
+    return bundle(rules, paths=[i, z], reads=reads, pairs=pairs, align=align)
+
+
+@case(125)
+def c125():
+    """지침 지급 장에 "조사 적합자에게 지급"과 "소득 X 초과는 제외" → 전이 이탈이 있어 상태 수준이 안 되고 펼쳐 일치
+    (경고: 상태 이탈 순서 전제)."""
+    return (_inv_stop(), [E(FI, "일치"), E(FP, "일치", warn=[ORDER, CLOSED])])
+
+
+@case(126)
+def c126():
+    """125와 같지만 지침에 소득 제외 문장과 중지 장이 없음 → 펼쳐 좁음(반례: 70세 소득 X+1, 경고: 상태 이탈 순서 전제)."""
+    return (_inv_stop(guide_exclude=False),
+            [E(FI, "일치"), E(FP, "좁음", warn=[ORDER, CLOSED], cx=CX("좁음", T_INC=101))])
+
+
+@case(127)
+def c127():
+    """근로소득은 값 없음 허용·기본값 없음, 지침 "본인 65세 이상 지급, 본인 근로소득 X 초과는 제외", 코드 `나이 >= 65 AND NOT
+    (근로소득 > X)` → SQL 3치에서 NOT(⊥ > X)는 참이 아니므로 걸러 내는 자리의 T 집합은 `근로소득 <= X`(⊥ 제외)이고 좁음
+    (반례: 근로소득 ⊥). IR 코드 조건은 코드 층(M4)이 SQL을 번역한 T 집합이라 여기서는 그 결과를 직접 쓴다(§10.0.6).
+    변형: `NVL(근로소득, 0) <= X`는 일치."""
+    ex = P("T:EARN", ">", 100)
+    g = [*G2("g", AGE65), G("x", "EXCLUDE", ex)]
+    nvl = OR(P("T:EARN", "<=", 100), P("T:EARN", "is_null"))
+    return ([bundle([*g, C("c", AND(AGE65, P("T:EARN", "<=", 100)))]), bundle([*g, C("c", AND(AGE65, nvl))])],
+            [[E(F, "좁음", cx=CX("좁음", T_EARN=None))], [E(F, "일치")]])
+
+
+@case(128)
+def c128():
+    """신청 INSERT는 STAT를 생략(상태 ⊥), 조사는 65세 이상이면 '03', 담당자 중지 화면은 고른 대상에 '09'(수동), 지급은
+    `STAT <> '09'`, 지침 "조사 적합자에게 지급" → 읽기 값 집합에 ⊥이 없어 지급은 65세 이상이고 일치(경고: 수동 상태 변경 경로 있음)."""
+    paths = [W("INS", "STAT", [None], True, stage="APPLY", inserts=True), W("I", "STAT", ["03"], AGE65, stage="INVESTIGATE"),
+             W("M", "STAT", ["09"], PICK, stage="SUSPEND")]
+    rules = [*G2("gi", AGE65, then=eff("T:INV", "Y"), stage="INVESTIGATE"), *G2("gd", P("T:INV", "=", "Y")),
+             C("ci", AGE65, "E0", then=eff("T:STAT", "03"), stage="INVESTIGATE"), C("p", P("T:STAT", "!=", "09"))]
+    return (bundle(rules, paths=paths, reads=[RD("R", "STAT", "!=", "09")],
+                   pairs=[PAYPAIR, PAIR("T:INV", "Y", "T:STAT", "03", paths=["I"])]),
+            [E(FI, "일치"), E(F, "일치", warn=[MANUAL_W, CLOSED])])
+
+
+@case(129)
+def c129():
+    """W는 가구원 행마다 65세 이상이면 표시 'Y', Z는 `WHERE 표시 = 'Y' AND 그 가구원 소득 > X`이면 'N', 결정은 `EXISTS(가구원 ∧
+    표시 = 'Y')`, 지침 "65세 이상 가구원이 있고 소득 X 초과 가구원이 없는 가구" → 행마다 χ를 만들면 묶음 opaque라 판단 불가."""
+    mark = P("T:MARK", "=", "Y", s="any")
+    g = AND(ANY65, NOT(P("T:INC", ">", 100, s="any")))
+    paths = [W("W", "MARK", ["Y"], AGE65, row_subject="member"),
+             W("Z", "MARK", ["N"], INCX, source_state=["Y"], row_subject="member")]
+    return (bundle([*G2("g", g), C("c", mark)], paths=paths,
+                   reads=[RD("R", "MARK", "=", "Y", term="T:MARK", pred=mark, mode="exists")]),
+            [E(F, "판단 불가", sub=[OPAQUE], warn=[ORDER, CLOSED])])
+
+
+@case(130)
+def c130():
+    """조사 W는 55세 이상이면 'Y', 아니면 'N'(지침은 60세 이상), 담당자 M은 고른 대상에 '09'(수동), 지급 P는
+    `STAT NOT IN ('N', '09')` → M은 읽기 값 집합 기준 수동 이탈이라 넓음(반례: 57세, 경고: 수동 상태 변경 경로 있음)."""
+    paths = [W("W1", "STAT", ["Y"], P("T:AGE", ">=", 55)), W("W2", "STAT", ["N"], P("T:AGE", "<", 55)),
+             W("M", "STAT", ["09"], PICK, stage="SUSPEND")]
+    return (bundle([*G2("g", P("T:AGE", ">=", 60)), C("p", P("T:STAT", "not_in", ["N", "09"]))], paths=paths,
+                   reads=[RD("R", "STAT", "not_in", ["N", "09"])]),
+            [E(F, "넓음", warn=[MANUAL_W, CLOSED], cx=CX("넓음", entry="E1"))])
+
+
+STOP_G = AND(P("T:INV", "=", "Y"), INCX)
+FS = "T:STOP=Y@SUSPEND"
+
+
+@case(131)
+def c131():
+    """125와 같지만 소득 조건이 지급 장이 아니라 "지급 중지" 장에 있고 그 중지 효과 용어가 정렬 대기 → 지급 함수의 의존 맥락에
+    이탈 경로(중지 단계)가 들어가 판단 불가(통합 대기). 중지 함수는 효과 미정렬 미구현 후보."""
+    return (_inv_stop(guide_exclude=False, stop_guide=STOP_G, align={"T:PRG|SUSPEND": {"T:STOP": "pending"}}),
+            [E(FI, "일치"), E(FP, "판단 불가", sub=[HOLD], warn=[ORDER, CLOSED]), E(FS, "미구현 후보", sub=["효과 미정렬"])])
+
+
+@case(133)
+def c133():
+    """131과 같지만 지침 "지급 중지" 효과가 Z의 '09'와 정렬됨 → 지침 쪽도 중지 함수를 빼고 펼쳐 일치(경고: 상태 이탈 순서 전제),
+    중지 함수 자체도 일치."""
+    return (_inv_stop(guide_exclude=False, stop_guide=STOP_G, stop_pair=True,
+                      align={"T:PRG|SUSPEND": {"T:STOP": "done"}}),
+            [E(FI, "일치"), E(FP, "일치", warn=[ORDER, CLOSED]), E(FS, "일치")])
+
+
+@case(132)
+def c132():
+    """이력 테이블: 조사 I는 70세 이상이면 새 차수 행에 '03', 정정 배치 B는 과거 차수 행에 65세 이상이면 '03', 결정은 최종 차수
+    행의 STAT = '03', 지침 65세 이상 → B는 현재 행 조건과 모순이라 빠지고 좁음(반례: 67세). 변형: B의 차수가 요청 매개변수면
+    행 원자가 붙어 판단 불가(행 선택 미상 경로 의존)."""
+    def v(b):
+        i = W("I", "STAT", ["03"], P("T:AGE", ">=", 70), current="new_latest", inserts=True)
+        return bundle([*G2("g", AGE65), C("c", P("T:STAT", "=", "03"))], paths=[i, b],
+                      reads=[RD("R", "STAT", "=", "03", current=P("T:SEQ", "=", 0))])
+    past = W("B", "STAT", ["03"], AGE65, current="filter", current_filter=P("T:SEQ", "<", 0))
+    unk = W("B", "STAT", ["03"], AGE65, current="unknown")
+    return ([v(past), v(unk)],
+            [[E(F, "좁음", warn=[CLOSED], cx=CX("좁음"))],
+             [E(F, "판단 불가", sub=[OPAQUE, "행 선택 미상 경로 의존"], warn=[CLOSED])]])
 
 
 # ---------------------------------------------------------------- 쓰기

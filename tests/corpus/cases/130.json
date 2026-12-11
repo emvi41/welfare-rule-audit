@@ -4,8 +4,220 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     },
+     {
+      "id": "T:STAT",
+      "domain": "code",
+      "codes": [
+       "01",
+       "03",
+       "09",
+       "Y",
+       "N"
+      ],
+      "null": {
+       "nullable": true
+      }
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 60
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 60
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "p",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:STAT",
+       "subject": "self",
+       "op": "not_in",
+       "value": [
+        "N",
+        "09"
+       ]
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      },
+      "entry": "E1"
+     }
+    ],
+    "paths": [
+     {
+      "id": "W1",
+      "column": "STAT",
+      "values": [
+       "Y"
+      ],
+      "cond": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 55
+      },
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "W2",
+      "column": "STAT",
+      "values": [
+       "N"
+      ],
+      "cond": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": "<",
+       "value": 55
+      },
+      "context": {
+       "program": "T:PRG",
+       "stage": "DECIDE"
+      }
+     },
+     {
+      "id": "M",
+      "column": "STAT",
+      "values": [
+       "09"
+      ],
+      "cond": {
+       "opaque": true,
+       "kind": "choice",
+       "text": "지급 선택",
+       "origin": {
+        "source": "ui:dec#cmb_pay",
+        "row": {
+         "role": "self",
+         "select": []
+        }
+       }
+      },
+      "context": {
+       "program": "T:PRG",
+       "stage": "SUSPEND"
+      }
+     }
+    ],
+    "reads": [
+     {
+      "id": "R",
+      "column": "STAT",
+      "op": "not_in",
+      "term": "T:STAT",
+      "pred": {
+       "term": "T:STAT",
+       "subject": "self",
+       "op": "not_in",
+       "value": [
+        "N",
+        "09"
+       ]
+      },
+      "value": [
+       "N",
+       "09"
+      ]
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@DECIDE",
+     "verdict": "넓음",
+     "warnings": [
+      "수동 상태 변경 경로 있음",
+      "폐쇄 세계 전제"
+     ],
+     "counterexample": {
+      "what": "넓음",
+      "entry": "E1"
+     }
+    }
+   ]
   },
   "code": {
    "stage": "M4",

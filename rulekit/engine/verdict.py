@@ -60,6 +60,7 @@ R_FORMULA = "산식 계산 불가(표본점 없음, §10.2 3-6)"
 N_FORMULA = "산식이 다른 값 묶음(표본점에서 다름, §10.2 3-6)"
 
 W_SAMPLED = "표본"
+N_CTX_SUM = "합은 맥락 미상 경로 진입점을 넣어야 지침 하한을 채움(§10.0.7)"
 W_JOINT = "결합 해석"
 
 
@@ -725,6 +726,11 @@ def judge_bool(judge: Judge, g: GuideBool, c: CodeBool, D: Domain | None = None,
             if v:
                 vd = Verdict(name, **base)
                 _attach_cx(vd, memo, c)
+                if not no_lower and len(lower_entries) < len(c.entries) and name not in (V_NARROW, V_OVERLAP):
+                    # 합이 맥락 원자 진입점을 넣어야 지침 하한을 채우면 근거에 적는다(§10.0.7)
+                    Cl = any_of(side, (e.C for e in lower_entries))
+                    if chk("narrow_lower", ((L, "lo"),), ((Cl, "hi"),)).ok is False:
+                        vd.notes.append(N_CTX_SUM)
                 if name == V_WIDE and entry_narrow() is True:
                     vd.notes.append("진입점 좁음도 있음")
                 return _finish(judge, vd)

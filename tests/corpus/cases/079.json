@@ -4,8 +4,201 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": {
+    "format": "ir-case-1",
+    "terms": [
+     {
+      "id": "T:AGE",
+      "domain": "int"
+     },
+     {
+      "id": "T:AMT",
+      "domain": "money"
+     },
+     {
+      "id": "T:PAY",
+      "domain": "code",
+      "codes": [
+       "Y",
+       "N",
+       "H"
+      ]
+     }
+    ],
+    "rules": [
+     {
+      "id": "g",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "g_r",
+      "side": "guide",
+      "kind": "ELIGIBILITY",
+      "role": "REQUIRE",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      }
+     },
+     {
+      "id": "a",
+      "side": "guide",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 100
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "depends_on": {
+       "term": "T:PAY",
+       "kind": "ELIGIBILITY"
+      }
+     },
+     {
+      "id": "c",
+      "side": "code",
+      "kind": "ELIGIBILITY",
+      "role": "GRANT",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "decide",
+        "term": "T:PAY",
+        "value": "Y"
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     },
+     {
+      "id": "q1",
+      "side": "code",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 65
+      },
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 100
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     },
+     {
+      "id": "q2",
+      "side": "code",
+      "kind": "CALCULATION",
+      "role": "SET",
+      "when": {
+       "term": "T:AGE",
+       "subject": "self",
+       "op": ">=",
+       "value": 70
+      },
+      "then": [
+       {
+        "type": "assign",
+        "term": "T:AMT",
+        "value": 200
+       }
+      ],
+      "context": {
+       "program": "T:PRG",
+       "stage": "PAY"
+      },
+      "entry": "E1"
+     }
+    ],
+    "pairs": [
+     {
+      "guide": {
+       "term": "T:PAY",
+       "value": "Y"
+      },
+      "code": {
+       "term": "T:PAY",
+       "value": "Y",
+       "paths": []
+      }
+     }
+    ]
+   },
+   "expect": [
+    {
+     "function": "T:PAY=Y@PAY",
+     "verdict": "일치"
+    },
+    {
+     "function": "T:AMT@PAY",
+     "verdict": "판단 불가",
+     "subtype": [
+      "코드 내부 값 충돌"
+     ]
+    }
+   ]
   },
   "code": {
    "stage": "M4",

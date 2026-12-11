@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Callable
 
-from .ir import (BOTTOM, And, Atom, Cond, Const, Count, IRError, Not, Or, Pred, Rule, TermDef, canon_json, cond_to_json,
-                 short_hash)
+from .ir import (BOTTOM, CMP_OPS, And, Atom, Cond, Const, Count, IRError, Not, Or, Pred, Rule, TermDef, canon_json,
+                 cond_to_json, short_hash)
 
 # 기준 단위로 바꾸는 배수. 일반 단위만 둔다(사내 이름 아님). 설정으로 더하거나 바꾼다.
 DEFAULT_UNITS = {
@@ -176,6 +176,23 @@ def normalize_pred(p: Pred, t: TermDef | None, split_between: bool = True) -> Co
     return p
 
 
+def count_of_term(p: Pred, t: TermDef) -> Cond:
+    """인원 용어(예: "자녀 수")의 비교를 용어 형식의 인원 정의로 인원 술어로 바꾼다(§6 인원 술어, §13.2 110).
+    관계가 여럿인 인원 정의는 관계별 인원의 합이라 인원 차원 하나로 나타낼 수 없어 오류로 둔다(묶음 opaque로 둘 것)."""
+    rels = t.count_rels
+    if rels is not None and len(rels) != 1:
+        raise NormalError(f"{t.id}: 인원 정의의 관계가 {len(rels)}개(합 인원 차원 없음)")
+    rel = rels[0] if rels else None
+    v = p.value
+    if p.op == "between":
+        lo, hi = v
+        return And((count_of_term(Pred(p.term, p.subject, ">=", lo), t),
+                    count_of_term(Pred(p.term, p.subject, "<=", hi), t)))
+    if p.op not in CMP_OPS or isinstance(v, bool) or not isinstance(v, int):
+        raise NormalError(f"{t.id}: 인원 용어 비교는 정수 비교만({p.op} {v!r})")
+    return Count(p.op, v, rel, t.count_where)
+
+
 def _negatable(p: Pred, t: TermDef | None) -> bool:
     """⊥을 허용하지 않는다고 확인된 용어만 비교어를 뒤집을 수 있다. 용어 형식을 모르면 뒤집지 않는다."""
     return t is not None and not t.nullable and p.op in NEGATE and p.ref is None
@@ -203,6 +220,8 @@ def nnf(c: Cond, terms: dict, neg: bool = False) -> Cond:
         return And(items) if neg else Or(items)
     if isinstance(c, Pred):
         t = terms.get(c.term)
+        if t is not None and (t.count_rels is not None or t.count_where is not None):
+            return nnf(count_of_term(c, t), terms, neg)
         q = normalize_pred(c, t)
         if not isinstance(q, Pred):
             return nnf(q, terms, neg)

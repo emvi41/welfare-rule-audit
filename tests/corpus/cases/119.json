@@ -4,8 +4,450 @@
  "layers": {
   "ir": {
    "stage": "M1",
-   "input": null,
-   "expect": null
+   "input": [
+    {
+     "format": "ir-case-1",
+     "terms": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ]
+      },
+      {
+       "id": "T:STAT",
+       "domain": "code",
+       "codes": [
+        "01",
+        "03",
+        "09",
+        "Y",
+        "N"
+       ],
+       "null": {
+        "nullable": true
+       }
+      }
+     ],
+     "rules": [
+      {
+       "id": "g",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       }
+      },
+      {
+       "id": "g_r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       }
+      },
+      {
+       "id": "p",
+       "side": "code",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:STAT",
+        "subject": "self",
+        "op": "=",
+        "value": "Y"
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       },
+       "entry": "E1"
+      },
+      {
+       "id": "m",
+       "side": "code",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "opaque": true,
+        "kind": "choice",
+        "text": "지급 선택",
+        "origin": {
+         "source": "ui:dec#cmb_pay",
+         "row": {
+          "role": "self",
+          "select": []
+         }
+        }
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:STAT",
+         "value": "09"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "SUSPEND"
+       },
+       "entry": "M"
+      }
+     ],
+     "paths": [
+      {
+       "id": "W",
+       "column": "STAT",
+       "values": [
+        "Y"
+       ],
+       "cond": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "M",
+       "column": "STAT",
+       "values": [
+        "09"
+       ],
+       "cond": {
+        "opaque": true,
+        "kind": "choice",
+        "text": "지급 선택",
+        "origin": {
+         "source": "ui:dec#cmb_pay",
+         "row": {
+          "role": "self",
+          "select": []
+         }
+        }
+       },
+       "context": {
+        "program": "T:PRG",
+        "stage": "SUSPEND"
+       }
+      }
+     ],
+     "reads": [
+      {
+       "id": "R",
+       "column": "STAT",
+       "op": "=",
+       "term": "T:STAT",
+       "pred": {
+        "term": "T:STAT",
+        "subject": "self",
+        "op": "=",
+        "value": "Y"
+       },
+       "value": "Y"
+      }
+     ],
+     "pairs": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y",
+        "paths": []
+       }
+      }
+     ]
+    },
+    {
+     "format": "ir-case-1",
+     "terms": [
+      {
+       "id": "T:AGE",
+       "domain": "int"
+      },
+      {
+       "id": "T:PAY",
+       "domain": "code",
+       "codes": [
+        "Y",
+        "N",
+        "H"
+       ]
+      },
+      {
+       "id": "T:STAT",
+       "domain": "code",
+       "codes": [
+        "01",
+        "03",
+        "09",
+        "Y",
+        "N"
+       ],
+       "null": {
+        "nullable": true
+       }
+      }
+     ],
+     "rules": [
+      {
+       "id": "g",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       }
+      },
+      {
+       "id": "g_r",
+       "side": "guide",
+       "kind": "ELIGIBILITY",
+       "role": "REQUIRE",
+       "when": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 65
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       }
+      },
+      {
+       "id": "p",
+       "side": "code",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "term": "T:STAT",
+        "subject": "self",
+        "op": "=",
+        "value": "Y"
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:PAY",
+         "value": "Y"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "PAY"
+       },
+       "entry": "E1"
+      },
+      {
+       "id": "m",
+       "side": "code",
+       "kind": "ELIGIBILITY",
+       "role": "GRANT",
+       "when": {
+        "opaque": true,
+        "kind": "choice",
+        "text": "지급 선택",
+        "origin": {
+         "source": "ui:dec#cmb_pay",
+         "row": {
+          "role": "self",
+          "select": []
+         }
+        }
+       },
+       "then": [
+        {
+         "type": "decide",
+         "term": "T:STAT",
+         "value": "09"
+        }
+       ],
+       "context": {
+        "program": "T:PRG",
+        "stage": "SUSPEND"
+       },
+       "entry": "M"
+      }
+     ],
+     "paths": [
+      {
+       "id": "W",
+       "column": "STAT",
+       "values": [
+        "Y"
+       ],
+       "cond": {
+        "term": "T:AGE",
+        "subject": "self",
+        "op": ">=",
+        "value": 60
+       },
+       "context": {
+        "program": "T:PRG",
+        "stage": "DECIDE"
+       }
+      },
+      {
+       "id": "M",
+       "column": "STAT",
+       "values": [
+        "09"
+       ],
+       "cond": {
+        "opaque": true,
+        "kind": "choice",
+        "text": "지급 선택",
+        "origin": {
+         "source": "ui:dec#cmb_pay",
+         "row": {
+          "role": "self",
+          "select": []
+         }
+        }
+       },
+       "context": {
+        "program": "T:PRG",
+        "stage": "SUSPEND"
+       }
+      }
+     ],
+     "reads": [
+      {
+       "id": "R",
+       "column": "STAT",
+       "op": "=",
+       "term": "T:STAT",
+       "pred": {
+        "term": "T:STAT",
+        "subject": "self",
+        "op": "=",
+        "value": "Y"
+       },
+       "value": "Y"
+      }
+     ],
+     "pairs": [
+      {
+       "guide": {
+        "term": "T:PAY",
+        "value": "Y"
+       },
+       "code": {
+        "term": "T:PAY",
+        "value": "Y",
+        "paths": []
+       }
+      }
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "function": "T:PAY=Y@PAY",
+      "verdict": "일치",
+      "warnings": [
+       "수동 상태 변경 경로 있음",
+       "폐쇄 세계 전제"
+      ]
+     },
+     {
+      "function": "code:T:STAT=09@SUSPEND",
+      "verdict": "코드 단독"
+     }
+    ],
+    [
+     {
+      "function": "T:PAY=Y@PAY",
+      "verdict": "넓음",
+      "warnings": [
+       "수동 상태 변경 경로 있음",
+       "폐쇄 세계 전제"
+      ],
+      "counterexample": {
+       "what": "넓음",
+       "entry": "E1"
+      }
+     },
+     {
+      "function": "code:T:STAT=09@SUSPEND",
+      "verdict": "코드 단독"
+     }
+    ]
+   ]
   },
   "report": {
    "stage": "M7",
