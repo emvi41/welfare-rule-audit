@@ -42,24 +42,61 @@ _REFERENCE = re.compile(r"제\s*\d+\s*장|제\s*\d+\s*절|별표\s*\d*|붙임\s*
 _BARE_NUMBER = re.compile(r"(?<![A-Za-z0-9_.,])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{3,})(?![\d,]|\.\d)")
 CLASSES = ("rule", "definition", "reference", "non_rule")
 PAGE_SCHEMA = "local-ocr/pages-1"
+PAGE_SCHEMA_2 = "local-ocr/pages-2"   # pages-1의 모든 칸 + 쪽마다 lines·numbers·tables·headings·gate, 문서 bookmarks
+PAGE_SCHEMAS = (PAGE_SCHEMA, PAGE_SCHEMA_2)
+# OCR 숫자를 사람 확인 전에 믿지 않는 문턱(설정: guideline_ingest(number_conf_min=...)). 두 번째 판독과 다르거나
+# 소수점·쉼표만 다른 숫자(digits_only), 두 번째 판독이 없는 OCR 숫자도 같은 대기열에 오른다.
+NUMBER_CONF_MIN = 0.9
 # what a person may confirm about a page (confirm_page): the page is read correctly / has no text /
 # its source is a transcription that nothing can measure
 CONFIRM_KINDS = ("checked", "no_text", "unmeasured_ok")
 # page_states keys that keep the stage open (confirmed_pages is information)
 OPEN_PAGE_STATES = ("missing_source_pages", "blank_pages", "held_pages", "unmeasured_pages",
-                    "char_accounting_mismatch_pages", "page_count_unknown_docs", "pages_beyond_count")
+                    "char_accounting_mismatch_pages", "page_count_unknown_docs", "pages_beyond_count",
+                    "unsure_number_pages")
+
+
+class PagesContractError(ValueError):
+    pass
+
+
+def _unsure_numbers(numbers, conf_min) -> list[dict]:
+    out = []
+    for n in numbers or []:
+        if n.get("source") != "ocr":
+            continue
+        why = []
+        if n.get("agree") is False:
+            why.append("두 번째 판독과 다름")
+        if n.get("digits_only"):
+            why.append("두 번째 판독은 숫자만 같고 소수점·쉼표가 다름")
+        if n.get("check") == "none":
+            why.append("두 번째 판독 없음")
+        if isinstance(n.get("conf"), (int, float)) and n["conf"] < conf_min:
+            why.append(f"신뢰도 {n['conf']:.2f} < {conf_min}")
+        if why:
+            out.append({"value": n.get("value"), "raw": n.get("raw"), "why": why})
+    return out
+
+
+def _table_grid(t: dict) -> dict:
+    cells = [{k: c.get(k) for k in ("row", "col", "rowspan", "colspan", "text", "header", "conf")}
+             for c in sorted(t.get("cells") or [], key=lambda c: (c.get("row", 0), c.get("col", 0)))]
+    return {"rows": t.get("rows"), "cols": t.get("cols"), "header_rows": t.get("header_rows"),
+            "source": t.get("source"), "cells": cells}
 
 
 def _nonspace(text: str) -> int:
     return len(re.sub(r"\s", "", text or ""))
 
 
-def load_document(src: str | Path) -> dict:
+def load_document(src: str | Path, number_conf_min: float = NUMBER_CONF_MIN) -> dict:
     """{"doc_id", "schema", "page_count", "pages": [{page, text, source, measured_chars?, ocr_chars?,
     declared_chars?, quality?, warnings?}]}.
 
-    Accepts local-ocr's pages.json (schema local-ocr/pages-1: the PDF's page count, the extractor's own glyph
-    count, its character total and the OCR quality gate come with it), any other JSON ([{page,text}] or
+    Accepts local-ocr's pages.json (schema local-ocr/pages-1 or pages-2: the PDF's page count, the extractor's own
+    glyph count, its character total and the OCR quality gate come with it; pages-2 also brings tables, headings,
+    bookmarks and per-number reading checks, and must satisfy contracts/pages-2.schema.json), any other JSON ([{page,text}] or
     {"pages": [...]}: text only, its counts are not taken), or a folder of .txt/.md files whose names hold
     the page number (p0077.txt, 77.md; 'manual' in the name marks a transcription)."""
     src = Path(src)
@@ -74,7 +111,13 @@ def load_document(src: str | Path) -> dict:
     data = store.read_json(src)
     meta = data if isinstance(data, dict) else {}
     rows = meta.get("pages", []) if isinstance(data, dict) else data
-    contract = meta.get("schema") == PAGE_SCHEMA
+    contract = meta.get("schema") in PAGE_SCHEMAS
+    v2 = meta.get("schema") == PAGE_SCHEMA_2
+    if v2:   # 계약 문서는 계약 스키마(두 저장소가 같은 바이트)를 지켜야 한다: 어긴 문서의 글자 수를 믿지 않는다
+        from .engine import schema as _schema
+        errs = _schema.errors(data, _schema.load("pages-2"))
+        if errs:
+            raise PagesContractError(f"{src}: pages-2 계약 위반 {len(errs)}건: " + "; ".join(errs[:5]))
     pages = []
     for i, p in enumerate(rows, 1):
         row = {"page": int(p.get("page", i)), "text": p.get("text") or "", "source": p.get("source", "text_layer")}
@@ -89,21 +132,38 @@ def load_document(src: str | Path) -> dict:
             q_ = p.get("quality") if isinstance(p.get("quality"), dict) else {}
             row["quality"] = {"gate": q_.get("gate"), "reasons": q_.get("reasons", []) or []}
         if p.get("warnings"):
-            row["warnings"] = p["warnings"]
+            row["warnings"] = list(p["warnings"])
+        if v2:
+            g = p["gate"]["result"]
+            if g != row["quality"]["gate"]:   # 두 칸이 다르면 엄격한 쪽(pass가 아닌 쪽)
+                row["quality"] = {"gate": g if g != "pass" else row["quality"]["gate"],
+                                  "reasons": row["quality"]["reasons"] + list(p["gate"]["reasons"])}
+                row.setdefault("warnings", []).append("gate·quality.gate 값이 다름: 엄격한 쪽을 씀")
+            row["unsure_numbers"] = _unsure_numbers(p.get("numbers"), number_conf_min)
+            row["tables"] = [_table_grid(t) for t in p.get("tables") or []]
+            row["headings"] = [{k: h.get(k) for k in ("text", "level", "level_basis")} for h in p.get("headings") or []]
+            row["_table_lines"] = [(ln["text"].strip(), ln["table"]) for ln in p.get("lines") or []
+                                   if isinstance(ln.get("table"), int) and ln.get("text", "").strip()]
         pages.append(row)
     n = (meta.get("source") or {}).get("pages") if contract and isinstance(meta.get("source"), dict) else None
     page_count = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
-    return {"doc_id": meta.get("doc_id", ""), "schema": meta.get("schema", "json"), "page_count": page_count,
-            "source_sha256": (meta.get("source") or {}).get("sha256") if contract else None, "pages": pages}
+    out = {"doc_id": meta.get("doc_id", ""), "schema": meta.get("schema", "json"), "page_count": page_count,
+           "source_sha256": (meta.get("source") or {}).get("sha256") if contract else None, "pages": pages}
+    if v2:
+        out["bookmarks"] = [{k: b.get(k) for k in ("title", "page", "level")} for b in meta.get("bookmarks") or []]
+        out["number_conf_min"] = number_conf_min
+    return out
 
 
 def load_pages(src: str | Path) -> list[dict]:
     return load_document(src)["pages"]
 
 
-def split_fragments(text: str) -> list[dict]:
-    """Table rows (lines with |) are one fragment each; other lines join until a blank line or a new item."""
+def split_fragments(text: str, table_of=None) -> list[dict]:
+    """Table rows (lines with |) are one fragment each; other lines join until a blank line or a new item.
+    table_of (pages-2): line text → the table it lies in; a fragment never joins lines in and out of a table."""
     frags, buf = [], []
+    cur = [None]
 
     def flush():
         if buf:
@@ -118,8 +178,10 @@ def split_fragments(text: str) -> list[dict]:
             flush()
             frags.append({"kind": "table_row", "text": s.strip()})
         else:
-            if _LIST_START.match(s):
+            where = table_of(s.strip()) if table_of else None
+            if _LIST_START.match(s) or (buf and where != cur[0]):
                 flush()
+            cur[0] = where
             buf.append(s.strip())
     flush()
     return frags
@@ -187,7 +249,10 @@ def build_ledger(pages: list[dict], hint_fn=None, doc: str = "", page_count: int
     range is kept in the ledger and printed on the report so a partial audit never reads as a whole one."""
     fragments, page_rows = [], []
     for p in pages:
-        frags = split_fragments(p["text"])
+        tline: dict = {}
+        for t, k in p.get("_table_lines", ()):
+            tline.setdefault(t, set()).add(k)
+        frags = split_fragments(p["text"], (lambda t: min(tline[t]) if t in tline else None) if tline else None)
         page_chars = _nonspace(p["text"])
         frag_chars = 0
         seen: dict = {}
@@ -196,6 +261,12 @@ def build_ledger(pages: list[dict], hint_fn=None, doc: str = "", page_count: int
             frag_chars += _nonspace(f["text"])
             row = {"id": fid, "doc": doc, "page": p["page"], "kind": f["kind"], "text": f["text"],
                    "fingerprint": store.fingerprint(f["text"]), "markers": find_markers(f["text"])}
+            if tline:   # pages-2: 표 칸에서 온 줄만으로 된 조각은 그 표 번호를 단다(Qwen은 칸 격자를 함께 읽는다)
+                ks = [tline.get(ln.strip(), set()) for ln in f["text"].split("\n") if ln.strip()]
+                if ks and all(ks):
+                    common = set.intersection(*ks)
+                    if len(common) == 1:
+                        row["table"] = next(iter(common))
             if hint_fn:
                 hints = hint_fn(f["text"])
                 if hints:
@@ -206,7 +277,8 @@ def build_ledger(pages: list[dict], hint_fn=None, doc: str = "", page_count: int
         row = {"doc": doc, "page": p["page"], "source": p.get("source", "text_layer"), "chars": page_chars,
                "fragment_chars": frag_chars, "fragments": len(frags), "empty": page_chars == 0,
                "measured": measured, "expected_chars": expected, "fingerprint": store.fingerprint(p["text"])}
-        for k in ("measured_chars", "ocr_chars", "declared_chars", "quality", "warnings"):
+        for k in ("measured_chars", "ocr_chars", "declared_chars", "quality", "warnings", "unsure_numbers",
+                  "tables", "headings"):
             if k in p:
                 row[k] = p[k]
         page_rows.append(row)
@@ -267,7 +339,7 @@ def page_states(ledger: dict, confirmations: list[dict]) -> dict:
 
     out = {"missing_source_pages": [], "blank_pages": [], "held_pages": [], "unmeasured_pages": [],
            "char_accounting_mismatch_pages": [], "page_count_unknown_docs": [], "pages_beyond_count": [],
-           "confirmed_pages": []}
+           "unsure_number_pages": [], "confirmed_pages": []}
     # the ledger's own fragments, counted again: an edited or truncated ledger does not keep its page totals
     frag_chars: dict = {}
     for f in ledger.get("fragments", []):
@@ -294,6 +366,8 @@ def page_states(ledger: dict, confirmations: list[dict]) -> dict:
             out["held_pages"].append(key)  # only 'pass' closes: hold, fail, low_confidence, no gate ...
         if not p.get("measured") and not ok(p, ("checked", "unmeasured_ok", "no_text")):
             out["unmeasured_pages"].append(key)
+        if p.get("unsure_numbers") and not ok(p, ("checked",)):
+            out["unsure_number_pages"].append(key)   # pages-2: 믿지 못할 OCR 숫자가 있는 쪽은 사람이 확인한 뒤에만
         if (p.get("doc", ""), p["page"]) in conf:
             out["confirmed_pages"].append(key)
     for doc, d in (ledger.get("docs") or {}).items():
@@ -515,12 +589,22 @@ def next_batch(ledger: dict, assignments: list[dict], limit: int = 20, page: int
                doc: str | None = None) -> list[dict]:
     """Fragments not yet assigned, in page order, with their markers: what Qwen reads next."""
     done = {a.get("fragment") for a in assignments}
-    out = []
+    out, shown = [], set()
+    pages = {(p.get("doc", ""), p["page"]): p for p in ledger.get("pages", [])}
     for f in ledger["fragments"]:
         if f["id"] in done or (page is not None and f["page"] != page) or (doc is not None and f.get("doc", "") != doc):
             continue
-        out.append({k: f[k] for k in ("id", "page", "kind", "text", "markers") if k in f}
-                   | ({"boundary_hints": f["boundary_hints"]} if f.get("boundary_hints") else {}))
+        row = ({k: f[k] for k in ("id", "page", "kind", "text", "markers", "table") if k in f}
+               | ({"boundary_hints": f["boundary_hints"]} if f.get("boundary_hints") else {}))
+        if "table" in f:
+            tk = (f.get("doc", ""), f["page"], f["table"])
+            if tk not in shown:   # 표 칸 격자는 묶음에서 그 표의 첫 조각에만
+                shown.add(tk)
+                pg = pages.get((f.get("doc", ""), f["page"])) or {}
+                tabs = pg.get("tables") or []
+                if f["table"] < len(tabs):
+                    row["table_grid"] = tabs[f["table"]]
+        out.append(row)
         if len(out) >= limit:
             break
     return out

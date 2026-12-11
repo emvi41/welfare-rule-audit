@@ -70,7 +70,7 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
 
 ## 2. 1단계: 지침 규칙
 
-입력은 PDF에서 뽑은 쪽 텍스트다. 가장 좋은 입력은 local-ocr의 결과(`schema: local-ocr/pages-1`)다: 쪽마다 글자층 글자 수와 OCR 글자 수가 따로 재어져 있어, 도구가 조각의 글자 합과 대조한다. 그 밖의 형식(`{"pages":[{"page":77,"text":"..."}]}`, `p0077.txt` 폴더)은 글자 수를 잴 수 없어 그 쪽이 '측정 없음'으로 남는다.
+입력은 PDF에서 뽑은 쪽 텍스트다. 가장 좋은 입력은 local-ocr의 결과(`schema: local-ocr/pages-2`, 이전 형식 `pages-1`도 읽음)다: 쪽마다 글자층 글자 수와 OCR 글자 수가 따로 재어져 있어, 도구가 조각의 글자 합과 대조한다. pages-2면 표에서 온 조각에 `table` 번호와 칸 격자(`table_grid`: 행·열·합친 칸·머리행)가 붙으니, 표 조각은 줄 글자가 아니라 격자로 읽는다. 믿지 못할 OCR 숫자가 있는 쪽은 `unsure_number_pages`로 남고 사람이 쪽을 확인해야 닫힌다. 그 밖의 형식(`{"pages":[{"page":77,"text":"..."}]}`, `p0077.txt` 폴더)은 글자 수를 잴 수 없어 그 쪽이 '측정 없음'으로 남는다.
 
 1. `RK guideline ingest --pages <파일|폴더>` (이전 판 작업 폴더가 있으면 `--previous-work <폴더>`: 문장이 같은 조각의 배정과 규칙을 그대로 가져온다).
 2. `RK guideline next --limit 20`으로 조각을 받는다. 조각마다 표지(`markers`: 수량·비교어·예외어·양태·참조)와 경계 단서(`boundary_hints`)가 붙어 있다.

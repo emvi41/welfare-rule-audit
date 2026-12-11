@@ -99,7 +99,7 @@ def terms_check(work, rewrite=False):
 
 
 # ----- stage 1
-def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, page_range=None):
+def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, page_range=None, number_conf_min=None):
     """Build (or rebuild) one document's fragment ledger. Other documents in the same work folder are kept.
     Assignments whose fragment no longer exists (its text changed) move to assignments.stale.jsonl and are
     reported, with the rules that cite those fragments, so nothing silently points at different text.
@@ -107,7 +107,10 @@ def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, p
     page_count: the document's page count, for input that does not carry it (a folder of transcriptions,
     another JSON). local-ocr's pages.json carries the PDF's own count; a different number given here is an error."""
     cfg = B.load_config(work)
-    src = G.load_document(pages)
+    try:
+        src = G.load_document(pages, G.NUMBER_CONF_MIN if number_conf_min is None else float(number_conf_min))
+    except G.PagesContractError as e:
+        return {"ok": False, "error": str(e)}
     doc = doc or ""
     if page_count is not None:
         page_count = int(page_count)
@@ -121,6 +124,8 @@ def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, p
     new["docs"][doc].update({"source_file": str(pages), "schema": src["schema"], "extractor_doc_id": src["doc_id"],
                              "page_count_from": "pdf" if src.get("page_count") else ("argument" if count else None),
                              "source_sha256": src.get("source_sha256")})
+    if "bookmarks" in src:   # pages-2: 책갈피(개요 트리 1-1의 근거)와 숫자 문턱
+        new["docs"][doc].update({"bookmarks": src["bookmarks"], "number_conf_min": src["number_conf_min"]})
     old = store.read_json(store.path(work, "guideline_ledger"))
     ledger = G.merge_ledger(old, new, doc)
     store.write_json(store.path(work, "guideline_ledger"), ledger)
@@ -141,6 +146,11 @@ def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, p
            "page_count": count, "page_range": new["docs"][doc]["page_range"],
            "pages_outside_range": new["docs"][doc]["pages_outside_range"][:100],
            "page_gaps": new["docs"][doc]["page_gaps"],
+           "tables": sum(len(p.get("tables") or []) for p in new["pages"]),
+           "table_fragments": sum(1 for f in new["fragments"] if "table" in f),
+           "headings": sum(len(p.get("headings") or []) for p in new["pages"]),
+           "bookmarks": len(src.get("bookmarks") or []),
+           "unsure_numbers": sum(len(p.get("unsure_numbers") or []) for p in new["pages"]),
            "other_docs_kept": sorted(k for k in ledger.get("docs", {}) if k != doc),
            "stale_assignments": sorted(stale_ids)[:100], "stale_assignments_count": len(stale_ids),
            "rules_citing_missing_fragments": rules_stale[:100],

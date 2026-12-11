@@ -12121,7 +12121,7 @@ if __name__ == "__main__":
 #|    return {"deadline_words": sorted({re.sub(r"\s+", " ", m.group(0)) for m in _DEADLINE_WORDS.finditer(text)}),
 #|            "law_refs": sorted({re.sub(r"\s+", " ", m.group(0)) for m in _LAW_REF.finditer(text)}),
 #|            "forms": sorted({re.sub(r"\s+", " ", m.group(0)).strip() for m in _FORM_REF.finditer(text)})}
-#@FILE rulekit/api.py 2748bb296dfb41ed170abfaabbbc90af28680df08b26496bd782052dd787eec1
+#@FILE rulekit/api.py abe5fac3e72000cf2382698e3badb601c4830bc25dd2d03593be8b0208eddbe4
 #|"""Every operation the skill can call, shared by the command line (cli.py) and the MCP server (mcp_server.py).
 #|
 #|Each function takes the work folder first and returns a JSON-serialisable dict.
@@ -12223,7 +12223,7 @@ if __name__ == "__main__":
 #|
 #|
 #|# ----- stage 1
-#|def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, page_range=None):
+#|def guideline_ingest(work, pages, previous_work=None, doc="", page_count=None, page_range=None, number_conf_min=None):
 #|    """Build (or rebuild) one document's fragment ledger. Other documents in the same work folder are kept.
 #|    Assignments whose fragment no longer exists (its text changed) move to assignments.stale.jsonl and are
 #|    reported, with the rules that cite those fragments, so nothing silently points at different text.
@@ -12231,7 +12231,10 @@ if __name__ == "__main__":
 #|    page_count: the document's page count, for input that does not carry it (a folder of transcriptions,
 #|    another JSON). local-ocr's pages.json carries the PDF's own count; a different number given here is an error."""
 #|    cfg = B.load_config(work)
-#|    src = G.load_document(pages)
+#|    try:
+#|        src = G.load_document(pages, G.NUMBER_CONF_MIN if number_conf_min is None else float(number_conf_min))
+#|    except G.PagesContractError as e:
+#|        return {"ok": False, "error": str(e)}
 #|    doc = doc or ""
 #|    if page_count is not None:
 #|        page_count = int(page_count)
@@ -12245,6 +12248,8 @@ if __name__ == "__main__":
 #|    new["docs"][doc].update({"source_file": str(pages), "schema": src["schema"], "extractor_doc_id": src["doc_id"],
 #|                             "page_count_from": "pdf" if src.get("page_count") else ("argument" if count else None),
 #|                             "source_sha256": src.get("source_sha256")})
+#|    if "bookmarks" in src:   # pages-2: 책갈피(개요 트리 1-1의 근거)와 숫자 문턱
+#|        new["docs"][doc].update({"bookmarks": src["bookmarks"], "number_conf_min": src["number_conf_min"]})
 #|    old = store.read_json(store.path(work, "guideline_ledger"))
 #|    ledger = G.merge_ledger(old, new, doc)
 #|    store.write_json(store.path(work, "guideline_ledger"), ledger)
@@ -12265,6 +12270,11 @@ if __name__ == "__main__":
 #|           "page_count": count, "page_range": new["docs"][doc]["page_range"],
 #|           "pages_outside_range": new["docs"][doc]["pages_outside_range"][:100],
 #|           "page_gaps": new["docs"][doc]["page_gaps"],
+#|           "tables": sum(len(p.get("tables") or []) for p in new["pages"]),
+#|           "table_fragments": sum(1 for f in new["fragments"] if "table" in f),
+#|           "headings": sum(len(p.get("headings") or []) for p in new["pages"]),
+#|           "bookmarks": len(src.get("bookmarks") or []),
+#|           "unsure_numbers": sum(len(p.get("unsure_numbers") or []) for p in new["pages"]),
 #|           "other_docs_kept": sorted(k for k in ledger.get("docs", {}) if k != doc),
 #|           "stale_assignments": sorted(stale_ids)[:100], "stale_assignments_count": len(stale_ids),
 #|           "rules_citing_missing_fragments": rules_stale[:100],
@@ -12818,7 +12828,7 @@ if __name__ == "__main__":
 #|    if b == "MANUAL":
 #|        return "적용 제외(수작업)"
 #|    return None
-#@FILE rulekit/cli.py e0c2ba5e3f7e26951b750e1cfaf889c063edf62fe8df0cddf2e6c62fccb3a20f
+#@FILE rulekit/cli.py 00dd67c4a7d6b634f74f171aae445f66e2f70e35decd90bbc0faaef9ffbf0a80
 #|"""Command line: `python -X utf8 -m rulekit --work <작업폴더> <명령> ...` (or `py -3.14 rk.py ...` on the closed PC).
 #|
 #|Every command prints one JSON object to stdout and exits 0 when the command ran (a check that finds open
@@ -12888,6 +12898,7 @@ if __name__ == "__main__":
 #|    x.add_argument("--doc", default="", help="문서 이름(둘째 지침부터). 같은 이름의 문서만 바꾸고 다른 문서는 그대로 둠")
 #|    x.add_argument("--page-count", type=int, help="문서 전체 쪽 수(local-ocr pages.json은 PDF에서 읽어 옴; 폴더·다른 JSON만 필요)")
 #|    x.add_argument("--page-range", help="이번 감사가 다루는 쪽(예: 77 또는 1-150,160-170). 보고서에 범위로 표시됨")
+#|    x.add_argument("--number-conf-min", type=float, help="pages-2 OCR 숫자 신뢰도 문턱(이보다 낮으면 그 쪽은 사람 확인)")
 #|    x = g.add_parser("next", help="아직 배정되지 않은 조각")
 #|    x.add_argument("--limit", type=int, default=20)
 #|    x.add_argument("--page", type=int)
@@ -13008,7 +13019,8 @@ if __name__ == "__main__":
 #|                "list": lambda: api.terms_list(w, ns.status, ns.limit),
 #|                "check": lambda: api.terms_check(w, ns.rewrite)}[c]()
 #|    if g == "guideline":
-#|        return {"ingest": lambda: api.guideline_ingest(w, ns.pages, ns.previous_work, ns.doc, ns.page_count, ns.page_range),
+#|        return {"ingest": lambda: api.guideline_ingest(w, ns.pages, ns.previous_work, ns.doc, ns.page_count, ns.page_range,
+#|                                                         ns.number_conf_min),
 #|                "next": lambda: api.guideline_next(w, ns.limit, ns.page, ns.doc),
 #|                "confirm-page": lambda: _confirm_page_by_person(ns),
 #|                "assign": lambda: api.guideline_assign(w, _load_rows(ns.src)),
@@ -24434,7 +24446,7 @@ if __name__ == "__main__":
 #|__all__ = ["Bound", "Judge", "EAnd", "EOr", "ENot", "domain_expr", "JudgeConfig", "JudgeLimit", "Check", "Domain", "Verdict", "GuideBool", "Entry",
 #|           "CodeBool", "GuideValue", "ValueEntry", "CodeValue", "judge_bool", "judge_value", "all_of", "any_of",
 #|           "same_value", "t_and", "t_or", "t_not"]
-#@FILE rulekit/guideline.py 7f75c5d7659f7855aaec4330d3780076c2c8f616e35561ed353b6ddd2f1f27d7
+#@FILE rulekit/guideline.py 873d7722988c3902e0ca38629145aa9102e2a38b03e31d6ebbd1648c96647afa
 #|"""Stage 1 ledger: every piece of the guideline text, its markers, and whether it was closed.
 #|
 #|The tool cuts the extracted text (text layer, OCR or a person's transcription) into fragments and finds
@@ -24479,24 +24491,61 @@ if __name__ == "__main__":
 #|_BARE_NUMBER = re.compile(r"(?<![A-Za-z0-9_.,])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{3,})(?![\d,]|\.\d)")
 #|CLASSES = ("rule", "definition", "reference", "non_rule")
 #|PAGE_SCHEMA = "local-ocr/pages-1"
+#|PAGE_SCHEMA_2 = "local-ocr/pages-2"   # pages-1의 모든 칸 + 쪽마다 lines·numbers·tables·headings·gate, 문서 bookmarks
+#|PAGE_SCHEMAS = (PAGE_SCHEMA, PAGE_SCHEMA_2)
+#|# OCR 숫자를 사람 확인 전에 믿지 않는 문턱(설정: guideline_ingest(number_conf_min=...)). 두 번째 판독과 다르거나
+#|# 소수점·쉼표만 다른 숫자(digits_only), 두 번째 판독이 없는 OCR 숫자도 같은 대기열에 오른다.
+#|NUMBER_CONF_MIN = 0.9
 #|# what a person may confirm about a page (confirm_page): the page is read correctly / has no text /
 #|# its source is a transcription that nothing can measure
 #|CONFIRM_KINDS = ("checked", "no_text", "unmeasured_ok")
 #|# page_states keys that keep the stage open (confirmed_pages is information)
 #|OPEN_PAGE_STATES = ("missing_source_pages", "blank_pages", "held_pages", "unmeasured_pages",
-#|                    "char_accounting_mismatch_pages", "page_count_unknown_docs", "pages_beyond_count")
+#|                    "char_accounting_mismatch_pages", "page_count_unknown_docs", "pages_beyond_count",
+#|                    "unsure_number_pages")
+#|
+#|
+#|class PagesContractError(ValueError):
+#|    pass
+#|
+#|
+#|def _unsure_numbers(numbers, conf_min) -> list[dict]:
+#|    out = []
+#|    for n in numbers or []:
+#|        if n.get("source") != "ocr":
+#|            continue
+#|        why = []
+#|        if n.get("agree") is False:
+#|            why.append("두 번째 판독과 다름")
+#|        if n.get("digits_only"):
+#|            why.append("두 번째 판독은 숫자만 같고 소수점·쉼표가 다름")
+#|        if n.get("check") == "none":
+#|            why.append("두 번째 판독 없음")
+#|        if isinstance(n.get("conf"), (int, float)) and n["conf"] < conf_min:
+#|            why.append(f"신뢰도 {n['conf']:.2f} < {conf_min}")
+#|        if why:
+#|            out.append({"value": n.get("value"), "raw": n.get("raw"), "why": why})
+#|    return out
+#|
+#|
+#|def _table_grid(t: dict) -> dict:
+#|    cells = [{k: c.get(k) for k in ("row", "col", "rowspan", "colspan", "text", "header", "conf")}
+#|             for c in sorted(t.get("cells") or [], key=lambda c: (c.get("row", 0), c.get("col", 0)))]
+#|    return {"rows": t.get("rows"), "cols": t.get("cols"), "header_rows": t.get("header_rows"),
+#|            "source": t.get("source"), "cells": cells}
 #|
 #|
 #|def _nonspace(text: str) -> int:
 #|    return len(re.sub(r"\s", "", text or ""))
 #|
 #|
-#|def load_document(src: str | Path) -> dict:
+#|def load_document(src: str | Path, number_conf_min: float = NUMBER_CONF_MIN) -> dict:
 #|    """{"doc_id", "schema", "page_count", "pages": [{page, text, source, measured_chars?, ocr_chars?,
 #|    declared_chars?, quality?, warnings?}]}.
 #|
-#|    Accepts local-ocr's pages.json (schema local-ocr/pages-1: the PDF's page count, the extractor's own glyph
-#|    count, its character total and the OCR quality gate come with it), any other JSON ([{page,text}] or
+#|    Accepts local-ocr's pages.json (schema local-ocr/pages-1 or pages-2: the PDF's page count, the extractor's own
+#|    glyph count, its character total and the OCR quality gate come with it; pages-2 also brings tables, headings,
+#|    bookmarks and per-number reading checks, and must satisfy contracts/pages-2.schema.json), any other JSON ([{page,text}] or
 #|    {"pages": [...]}: text only, its counts are not taken), or a folder of .txt/.md files whose names hold
 #|    the page number (p0077.txt, 77.md; 'manual' in the name marks a transcription)."""
 #|    src = Path(src)
@@ -24511,7 +24560,13 @@ if __name__ == "__main__":
 #|    data = store.read_json(src)
 #|    meta = data if isinstance(data, dict) else {}
 #|    rows = meta.get("pages", []) if isinstance(data, dict) else data
-#|    contract = meta.get("schema") == PAGE_SCHEMA
+#|    contract = meta.get("schema") in PAGE_SCHEMAS
+#|    v2 = meta.get("schema") == PAGE_SCHEMA_2
+#|    if v2:   # 계약 문서는 계약 스키마(두 저장소가 같은 바이트)를 지켜야 한다: 어긴 문서의 글자 수를 믿지 않는다
+#|        from .engine import schema as _schema
+#|        errs = _schema.errors(data, _schema.load("pages-2"))
+#|        if errs:
+#|            raise PagesContractError(f"{src}: pages-2 계약 위반 {len(errs)}건: " + "; ".join(errs[:5]))
 #|    pages = []
 #|    for i, p in enumerate(rows, 1):
 #|        row = {"page": int(p.get("page", i)), "text": p.get("text") or "", "source": p.get("source", "text_layer")}
@@ -24526,21 +24581,38 @@ if __name__ == "__main__":
 #|            q_ = p.get("quality") if isinstance(p.get("quality"), dict) else {}
 #|            row["quality"] = {"gate": q_.get("gate"), "reasons": q_.get("reasons", []) or []}
 #|        if p.get("warnings"):
-#|            row["warnings"] = p["warnings"]
+#|            row["warnings"] = list(p["warnings"])
+#|        if v2:
+#|            g = p["gate"]["result"]
+#|            if g != row["quality"]["gate"]:   # 두 칸이 다르면 엄격한 쪽(pass가 아닌 쪽)
+#|                row["quality"] = {"gate": g if g != "pass" else row["quality"]["gate"],
+#|                                  "reasons": row["quality"]["reasons"] + list(p["gate"]["reasons"])}
+#|                row.setdefault("warnings", []).append("gate·quality.gate 값이 다름: 엄격한 쪽을 씀")
+#|            row["unsure_numbers"] = _unsure_numbers(p.get("numbers"), number_conf_min)
+#|            row["tables"] = [_table_grid(t) for t in p.get("tables") or []]
+#|            row["headings"] = [{k: h.get(k) for k in ("text", "level", "level_basis")} for h in p.get("headings") or []]
+#|            row["_table_lines"] = [(ln["text"].strip(), ln["table"]) for ln in p.get("lines") or []
+#|                                   if isinstance(ln.get("table"), int) and ln.get("text", "").strip()]
 #|        pages.append(row)
 #|    n = (meta.get("source") or {}).get("pages") if contract and isinstance(meta.get("source"), dict) else None
 #|    page_count = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
-#|    return {"doc_id": meta.get("doc_id", ""), "schema": meta.get("schema", "json"), "page_count": page_count,
-#|            "source_sha256": (meta.get("source") or {}).get("sha256") if contract else None, "pages": pages}
+#|    out = {"doc_id": meta.get("doc_id", ""), "schema": meta.get("schema", "json"), "page_count": page_count,
+#|           "source_sha256": (meta.get("source") or {}).get("sha256") if contract else None, "pages": pages}
+#|    if v2:
+#|        out["bookmarks"] = [{k: b.get(k) for k in ("title", "page", "level")} for b in meta.get("bookmarks") or []]
+#|        out["number_conf_min"] = number_conf_min
+#|    return out
 #|
 #|
 #|def load_pages(src: str | Path) -> list[dict]:
 #|    return load_document(src)["pages"]
 #|
 #|
-#|def split_fragments(text: str) -> list[dict]:
-#|    """Table rows (lines with |) are one fragment each; other lines join until a blank line or a new item."""
+#|def split_fragments(text: str, table_of=None) -> list[dict]:
+#|    """Table rows (lines with |) are one fragment each; other lines join until a blank line or a new item.
+#|    table_of (pages-2): line text → the table it lies in; a fragment never joins lines in and out of a table."""
 #|    frags, buf = [], []
+#|    cur = [None]
 #|
 #|    def flush():
 #|        if buf:
@@ -24555,8 +24627,10 @@ if __name__ == "__main__":
 #|            flush()
 #|            frags.append({"kind": "table_row", "text": s.strip()})
 #|        else:
-#|            if _LIST_START.match(s):
+#|            where = table_of(s.strip()) if table_of else None
+#|            if _LIST_START.match(s) or (buf and where != cur[0]):
 #|                flush()
+#|            cur[0] = where
 #|            buf.append(s.strip())
 #|    flush()
 #|    return frags
@@ -24624,7 +24698,10 @@ if __name__ == "__main__":
 #|    range is kept in the ledger and printed on the report so a partial audit never reads as a whole one."""
 #|    fragments, page_rows = [], []
 #|    for p in pages:
-#|        frags = split_fragments(p["text"])
+#|        tline: dict = {}
+#|        for t, k in p.get("_table_lines", ()):
+#|            tline.setdefault(t, set()).add(k)
+#|        frags = split_fragments(p["text"], (lambda t: min(tline[t]) if t in tline else None) if tline else None)
 #|        page_chars = _nonspace(p["text"])
 #|        frag_chars = 0
 #|        seen: dict = {}
@@ -24633,6 +24710,12 @@ if __name__ == "__main__":
 #|            frag_chars += _nonspace(f["text"])
 #|            row = {"id": fid, "doc": doc, "page": p["page"], "kind": f["kind"], "text": f["text"],
 #|                   "fingerprint": store.fingerprint(f["text"]), "markers": find_markers(f["text"])}
+#|            if tline:   # pages-2: 표 칸에서 온 줄만으로 된 조각은 그 표 번호를 단다(Qwen은 칸 격자를 함께 읽는다)
+#|                ks = [tline.get(ln.strip(), set()) for ln in f["text"].split("\n") if ln.strip()]
+#|                if ks and all(ks):
+#|                    common = set.intersection(*ks)
+#|                    if len(common) == 1:
+#|                        row["table"] = next(iter(common))
 #|            if hint_fn:
 #|                hints = hint_fn(f["text"])
 #|                if hints:
@@ -24643,7 +24726,8 @@ if __name__ == "__main__":
 #|        row = {"doc": doc, "page": p["page"], "source": p.get("source", "text_layer"), "chars": page_chars,
 #|               "fragment_chars": frag_chars, "fragments": len(frags), "empty": page_chars == 0,
 #|               "measured": measured, "expected_chars": expected, "fingerprint": store.fingerprint(p["text"])}
-#|        for k in ("measured_chars", "ocr_chars", "declared_chars", "quality", "warnings"):
+#|        for k in ("measured_chars", "ocr_chars", "declared_chars", "quality", "warnings", "unsure_numbers",
+#|                  "tables", "headings"):
 #|            if k in p:
 #|                row[k] = p[k]
 #|        page_rows.append(row)
@@ -24704,7 +24788,7 @@ if __name__ == "__main__":
 #|
 #|    out = {"missing_source_pages": [], "blank_pages": [], "held_pages": [], "unmeasured_pages": [],
 #|           "char_accounting_mismatch_pages": [], "page_count_unknown_docs": [], "pages_beyond_count": [],
-#|           "confirmed_pages": []}
+#|           "unsure_number_pages": [], "confirmed_pages": []}
 #|    # the ledger's own fragments, counted again: an edited or truncated ledger does not keep its page totals
 #|    frag_chars: dict = {}
 #|    for f in ledger.get("fragments", []):
@@ -24731,6 +24815,8 @@ if __name__ == "__main__":
 #|            out["held_pages"].append(key)  # only 'pass' closes: hold, fail, low_confidence, no gate ...
 #|        if not p.get("measured") and not ok(p, ("checked", "unmeasured_ok", "no_text")):
 #|            out["unmeasured_pages"].append(key)
+#|        if p.get("unsure_numbers") and not ok(p, ("checked",)):
+#|            out["unsure_number_pages"].append(key)   # pages-2: 믿지 못할 OCR 숫자가 있는 쪽은 사람이 확인한 뒤에만
 #|        if (p.get("doc", ""), p["page"]) in conf:
 #|            out["confirmed_pages"].append(key)
 #|    for doc, d in (ledger.get("docs") or {}).items():
@@ -24952,12 +25038,22 @@ if __name__ == "__main__":
 #|               doc: str | None = None) -> list[dict]:
 #|    """Fragments not yet assigned, in page order, with their markers: what Qwen reads next."""
 #|    done = {a.get("fragment") for a in assignments}
-#|    out = []
+#|    out, shown = [], set()
+#|    pages = {(p.get("doc", ""), p["page"]): p for p in ledger.get("pages", [])}
 #|    for f in ledger["fragments"]:
 #|        if f["id"] in done or (page is not None and f["page"] != page) or (doc is not None and f.get("doc", "") != doc):
 #|            continue
-#|        out.append({k: f[k] for k in ("id", "page", "kind", "text", "markers") if k in f}
-#|                   | ({"boundary_hints": f["boundary_hints"]} if f.get("boundary_hints") else {}))
+#|        row = ({k: f[k] for k in ("id", "page", "kind", "text", "markers", "table") if k in f}
+#|               | ({"boundary_hints": f["boundary_hints"]} if f.get("boundary_hints") else {}))
+#|        if "table" in f:
+#|            tk = (f.get("doc", ""), f["page"], f["table"])
+#|            if tk not in shown:   # 표 칸 격자는 묶음에서 그 표의 첫 조각에만
+#|                shown.add(tk)
+#|                pg = pages.get((f.get("doc", ""), f["page"])) or {}
+#|                tabs = pg.get("tables") or []
+#|                if f["table"] < len(tabs):
+#|                    row["table_grid"] = tabs[f["table"]]
+#|        out.append(row)
 #|        if len(out) >= limit:
 #|            break
 #|    return out
@@ -25084,7 +25180,7 @@ if __name__ == "__main__":
 #|
 #|def dumps(obj) -> str:
 #|    return json.dumps(obj, ensure_ascii=False, indent=1)
-#@FILE rulekit/mcp_server.py e7d2d9eb263327023a6636415829742268b58da06fc1caaa8b1a10e94c2dc6ec
+#@FILE rulekit/mcp_server.py fd6e4acf41b994ea0173ad808e6e0e8b6a9bd81ccf176bf5b0baca72233e9bce
 #|"""MCP server over stdio (newline-delimited JSON-RPC 2.0), standard library only.
 #|
 #|Register in Qwen Code settings.json:
@@ -25153,10 +25249,13 @@ if __name__ == "__main__":
 #|          "txt/md 폴더로 조각 장부를 만든다. doc: 둘째 지침부터 이름을 준다(그 문서만 바뀜). 결과의 held_pages·missing_source_pages·"
 #|          "unmeasured_pages·blank_pages는 사람이 쪽을 확인해야(confirm-page, 사람 명령) 닫힌다. 너는 확인을 대신 기록하지 않는다. "
 #|          "page_count: pages.json이 아닌 입력(폴더·다른 JSON)의 문서 전체 쪽 수(PDF에서 확인한 값). "
-#|          "page_range: 사용자가 정한 감사 범위만 다룰 때(예: 1-150). 범위는 보고서에 그대로 표시된다.",
-#|          {"pages": S, "previous_work": S, "doc": S, "page_count": {"type": "integer"}, "page_range": S}, ["pages"],
+#|          "page_range: 사용자가 정한 감사 범위만 다룰 때(예: 1-150). 범위는 보고서에 그대로 표시된다. "
+#|          "pages-2 입력이면 표 칸 격자·제목·책갈피가 같이 들어오고, 믿지 못할 OCR 숫자가 있는 쪽은 unsure_number_pages로 "
+#|          "사람 확인 전까지 닫히지 않는다(number_conf_min: 숫자 신뢰도 문턱, 사용자가 정할 때만).",
+#|          {"pages": S, "previous_work": S, "doc": S, "page_count": {"type": "integer"}, "page_range": S,
+#|           "number_conf_min": {"type": "number"}}, ["pages"],
 #|          lambda w, a: api.guideline_ingest(w, a["pages"], a.get("previous_work"), a.get("doc", ""), a.get("page_count"),
-#|                                            a.get("page_range"))),
+#|                                            a.get("page_range"), a.get("number_conf_min"))),
 #|    _tool("guideline_next", "아직 배정하지 않은 지침 조각과 그 표지(수량·비교어·예외·양태·참조).",
 #|          {"limit": I, "page": I, "doc": S}, [],
 #|          lambda w, a: api.guideline_next(w, a.get("limit", 20), a.get("page"), a.get("doc"))),
@@ -25229,7 +25328,8 @@ if __name__ == "__main__":
 #|    + (["--previous-work", a["previous_work"]] if a.get("previous_work") else [])
 #|    + (["--doc", a["doc"]] if a.get("doc") else [])
 #|    + (["--page-count", str(a["page_count"])] if a.get("page_count") else [])
-#|    + (["--page-range", a["page_range"]] if a.get("page_range") else []),
+#|    + (["--page-range", a["page_range"]] if a.get("page_range") else [])
+#|    + (["--number-conf-min", str(a["number_conf_min"])] if a.get("number_conf_min") is not None else []),
 #|    "code_scope": lambda a: ["code", "scope"] + sum((["--entry", x] for x in a.get("entries") or []), [])
 #|    + (["--entries-file", a["entries_file"]] if a.get("entries_file") else [])
 #|    + sum((["--term", x] for x in a.get("terms") or []), []) + sum((["--column", x] for x in a.get("columns") or []), [])
@@ -27494,7 +27594,7 @@ if __name__ == "__main__":
 #|            obj[name] = value
 #|        else:
 #|            obj = obj[name]
-#@FILE skills/rule-audit/SKILL.md ebce08564f73976021acd47bd063730941c6ddebc9df141c6bb73a31316986cc
+#@FILE skills/rule-audit/SKILL.md da1dfcdd4e83521f36f83a3c4ded34ef2ee4308365aaaf3918048a27a849ee19
 #|---
 #|name: rule-audit
 #|description: 복지 사업안내(지침) PDF와 업무 시스템 소스를 같은 용어·같은 형식의 규칙으로 만들고 대조해 미구현·오구현 후보를 찾는다. 지침 규칙 도출(1단계), 소스 규칙 도출(2단계), 대조·보고(3단계), 용어 통일, 연계 시스템 몫 제외, 기준값 오라클 조회 때 사용한다.
@@ -27567,7 +27667,7 @@ if __name__ == "__main__":
 #|
 #|## 2. 1단계: 지침 규칙
 #|
-#|입력은 PDF에서 뽑은 쪽 텍스트다. 가장 좋은 입력은 local-ocr의 결과(`schema: local-ocr/pages-1`)다: 쪽마다 글자층 글자 수와 OCR 글자 수가 따로 재어져 있어, 도구가 조각의 글자 합과 대조한다. 그 밖의 형식(`{"pages":[{"page":77,"text":"..."}]}`, `p0077.txt` 폴더)은 글자 수를 잴 수 없어 그 쪽이 '측정 없음'으로 남는다.
+#|입력은 PDF에서 뽑은 쪽 텍스트다. 가장 좋은 입력은 local-ocr의 결과(`schema: local-ocr/pages-2`, 이전 형식 `pages-1`도 읽음)다: 쪽마다 글자층 글자 수와 OCR 글자 수가 따로 재어져 있어, 도구가 조각의 글자 합과 대조한다. pages-2면 표에서 온 조각에 `table` 번호와 칸 격자(`table_grid`: 행·열·합친 칸·머리행)가 붙으니, 표 조각은 줄 글자가 아니라 격자로 읽는다. 믿지 못할 OCR 숫자가 있는 쪽은 `unsure_number_pages`로 남고 사람이 쪽을 확인해야 닫힌다. 그 밖의 형식(`{"pages":[{"page":77,"text":"..."}]}`, `p0077.txt` 폴더)은 글자 수를 잴 수 없어 그 쪽이 '측정 없음'으로 남는다.
 #|
 #|1. `RK guideline ingest --pages <파일|폴더>` (이전 판 작업 폴더가 있으면 `--previous-work <폴더>`: 문장이 같은 조각의 배정과 규칙을 그대로 가져온다).
 #|2. `RK guideline next --limit 20`으로 조각을 받는다. 조각마다 표지(`markers`: 수량·비교어·예외어·양태·참조)와 경계 단서(`boundary_hints`)가 붙어 있다.
@@ -59265,6 +59365,92 @@ if __name__ == "__main__":
 #|        # cnt > 100 (anonymous callback, owned by its caller), rowLimit > 500 (module), income <= limit (controller)
 #|        self.assertEqual(res["atoms"]["business_in_scope"], 3, res)
 #|        self.assertEqual(res["atoms"]["business_out_of_scope"], 1, res)  # x.size > 7 in Other.js
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_pages2.py e119af31e9eee603b7df124b9c4bd0ac5e38e3ffcda35ebafd00f6945349c0e2
+#|"""local-ocr pages-2 입력(설계도 §8.1): 두 저장소가 같은 바이트로 둔 계약 예제를 감사 도구 1단계가 읽는다."""
+#|import copy
+#|import json
+#|import shutil
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import api, store
+#|from rulekit import guideline as G
+#|
+#|KIT = Path(__file__).resolve().parent.parent
+#|EX = KIT / "contracts" / "examples"
+#|
+#|
+#|class Pages2Test(unittest.TestCase):
+#|    def setUp(self):
+#|        self.tmp = Path(tempfile.mkdtemp(prefix="rkp2-"))
+#|
+#|    def tearDown(self):
+#|        shutil.rmtree(self.tmp, ignore_errors=True)
+#|
+#|    def test_ocr_example_counts_and_numbers(self):
+#|        d = G.load_document(EX / "pages-2-ocr.json")
+#|        self.assertEqual((d["schema"], d["page_count"]), ("local-ocr/pages-2", 4))
+#|        p2 = d["pages"][1]
+#|        self.assertIn("measured_chars", p2)            # 계약 문서의 추출기 글자 수를 읽는다(pages-1과 같다)
+#|        self.assertEqual(p2["quality"]["gate"], "hold")
+#|        self.assertEqual([n["value"] for n in p2["unsure_numbers"]], ["30"])   # 두 번째 판독과 다른 숫자만
+#|        self.assertEqual(d["pages"][0]["unsure_numbers"], [])                # 글자층 숫자는 대상 아님
+#|
+#|    def test_ingest_states(self):
+#|        res = api.guideline_ingest(self.tmp, str(EX / "pages-2-ocr.json"))
+#|        self.assertEqual(res["unsure_numbers"], 2)
+#|        self.assertEqual(res["unsure_number_pages"], [2, 4])
+#|        self.assertIn(2, res["held_pages"])
+#|        led = store.read_json(store.path(self.tmp, "guideline_ledger"))
+#|        self.assertEqual(led["docs"][""]["bookmarks"], [])
+#|        # 문턱을 높이면 신뢰도 0.96 숫자도 대기열에 오른다
+#|        res = api.guideline_ingest(self.tmp, str(EX / "pages-2-ocr.json"), number_conf_min=0.97)
+#|        self.assertEqual(res["unsure_numbers"], 4)
+#|
+#|    def test_tables_headings_bookmarks(self):
+#|        res = api.guideline_ingest(self.tmp, str(EX / "pages-2-text-layer.json"))
+#|        self.assertGreater(res["tables"], 0)
+#|        self.assertGreater(res["table_fragments"], 0)
+#|        self.assertGreater(res["headings"], 0)
+#|        self.assertGreater(res["bookmarks"], 0)
+#|        self.assertEqual(res["char_accounting_mismatch_pages"], [])          # 표가 있어도 글자 회계는 그대로
+#|        nxt = api.guideline_next(self.tmp, 500)
+#|        rows = nxt if isinstance(nxt, list) else nxt.get("fragments", nxt.get("next", []))
+#|        tab = [f for f in rows if "table" in f]
+#|        self.assertTrue(tab)
+#|        grids = [f for f in tab if "table_grid" in f]
+#|        self.assertEqual(len(grids), len({(f["page"], f["table"]) for f in tab}))   # 표마다 격자는 한 번
+#|        g = grids[0]["table_grid"]
+#|        self.assertEqual(len({(c["row"], c["col"]) for c in g["cells"]}), len(g["cells"]))
+#|        self.assertTrue(any(c["rowspan"] > 1 or c["colspan"] > 1 for c in g["cells"]))     # 합친 칸이 남는다
+#|
+#|    def test_contract_violation_refused(self):
+#|        d = json.loads((EX / "pages-2-ocr.json").read_text(encoding="utf-8"))
+#|        bad = copy.deepcopy(d)
+#|        del bad["pages"][0]["gate"]
+#|        p = self.tmp / "bad.json"
+#|        p.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+#|        res = api.guideline_ingest(self.tmp / "w", str(p))
+#|        self.assertFalse(res["ok"])
+#|        self.assertIn("pages-2 계약 위반", res["error"])
+#|        # 같은 내용을 pages-1로 표시하면 예전처럼 읽는다(이전 형식 유지)
+#|        old = copy.deepcopy(bad)
+#|        old["schema"] = "local-ocr/pages-1"
+#|        p.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+#|        self.assertEqual(G.load_document(p)["schema"], "local-ocr/pages-1")
+#|
+#|    def test_confirm_closes_unsure_page(self):
+#|        api.guideline_ingest(self.tmp, str(EX / "pages-2-ocr.json"))
+#|        led = store.read_json(store.path(self.tmp, "guideline_ledger"))
+#|        p2 = next(p for p in led["pages"] if p["page"] == 2)
+#|        st = G.page_states(led, [{"doc": "", "page": 2, "kind": "checked", "fingerprint": p2["fingerprint"]}])
+#|        self.assertNotIn(2, st["unsure_number_pages"])
+#|        self.assertIn(4, st["unsure_number_pages"])
 #|
 #|
 #|if __name__ == "__main__":
