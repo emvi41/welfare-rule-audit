@@ -8425,7 +8425,7 @@ if __name__ == "__main__":
 #|from .cli import main
 #|
 #|main()
-#@FILE rulekit/_vendor/ORIGIN.md 8e9ff72e8e3de533cfc6b1fb08597bcf015813241458ff658e8ae4f76af2c3da
+#@FILE rulekit/_vendor/ORIGIN.md 9f4ef0c4d1d6801487088c74bd0a4e942617aedec22d17aeba514e87f865e60d
 #|# 출처
 #|
 #|이 폴더의 파일은 사용자의 `welfare-guideline-code-audit` 저장소에서 가져왔다.
@@ -8435,11 +8435,11 @@ if __name__ == "__main__":
 #|| `_syntax.py` | `tools/_syntax.py` | `d2206c3` | 없음 |
 #|| `_javaparse.py` | `tools/_javaparse.py` | `d2206c3` | `_syntax` 가져오기를 패키지 상대 경로 우선으로 |
 #|| `_jsparse.py` | `tools/_jsparse.py` | `d2206c3` | `_syntax` 가져오기를 패키지 상대 경로 우선으로 |
-#|| `quantities.py` | `tools/quantities.py` | `d2206c3` | 없음 |
+#|| `quantities.py` | `tools/quantities.py` | `d2206c3` | 금액 찾기를 `_AMOUNT.finditer`에서 같은 결과의 선형 시간 함수 `_amount_spans`로(원래 정규식은 '원' 없는 숫자 많은 조각에서 지수 시간, `tests/test_quantities_linear.py`) |
 #|
 #|- 두 파서는 tree-sitter-java 0.23·tree-sitter-javascript 0.25와 같은 트리를 만든다(원 저장소 16d차 트리 대조 이력). 이 키트에서 다시 대조하지 않았다.
 #|- 모두 표준 라이브러리만 쓴다.
-#|- 원본을 고치면 이 폴더에 다시 복사하고 표의 커밋을 바꾼다.
+#|- 원본을 고치면 이 폴더에 다시 복사하고 표의 커밋을 바꾼다. 다시 복사할 때 표의 '바꾼 점'을 다시 적용한다(원본 `d2206c3`에는 금액 정규식의 지수 시간 문제가 그대로 있다).
 #@FILE rulekit/_vendor/__init__.py efd7c5e395b02e80ea2aaa73afdf115b95e506a65f4ec75f8946a461cfc59e9c
 #|"""Pure-Python parsers and quantity markers copied from welfare-guideline-code-audit (see ORIGIN.md)."""
 #@FILE rulekit/_vendor/_javaparse.py 3d2391eac8686aba8e1d7d936d88397a4d105f20c6d26a409591a3771fa39023
@@ -11877,7 +11877,7 @@ if __name__ == "__main__":
 #|        fields.extend([None] * (n - j))
 #|        node.children = children
 #|        node.fields = fields
-#@FILE rulekit/_vendor/quantities.py 085aa5716c26f12b472c4c12805b475762423173b00715c7e491e4f73545177a
+#@FILE rulekit/_vendor/quantities.py a049c7db5cc249369a493e2624bb8d30f741d6dd9dcf28f6a03adfeb92ec19c2
 #|"""Quantities and normative markers in Korean guideline text (deterministic, no model).
 #|
 #|The decomposition gate uses these to check meaning, not only characters: every amount, rate, age,
@@ -11964,6 +11964,81 @@ if __name__ == "__main__":
 #|    return total + section
 #|
 #|
+#|_UNITS = sorted(_UNIT.split("|"), key=len, reverse=True)
+#|_UNIT_CHARS = frozenset("".join(_UNITS))
+#|
+#|
+#|def _amount_spans(text: str):
+#|    """`_AMOUNT.finditer`와 같은 (group 1 시작, group 1 끝, 일치 끝)을 선형 시간에 낸다.
+#|
+#|    `_AMOUNT`는 반복 안의 `\\d+`와 빈 `\\s*` 때문에 숫자 칸을 나누는 방법이 지수 개라, '원'이 뒤따르지 않는 숫자
+#|    많은 조각(표를 줄로 읽은 쪽)에서 끝나지 않는다. 같은 언어를 뒤에서부터 위치마다 한 번씩 판정한다: 일치는 반드시
+#|    처음 만나는 '원'에서 끝나고(반복은 '원'을 지나지 못함), 그룹 1은 시작부터 그 '원' 바로 앞까지다(반복 끝의 `\\s*`가
+#|    탐욕적). 시작은 왼쪽 끝부터 처음으로 성립하는 자리다(`finditer`와 같음). `tests/test_quantities_linear.py`가 원래
+#|    정규식과 무작위 입력에서 같은지 확인한다."""
+#|    n = len(text)
+#|    i = 0
+#|    while True:
+#|        e = text.find("원", i)
+#|        if e < 0:
+#|            return
+#|        s = e   # 이 '원' 앞에서 반복이 쓸 수 있는 글자(숫자·쉼표·점·공백·단위)만 이어진 구간의 시작
+#|        while s > i and (text[s - 1].isdecimal() or text[s - 1] in ",." or text[s - 1].isspace() or text[s - 1] in _UNIT_CHARS):
+#|            s -= 1
+#|        wsend = [0] * (e - s + 1)   # 위치 k에서 공백을 건너뛴 위치
+#|        wsend[e - s] = e
+#|        for k in range(e - 1, s - 1, -1):
+#|            wsend[k - s] = wsend[k + 1 - s] if text[k].isspace() else k
+#|        digend = [0] * (e - s + 1)  # 위치 k에서 숫자를 건너뛴 위치
+#|        digend[e - s] = e
+#|        for k in range(e - 1, s - 1, -1):
+#|            digend[k - s] = digend[k + 1 - s] if text[k].isdecimal() else k
+#|        good = [False] * (e - s + 1)   # good[k]: text[k:e]가 반복 하나 이상 + 공백
+#|
+#|        def rest(j: int) -> bool:   # NUM이 j에서 끝난 뒤: 공백·단위?·공백, 그 뒤 '원'이거나 반복이 이어진다
+#|            w = wsend[j - s]
+#|            if w == e or good[w - s]:
+#|                return True
+#|            for u in _UNITS:
+#|                if text.startswith(u, w) and w + len(u) <= e:
+#|                    w2 = wsend[w + len(u) - s]
+#|                    if w2 == e or good[w2 - s]:
+#|                        return True
+#|            return False
+#|
+#|        def decimals(j: int) -> bool:   # j에서 선택적 `\.\d+`
+#|            if rest(j):
+#|                return True
+#|            if j + 1 < e and text[j] == "." and text[j + 1].isdecimal():
+#|                return any(rest(k) for k in range(j + 2, digend[j + 1 - s] + 1))
+#|            return False
+#|
+#|        later = tail = False   # 같은 숫자 칸에서 k 뒤의 자리 중 good인 것이 있는지, 칸 끝(r)에서 끝나는 NUM이 되는지
+#|        for k in range(e - 1, s - 1, -1):
+#|            if not text[k].isdecimal():
+#|                continue
+#|            r = digend[k - s]
+#|            if r == k + 1:
+#|                later, tail = False, decimals(r)
+#|            ok = later or tail   # `\d+`: 칸을 어느 길이로 끊어도 된다
+#|            if not ok and r - k <= 3 and r + 4 <= e and text[r] == ",":     # `\d{1,3}(?:,\d{3})+`
+#|                j = r
+#|                while j + 4 <= e and text[j] == "," and all(text[x].isdecimal() for x in range(j + 1, j + 4)):
+#|                    j += 4
+#|                    if decimals(j):
+#|                        ok = True
+#|                        break
+#|            good[k - s] = ok
+#|            later = later or ok
+#|        for p in range(s, e):
+#|            if good[p - s] and text[p].isdecimal() and not (p and (text[p - 1].isdecimal() or text[p - 1] in ".,")):
+#|                yield p, e, e + 1
+#|                break
+#|        i = e + 1
+#|        if i > n:
+#|            return
+#|
+#|
 #|def find_quantities(text: str) -> list[dict]:
 #|    """Quantities with kind, canonical value, unit, the comparator word that follows, and character span.
 #|
@@ -11995,14 +12070,15 @@ if __name__ == "__main__":
 #|            add("date", m.start(), m.end(), f"{y:04d}-{mo:02d}", "month")
 #|    for m in _DAY_OF_MONTH.finditer(text):
 #|        add("day_of_month", m.start(), m.end(), int(m.group(1)), "일")
-#|    for m in _AMOUNT.finditer(text):
-#|        value = parse_amount(m.group(1))
+#|    for a, b, end in _amount_spans(text):
+#|        group = text[a:b]
+#|        value = parse_amount(group)
 #|        if value is not None:
-#|            start = m.start(1) + len(m.group(1)) - len(m.group(1).lstrip())
+#|            start = a + len(group) - len(group.lstrip())
 #|            # a sign, not a range: "-100원" is negative, "100-200원" is a range ending at 200
 #|            if start and text[start - 1] in "-−" and (start < 2 or not text[start - 2].isdigit()):
 #|                start, value = start - 1, -value
-#|            add("amount", start, m.end(), value, "원")
+#|            add("amount", start, end, value, "원")
 #|    for m in _FRACTION.finditer(text):
 #|        denominator, numerator = _num(m.group(1)), _num(m.group(2))
 #|        if denominator:
@@ -161421,6 +161497,71 @@ if __name__ == "__main__":
 #|        st = G.page_states(led, [{"doc": "", "page": 2, "kind": "checked", "fingerprint": p2["fingerprint"]}])
 #|        self.assertNotIn(2, st["unsure_number_pages"])
 #|        self.assertIn(4, st["unsure_number_pages"])
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_quantities_linear.py 21c3c0ebee17f8e0c848b417cd4d827ae3aeca6e2c4b2f983af9a3f0662b565c
+#|"""금액 찾기(`quantities._amount_spans`)가 원래 정규식 `_AMOUNT`와 같은 결과를 선형 시간에 내는지.
+#|
+#|원래 정규식은 '원'이 뒤따르지 않는 숫자 많은 조각에서 지수 시간이 걸린다(사업안내 p3 목차·값 표를 줄로 읽은 조각).
+#|"""
+#|import random
+#|import time
+#|import unittest
+#|
+#|from rulekit._vendor import quantities as Q
+#|
+#|ALPHABET = list("0123456789") + list("0019,,..") + [" ", " ", "\n", "\t", "　"] + list("만천백십억조") + ["원", "원", "x", "-", "가"]
+#|
+#|
+#|def _old(text):
+#|    return [(m.start(1), m.end(1), m.end()) for m in Q._AMOUNT.finditer(text)]
+#|
+#|
+#|def _new(text):
+#|    return list(Q._amount_spans(text))
+#|
+#|
+#|def _find_old(text):
+#|    saved = Q._amount_spans
+#|    Q._amount_spans = _old
+#|    try:
+#|        return Q.find_quantities(text)
+#|    finally:
+#|        Q._amount_spans = saved
+#|
+#|
+#|class AmountSpansTest(unittest.TestCase):
+#|    def test_same_as_regex_on_random_text(self):
+#|        rnd = random.Random(20261212)
+#|        for n in range(30000):
+#|            text = "".join(rnd.choice(ALPHABET) for _ in range(rnd.randint(0, 13)))
+#|            self.assertEqual(_new(text), _old(text), repr(text))
+#|
+#|    def test_same_as_regex_on_amount_examples(self):
+#|        for text in ("2,470,000원", "247만원", "395만 2천원", "1억 3,500만 원", "30만 원", "-100원", "100-200원",
+#|                     "1,0000원", "1,000.5원", "12.5만원", "1 2 3원", "선정기준액 820,556 1,343,773원", "2천만원과 3백만원",
+#|                     "원", "1원2원", "1.원", ".5원", "만원", "1만 천원", "3,04원", "1,2345,678원"):
+#|            self.assertEqual(_new(text), _old(text), text)
+#|            self.assertEqual(Q.find_quantities(text), _find_old(text), text)
+#|
+#|    def test_find_quantities_unchanged_on_random_sentences(self):
+#|        rnd = random.Random(7)
+#|        words = ["2,470,000원", "247만원", "395만 2천원", "20%", "100분의 20", "만 65세", "30일 이내", "3개월", "2인 가구",
+#|                 "2026. 1. 1.", "매월 25일", "이상", "미만", "-", "1", "12", "1,000", " ", "\n", "원", "만", "천", "가구"]
+#|        for _ in range(5000):
+#|            text = "".join(rnd.choice(words) for _ in range(rnd.randint(1, 6)))
+#|            self.assertEqual(Q.find_quantities(text), _find_old(text), repr(text))
+#|
+#|    def test_numbers_without_won_are_fast(self):
+#|        rows = "\n".join(" ".join(f"{rnd:,}" for rnd in range(408_381_042 + i, 408_381_042 + i + 5)) for i in range(40))
+#|        for text in ("400\n" * 200, rows, "1 " * 2000, rows + "\n원", "1" * 5000 + "원"):
+#|            t = time.perf_counter()
+#|            Q.find_quantities(text)
+#|            self.assertLess(time.perf_counter() - t, 2.0)
+#|            if len(text) < 60:
+#|                self.assertEqual(_new(text), _old(text))
 #|
 #|
 #|if __name__ == "__main__":

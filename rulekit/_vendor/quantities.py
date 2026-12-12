@@ -84,6 +84,81 @@ def parse_amount(text: str) -> float | None:
     return total + section
 
 
+_UNITS = sorted(_UNIT.split("|"), key=len, reverse=True)
+_UNIT_CHARS = frozenset("".join(_UNITS))
+
+
+def _amount_spans(text: str):
+    """`_AMOUNT.finditer`와 같은 (group 1 시작, group 1 끝, 일치 끝)을 선형 시간에 낸다.
+
+    `_AMOUNT`는 반복 안의 `\\d+`와 빈 `\\s*` 때문에 숫자 칸을 나누는 방법이 지수 개라, '원'이 뒤따르지 않는 숫자
+    많은 조각(표를 줄로 읽은 쪽)에서 끝나지 않는다. 같은 언어를 뒤에서부터 위치마다 한 번씩 판정한다: 일치는 반드시
+    처음 만나는 '원'에서 끝나고(반복은 '원'을 지나지 못함), 그룹 1은 시작부터 그 '원' 바로 앞까지다(반복 끝의 `\\s*`가
+    탐욕적). 시작은 왼쪽 끝부터 처음으로 성립하는 자리다(`finditer`와 같음). `tests/test_quantities_linear.py`가 원래
+    정규식과 무작위 입력에서 같은지 확인한다."""
+    n = len(text)
+    i = 0
+    while True:
+        e = text.find("원", i)
+        if e < 0:
+            return
+        s = e   # 이 '원' 앞에서 반복이 쓸 수 있는 글자(숫자·쉼표·점·공백·단위)만 이어진 구간의 시작
+        while s > i and (text[s - 1].isdecimal() or text[s - 1] in ",." or text[s - 1].isspace() or text[s - 1] in _UNIT_CHARS):
+            s -= 1
+        wsend = [0] * (e - s + 1)   # 위치 k에서 공백을 건너뛴 위치
+        wsend[e - s] = e
+        for k in range(e - 1, s - 1, -1):
+            wsend[k - s] = wsend[k + 1 - s] if text[k].isspace() else k
+        digend = [0] * (e - s + 1)  # 위치 k에서 숫자를 건너뛴 위치
+        digend[e - s] = e
+        for k in range(e - 1, s - 1, -1):
+            digend[k - s] = digend[k + 1 - s] if text[k].isdecimal() else k
+        good = [False] * (e - s + 1)   # good[k]: text[k:e]가 반복 하나 이상 + 공백
+
+        def rest(j: int) -> bool:   # NUM이 j에서 끝난 뒤: 공백·단위?·공백, 그 뒤 '원'이거나 반복이 이어진다
+            w = wsend[j - s]
+            if w == e or good[w - s]:
+                return True
+            for u in _UNITS:
+                if text.startswith(u, w) and w + len(u) <= e:
+                    w2 = wsend[w + len(u) - s]
+                    if w2 == e or good[w2 - s]:
+                        return True
+            return False
+
+        def decimals(j: int) -> bool:   # j에서 선택적 `\.\d+`
+            if rest(j):
+                return True
+            if j + 1 < e and text[j] == "." and text[j + 1].isdecimal():
+                return any(rest(k) for k in range(j + 2, digend[j + 1 - s] + 1))
+            return False
+
+        later = tail = False   # 같은 숫자 칸에서 k 뒤의 자리 중 good인 것이 있는지, 칸 끝(r)에서 끝나는 NUM이 되는지
+        for k in range(e - 1, s - 1, -1):
+            if not text[k].isdecimal():
+                continue
+            r = digend[k - s]
+            if r == k + 1:
+                later, tail = False, decimals(r)
+            ok = later or tail   # `\d+`: 칸을 어느 길이로 끊어도 된다
+            if not ok and r - k <= 3 and r + 4 <= e and text[r] == ",":     # `\d{1,3}(?:,\d{3})+`
+                j = r
+                while j + 4 <= e and text[j] == "," and all(text[x].isdecimal() for x in range(j + 1, j + 4)):
+                    j += 4
+                    if decimals(j):
+                        ok = True
+                        break
+            good[k - s] = ok
+            later = later or ok
+        for p in range(s, e):
+            if good[p - s] and text[p].isdecimal() and not (p and (text[p - 1].isdecimal() or text[p - 1] in ".,")):
+                yield p, e, e + 1
+                break
+        i = e + 1
+        if i > n:
+            return
+
+
 def find_quantities(text: str) -> list[dict]:
     """Quantities with kind, canonical value, unit, the comparator word that follows, and character span.
 
@@ -115,14 +190,15 @@ def find_quantities(text: str) -> list[dict]:
             add("date", m.start(), m.end(), f"{y:04d}-{mo:02d}", "month")
     for m in _DAY_OF_MONTH.finditer(text):
         add("day_of_month", m.start(), m.end(), int(m.group(1)), "일")
-    for m in _AMOUNT.finditer(text):
-        value = parse_amount(m.group(1))
+    for a, b, end in _amount_spans(text):
+        group = text[a:b]
+        value = parse_amount(group)
         if value is not None:
-            start = m.start(1) + len(m.group(1)) - len(m.group(1).lstrip())
+            start = a + len(group) - len(group.lstrip())
             # a sign, not a range: "-100원" is negative, "100-200원" is a range ending at 200
             if start and text[start - 1] in "-−" and (start < 2 or not text[start - 2].isdigit()):
                 start, value = start - 1, -value
-            add("amount", start, m.end(), value, "원")
+            add("amount", start, end, value, "원")
     for m in _FRACTION.finditer(text):
         denominator, numerator = _num(m.group(1)), _num(m.group(2))
         if denominator:
