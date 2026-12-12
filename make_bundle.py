@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-INCLUDE = ["rk.py", "README.md", "make_bundle.py", "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
+INCLUDE = ["rk.py", "README.md", "make_bundle.py", "docs/p0-procedure.md", "docs/pilot-procedure.md",
+           "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
            "skills/**/*.md", "contracts/**/*", "tests/*.py", "tests/fixtures/**/*", "tests/corpus/**/*",
            "tests/scale/*.py", "rulekit/platforms/*.json", "rulekit/engine/**/*.json"]
 

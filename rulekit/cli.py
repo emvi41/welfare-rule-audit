@@ -190,6 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
     y.add_argument("--decision", required=True, choices=["확인", "기각", "보류"])
     y.add_argument("--by", required=True, help="확인한 사람")
     y.add_argument("--note", default="")
+    x = e.add_parser("pilot", help="실제 파일럿(§13.4, M10): 표본·답안지·집계").add_subparsers(dest="sub", required=True)
+    y = x.add_parser("sample", help="층마다 정밀도·재현율 표본을 뽑고 재현율 답안지(도구 판정 없음)를 씀")
+    y.add_argument("--replace", action="store_true", help="이미 뽑은 표본·답안지를 버리고 새로")
+    y = x.add_parser("precision", help="정밀도 답안지를 씀(재현율 답안지를 다 채운 뒤)")
+    y.add_argument("--before-recall", action="store_true", help="재현율 답을 다 채우기 전에 씀(담당자가 다를 때만)")
+    x.add_parser("score", help="채운 답안지로 정밀도·재현율·비율·시간 집계(summary.json·summary.txt)")
     x = e.add_parser("qwen", help="1단계 판단 묻기(§11.1 방식 1·2)").add_subparsers(dest="sub", required=True)
     x.add_parser("plan", help="요청 목록 만들기(같은 내용이면 같은 ID, 받은 답 유지)")
     x.add_parser("status")
@@ -325,6 +331,10 @@ def dispatch(ns) -> dict:
             if ns.sub == "next":
                 return api.engine_review_next(w, ns.limit)
             return _review_by_person(ns)
+        if c == "pilot":
+            return {"sample": lambda: api.engine_pilot_sample(w, ns.replace),
+                    "precision": lambda: api.engine_pilot_precision(w, ns.before_recall),
+                    "score": lambda: api.engine_pilot_score(w)}[ns.sub]()
         return {"plan": lambda: api.engine_qwen_plan(w), "status": lambda: api.engine_qwen_status(w),
                 "next": lambda: api.engine_qwen_next(w, ns.limit),
                 "put": lambda: api.engine_qwen_put(w, ns.id, Path(ns.src).read_text(encoding="utf-8-sig")),

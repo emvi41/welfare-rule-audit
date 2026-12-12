@@ -195,35 +195,40 @@ def _first(layer):
     return copy.deepcopy(x[0] if isinstance(x, list) else x)
 
 
+def case1_work(self):
+    """사례 1(지침 글 + 합성 소스)의 작업 폴더(색인·연결·코드 규칙 저장소·엔진 입력)를 `self.tmp/w`에 만든다(파일럿 시험도 씀)."""
+    c = _case(1)
+    self.g = _first(c["layers"]["guideline"])
+    self.g.pop("code", None)
+    self.code = _first(c["layers"]["code"])
+    self.want = c["layers"]["ir"]["expect"]
+    self.want = self.want[0] if isinstance(self.want, list) else self.want
+    self.w = self.tmp / "w"
+    src = self.w / "src"
+    for rel, text in self.code["code"]["files"].items():
+        p = src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode("utf-8"))
+    prof = self.w / "profiles"                          # 사례 프로필의 플랫폼 열쇠는 작업 폴더 프로필로(색인·연결이 씀)
+    prof.mkdir()
+    for k, v in self.code.get("profile", {}).items():
+        if k in PL.load() and isinstance(v, dict):
+            (prof / f"{k}.json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
+    self.assertTrue(api.code_index(self.w, [str(src)], workers=1)["ok"])
+    api.code_link(self.w)
+    cin = {k: v for k, v in self.code.items() if k not in ("code",)}
+    cin["from_work"] = True
+    self.input = {"format": stage3.FORMAT, "guide": self.g, "code": cin}
+    EL.write_json(EL.path(self.w, "input"), self.input)
+    self.assertTrue(EC.run(self.w, [str(src)])["ok"])
+
+
 class ReportReviewTest(Tmp):
-    """사례 1(지침 글 + 합성 소스): 작업 폴더의 색인·그래프·코드 규칙 저장소로 판정하고 사람 확인을 이어 붙인다."""
+    """사례 1 작업 폴더의 색인·그래프·코드 규칙 저장소로 판정하고 사람 확인을 이어 붙인다."""
 
     def setUp(self):
         super().setUp()
-        c = _case(1)
-        self.g = _first(c["layers"]["guideline"])
-        self.g.pop("code", None)
-        self.code = _first(c["layers"]["code"])
-        self.want = c["layers"]["ir"]["expect"]
-        self.want = self.want[0] if isinstance(self.want, list) else self.want
-        self.w = self.tmp / "w"
-        src = self.w / "src"
-        for rel, text in self.code["code"]["files"].items():
-            p = src / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(text.encode("utf-8"))
-        prof = self.w / "profiles"                          # 사례 프로필의 플랫폼 열쇠는 작업 폴더 프로필로(색인·연결이 씀)
-        prof.mkdir()
-        for k, v in self.code.get("profile", {}).items():
-            if k in PL.load() and isinstance(v, dict):
-                (prof / f"{k}.json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
-        self.assertTrue(api.code_index(self.w, [str(src)], workers=1)["ok"])
-        api.code_link(self.w)
-        cin = {k: v for k, v in self.code.items() if k not in ("code",)}
-        cin["from_work"] = True
-        self.input = {"format": stage3.FORMAT, "guide": self.g, "code": cin}
-        EL.write_json(EL.path(self.w, "input"), self.input)
-        self.assertTrue(EC.run(self.w, [str(src)])["ok"])
+        case1_work(self)
 
     def test_engine_replaces_compare_and_report_and_matches_inline_code(self):
         res = api.compare_run(self.w)

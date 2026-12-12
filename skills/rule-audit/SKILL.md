@@ -189,6 +189,7 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - `RK engine qwen status`에서 `pending`이 0이 될 때까지 되풀이한다. 규칙으로 분류된 조각이 생기면 다음 차례 요청이 자동으로 더해진다.
 3. 판정과 보고서: `RK engine report`(MCP `engine_report`). 보고서는 `engine/report/index.html` 한 개다.
 4. 판정 확인은 **사람만** 한다. `RK engine review next`로 확인할 판정을 볼 수는 있지만, `review put`은 사람이 콘솔에서 직접 입력해야 기록된다(파이프·파일 입력은 거절). 이 스킬은 `review put`을 실행하지 않는다. 같은 판정이면 다음 실행에도 확인이 이어지고, 판정 근거가 바뀌면 그 확인은 '다시 확인 필요'로 표시된다.
+5. 실제 파일럿(`RK engine pilot …`, `docs/pilot-procedure.md`)의 답안지(`engine/pilot/*.tsv`)는 **담당자가** 채운다. 이 스킬은 답안지의 정답·분·메모 칸을 쓰지 않고, 재현율 답안지를 채우는 사람에게 보고서나 판정을 보여 주지 않는다. 표본 뽑기·집계 명령은 사용자가 시킬 때만 실행한다.
 
 ## 5. 하지 않는 일
 

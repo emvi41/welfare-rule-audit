@@ -4,7 +4,8 @@
 (`coderules`가 끝까지 돈 것)에서 읽는다. 이전 사람 확인(`engine/reviews.jsonl`)은 판정 지문으로 이월한다(3-10).
 
 출력: `engine/report/model.json`(보고서 모형), `engine/report/verdicts.jsonl`(판정 기록, 지문 포함),
-`engine/report/index.html`(HTML 한 개).
+`engine/report/index.html`(HTML 한 개), `engine/report/population.jsonl`(파일럿 재현율 모집단: 판정에 든 지침 규칙과
+코드 효과 지점 전체, `pilot.population`, M10).
 """
 from __future__ import annotations
 
@@ -38,11 +39,14 @@ def _input(work) -> dict:
 def run(work) -> dict:
     t = time.perf_counter()
     data = _input(work)
-    model = stage3.build(data)
+    from ..pilot import population as pp
+    pop: list = []
+    model = stage3.build(data, on_rules=lambda rules: pop.extend(pp.items(rules)))
     text = stage3.render(model, (data.get("config") or {}).get("max_bytes"))
     bad = stage3.check_html(model, text)
     layout.write_json(layout.path(work, "model"), model)
     layout.write_jsonl(layout.path(work, "verdicts"), model["records"])
+    layout.write_jsonl(layout.path(work, "population"), pop)
     p = layout.path(work, "html")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8")

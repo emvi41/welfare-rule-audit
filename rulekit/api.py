@@ -706,6 +706,24 @@ def engine_review_put(work, fp, decision, by, note=""):
     return _engine_report().review_put(work, fp, decision, by, note)
 
 
+def _pilot():
+    from .engine.pilot import run as EP
+    return EP
+
+
+def engine_pilot_sample(work, replace=False):
+    """파일럿 표본(§13.4): 사람의 절차 도구라 MCP 도구는 없다(명령줄만)."""
+    return _pilot().sample_start(work, replace)
+
+
+def engine_pilot_precision(work, before_recall=False):
+    return _pilot().precision_sheet(work, before_recall)
+
+
+def engine_pilot_score(work):
+    return _pilot().score(work)
+
+
 def _qwen():
     from .engine.work import qwen as EQ
     return EQ

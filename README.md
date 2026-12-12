@@ -28,7 +28,8 @@
 | `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 | `docs/design.md` | 설계(현재 판) |
 | `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
-| `rulekit/engine/` | 판정 엔진: IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`, 진입점 묶음마다 sqlite 저장소로 내보내고 끊기면 이어 함), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개, 사람 확인 이어받기), 측정 틀(`metrics.py`) |
+| `docs/pilot-procedure.md` | 실제 파일럿(정밀도·재현율 표본, 담당자 독립 정답표, 집계만 반출) 순서와 기록 서식 |
+| `rulekit/engine/` | 판정 엔진: IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`, 진입점 묶음마다 sqlite 저장소로 내보내고 끊기면 이어 함), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개, 사람 확인 이어받기), 실제 파일럿(`pilot/`, 층화 표본·답안지·집계), 측정 틀(`metrics.py`) |
 | `rulekit/engine/work/` | 엔진 작업 폴더(`<작업폴더>/engine/`): 코드 규칙 저장소(`coderules.py`), 판정·보고서·사람 확인(`report.py`), Qwen 판단 요청·답 검사(`qwen.py`, 방식 1 자식 프로세스·방식 2 MCP), 지시문(`prompts.py`) |
 
 ## 2. 설치
@@ -100,6 +101,7 @@ rulekit은 다른 MCP를 직접 부르지 않는다. Qwen Code가 아래 서버�
 | 5 | 3단계 대조와 보고서 | `RK job start -- compare run` · `RK report` |
 | 5' | 엔진 경로(작업 폴더에 `engine/input.json`이 있으면 `compare run`·`report`가 엔진으로 간다) | `RK engine code-rules --root <소스>`(뒤에서 작업, 끊기면 같은 명령으로 이어 함) · `RK engine qwen plan` → `RK engine qwen next`/`put` 또는 `RK engine qwen run` · `RK engine report` · `RK engine status` |
 | 6 | 판정 확인(사람만, 콘솔에서) | `RK engine review next` · `RK engine review put --fp <지문> --decision 확인\|기각\|보류 --by <이름>` |
+| 7 | 실제 파일럿(사람이 정답, `docs/pilot-procedure.md`) | `RK engine pilot sample` → 담당자가 `engine/pilot/recall.tsv` 채움 → `RK engine pilot precision` → `precision.tsv` 채움 → `RK engine pilot score`(밖으로는 `summary.txt`·`summary.json`만) |
 | - | 뒤에서 돌린 명령 확인(2분 제한 회피) | `RK job status <id> --wait 100` |
 
 - 소스 최상위가 하나면 `--root D:\src`, 따로 배포되는 시스템이 여럿이면 `--root 이름=경로`를 되풀이한다. 시스템마다 따로 잇기 때문에 두 시스템에 같은 이름의 클래스·SQL ID가 있으면 `java:CommonDao.select@online`처럼 뒤에 시스템 이름이 붙는다. DB 원문(`code db-source`)은 두 시스템이 함께 쓴다.

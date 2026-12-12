@@ -11,6 +11,7 @@ LAYOUT = {
     "code_meta": "engine/code/meta.json",         # 코드 규칙 수·통계·지문
     "model": "engine/report/model.json",          # 보고서 모형
     "verdicts": "engine/report/verdicts.jsonl",   # 판정 기록(지문 포함)
+    "population": "engine/report/population.jsonl",  # 파일럿 재현율 모집단(판정에 든 규칙 전체, M10)
     "html": "engine/report/index.html",
     "reviews": "engine/reviews.jsonl",            # 사람 확인(판정 지문으로 이월)
     "qwen": "engine/qwen",                         # Qwen 요청·답·임시 파일

@@ -91,7 +91,8 @@ def _contradictions(pairs, rules: dict) -> list:
     return out
 
 
-def build(data: dict) -> dict:
+def build(data: dict, on_rules=None) -> dict:
+    """on_rules: 판정이 읽은 규칙 전체(규칙 ID → `Rule`)를 받는 함수(파일럿 모집단, M10). 판정·모형은 바꾸지 않는다."""
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise Stage3Error(f"형식은 {FORMAT}")
     try:
@@ -105,7 +106,10 @@ def build(data: dict) -> dict:
         raise Stage3Error(f"판정 묶음: {e}") from None
     if finish is not None:
         out = finish(out, p)
-    return assemble(out, members, {r.id: r for r in p.b.rules}, groups=groups, contradictions=contra, notes=notes,
+    rules = {r.id: r for r in p.b.rules}
+    if on_rules is not None:
+        on_rules(rules)
+    return assemble(out, members, rules, groups=groups, contradictions=contra, notes=notes,
                     code_ev=code_ev, config=data.get("config"), gold=data.get("gold"), reviews=data.get("reviews"))
 
 

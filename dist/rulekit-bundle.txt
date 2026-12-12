@@ -57,7 +57,7 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 
-#@FILE README.md fb62e8573648039824c1f0cedf89733edda4ebd32a9a2b7be710498750105eaf
+#@FILE README.md 54b21c667fb4fdc7f05d235e510fe24ff7839636c1ef98273a1ec194eaed9bdd
 #|# welfare-rule-audit: 지침·소스 규칙 대조 도구(rulekit)
 #|
 #|사업안내(지침)와 업무 시스템 소스를 **같은 용어 ID·같은 규칙 형식**으로 만들어 대조하고, 미구현·오구현 **후보**를 찾는 도구와 Qwen Code 스킬이다.
@@ -88,7 +88,8 @@ if __name__ == "__main__":
 #|| `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 #|| `docs/design.md` | 설계(현재 판) |
 #|| `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
-#|| `rulekit/engine/` | 판정 엔진: IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`, 진입점 묶음마다 sqlite 저장소로 내보내고 끊기면 이어 함), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개, 사람 확인 이어받기), 측정 틀(`metrics.py`) |
+#|| `docs/pilot-procedure.md` | 실제 파일럿(정밀도·재현율 표본, 담당자 독립 정답표, 집계만 반출) 순서와 기록 서식 |
+#|| `rulekit/engine/` | 판정 엔진: IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`, 진입점 묶음마다 sqlite 저장소로 내보내고 끊기면 이어 함), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개, 사람 확인 이어받기), 실제 파일럿(`pilot/`, 층화 표본·답안지·집계), 측정 틀(`metrics.py`) |
 #|| `rulekit/engine/work/` | 엔진 작업 폴더(`<작업폴더>/engine/`): 코드 규칙 저장소(`coderules.py`), 판정·보고서·사람 확인(`report.py`), Qwen 판단 요청·답 검사(`qwen.py`, 방식 1 자식 프로세스·방식 2 MCP), 지시문(`prompts.py`) |
 #|
 #|## 2. 설치
@@ -160,6 +161,7 @@ if __name__ == "__main__":
 #|| 5 | 3단계 대조와 보고서 | `RK job start -- compare run` · `RK report` |
 #|| 5' | 엔진 경로(작업 폴더에 `engine/input.json`이 있으면 `compare run`·`report`가 엔진으로 간다) | `RK engine code-rules --root <소스>`(뒤에서 작업, 끊기면 같은 명령으로 이어 함) · `RK engine qwen plan` → `RK engine qwen next`/`put` 또는 `RK engine qwen run` · `RK engine report` · `RK engine status` |
 #|| 6 | 판정 확인(사람만, 콘솔에서) | `RK engine review next` · `RK engine review put --fp <지문> --decision 확인\|기각\|보류 --by <이름>` |
+#|| 7 | 실제 파일럿(사람이 정답, `docs/pilot-procedure.md`) | `RK engine pilot sample` → 담당자가 `engine/pilot/recall.tsv` 채움 → `RK engine pilot precision` → `precision.tsv` 채움 → `RK engine pilot score`(밖으로는 `summary.txt`·`summary.json`만) |
 #|| - | 뒤에서 돌린 명령 확인(2분 제한 회피) | `RK job status <id> --wait 100` |
 #|
 #|- 소스 최상위가 하나면 `--root D:\src`, 따로 배포되는 시스템이 여럿이면 `--root 이름=경로`를 되풀이한다. 시스템마다 따로 잇기 때문에 두 시스템에 같은 이름의 클래스·SQL ID가 있으면 `java:CommonDao.select@online`처럼 뒤에 시스템 이름이 붙는다. DB 원문(`code db-source`)은 두 시스템이 함께 쓴다.
@@ -8295,7 +8297,197 @@ if __name__ == "__main__":
 #|    }
 #|  }
 #|}
-#@FILE make_bundle.py 505f536b8009bb2bf44d909dce448f4838c9df253fc376d0f609e2222d6dd6d1
+#@FILE docs/p0-procedure.md c1ae7e58786e5830f8b8230da88414df8f875b25e7c5e7c490d9d084a431ddd0
+#|# P0 수작업 사전 시험 절차서(설계도 §13.0, §19.1)
+#|
+#|- 목적: 구현(M1)과 나란히, 사내 PC에서 실제 지침 몇 쪽과 실제 화면 경로 1개로 설계의 가정(§22)을 잰다. 결과가 가정과 다르면 결정 기록(§21)의 "뒤집히는 조건"대로 설계를 고친다.
+#|- 하는 사람: 사용자와 사내 Qwen Code. 이 저장소의 도구는 아직 판정을 만들지 않으므로, 판정까지는 손으로 만든다.
+#|- 반출: 원문·소스·DB 값은 밖으로 내지 않는다. 밖으로 가져오는 것은 아래 기록 서식의 **수와 설계 문제 설명**뿐이다(화면 ID·파일 이름도 사내에 둔다).
+#|- 걸리는 시간: [가정] 반나절~하루. 단계별 시간을 재는 것 자체가 측정 항목이다.
+#|
+#|## 1. 대상 고르기
+#|
+#|1. 지침: 조건·값 표·예외·특칙이 함께 있는 절 하나(2~5쪽).
+#|2. 그 절의 효과(지급·자격 등)를 내는 실제 화면 경로 1개: 화면 → 서버(컨트롤러·서비스) → 매퍼 SQL → 기준 테이블.
+#|3. eXBuilder6 화면 3개(위 화면 포함)의 산출물(`.clx`, 컴파일된 `.clx.js`) 형식.
+#|
+#|## 2. 순서와 기록
+#|
+#|각 단계의 시작·끝 시각을 적는다(분 단위).
+#|
+#|| 순서 | 할 일 | 적을 것 |
+#||---|---|---|
+#|| 1 | 지침 절을 조각(문장·표 행)으로 나눈다 | 조각 수 |
+#|| 2 | Qwen에게 조각마다 규칙(IR, 설계도 §6)을 채우게 한다. 한 번에 한 조각, 약 1,500자 | 호출 수, 호출당 초, 실패(형식 오류) 수, 규칙 수, 위험 표지(의무·금지·예외 표지)가 붙은 조각 수 |
+#|| 3 | 용어를 와이즈메타(ssis-api)로 정렬한다(표준용어 → 표준단어) | 용어 수, Qwen 정렬과 사람 판단이 다른 수(d), 컬럼명과 표준용어 물리명이 같은 수 |
+#|| 4 | 화면 경로를 끝까지 따라가 경로 조건(조건문·SQL WHERE)을 적는다 | 경로 길이(파일 수), opaque 술어(정렬 못 한 조건) 수, 전제(절차·권한) 수, 상태 값을 읽는 곳 수 |
+#|| 5 | 상태 값을 읽으면 그 상태를 쓰는 곳과 바꾸는 곳(중지·종료 등)을 찾는다 | 쓰기 경로 수, 이탈 경로 수, 그중 원래 상태를 조건으로 보는 수, 담당자가 화면에서 고르는 수 |
+#|| 6 | 지침 쪽과 코드 쪽을 효과별로 짝짓고 판정한다(설계도 §10.0.7 판정표) | 판정 유형별 수, 단일 용어 술어 비율(조건 중 용어 하나만 쓰는 비율) |
+#|| 7 | 가족 관계·값 없음 | 값 없음(NULL)을 허용하는 용어 수와 그 규칙을 사람이 정할 수 있었는지, 가구원 테이블의 현재 구성원 조건(탈퇴 여부 등) |
+#|
+#|## 3. DB 확인(읽기 전용 SELECT만)
+#|
+#|오라클 MCP로 아래를 조회한다. UPDATE·DELETE·INSERT는 쓰지 않는다. 권한이 없어 실패하면 실패 메시지의 종류만 적는다.
+#|
+#|```sql
+#|SELECT value FROM nls_database_parameters WHERE parameter IN ('NLS_CHARACTERSET', 'NLS_NCHAR_CHARACTERSET');
+#|SELECT STANDARD_HASH('가', 'SHA256') FROM dual;
+#|SELECT value FROM v$parameter WHERE name = 'max_string_size';
+#|SELECT DBMS_FLASHBACK.GET_SYSTEM_CHANGE_NUMBER FROM dual;
+#|SELECT COUNT(*) FROM <기준 테이블> AS OF SCN <위 값>;
+#|SELECT iot_type FROM all_tables WHERE table_name = '<기준 테이블>';
+#|SELECT column_name, data_default, default_on_null FROM all_tab_columns WHERE table_name = '<상태 테이블>';
+#|SELECT COUNT(*) FROM <기준 테이블> WHERE ROWID > CHARTOROWID('AAAAAAAAAAAAAAAAAA');
+#|```
+#|
+#|- 숫자·날짜·NULL이 MCP 결과에 어떤 글자로 나오는지 한 행을 보고 적는다(A29).
+#|- `<기준 테이블>`·`<상태 테이블>`은 4번에서 찾은 테이블이다. 이름은 기록에 적지 않는다.
+#|
+#|## 4. 그 밖의 사내 확인
+#|
+#|- Qwen Code `-p` 실행: 한 번 실행에 걸리는 시간, MCP 서버를 몇 개 붙였을 때 시작 시간, 동시에 몇 개를 띄울 수 있는지(A1, A19, A24).
+#|- GitLab MCP: 파일 내용 응답에 blob SHA가 있는지, 내용이 base64인지(A9).
+#|- 소스 파일 인코딩: 화면 경로의 파일들이 UTF-8인지 MS949인지(A17).
+#|
+#|## 5. 기록 서식(`p0/record.md`, 사내에서 만들고 수만 가져옴)
+#|
+#|```
+#|# P0 기록
+#|- 날짜:
+#|- 대상: 지침 __쪽, 화면 경로 파일 __개, eXBuilder6 화면 3개 형식(.clx / .clx.js / 둘 다)
+#|## 시간(분)
+#|- 조각: / 채우기: / 정렬: / 경로 추적: / 상태 추적: / 판정:
+#|## Qwen
+#|- 호출 수: / 호출당 초(평균, 최대): / 실패 수: / -p 시작 시간(MCP 0개, 9개):
+#|## 건수
+#|- 조각: / 규칙: / 위험 표지 조각: / 용어: / 정렬 불일치 d: / 물리명 일치:
+#|- opaque 술어: / 전제: / 상태 읽는 곳: / 쓰기 경로: / 이탈 경로(원래 상태 조건 있음 / 담당자 선택):
+#|- 판정 유형별: 일치 / 넓음 / 좁음 / 판단 불가 / 그 밖
+#|- 단일 용어 술어 비율:
+#|## DB
+#|- 문자 집합: / STANDARD_HASH: 됨·안 됨 / max_string_size: / SCN 조회·AS OF: 됨·안 됨 / IOT: / DEFAULT ON NULL 열: / CHARTOROWID 비교: 됨·안 됨 / 값 표기(숫자·날짜·NULL):
+#|## 사내 시험
+#|- GitLab blob SHA·base64: / 인코딩 분포(UTF-8, MS949, 그 밖):
+#|## 설계 문제
+#|1. (설명, 해당 설계도 절)
+#|```
+#|
+#|## 6. 결과를 받은 뒤(개발 쪽)
+#|
+#|- M1.5a(§18): 호출 시간·r·q·f·d·확인량으로 §12 예산을 다시 계산하고 호출 방식을 정한다.
+#|- M4·M5 전에 A2(단일 용어 술어), A33~A35(값 없음 규칙, 행 선택 값, 상태 이탈 경로) 결과로 D4·D54·D58·D61·D64를 다시 본다.
+#@FILE docs/pilot-procedure.md 3d36877ab7eb411243cb4da90bbf6eb765e362a180581d5b45aa298de1dd83e6
+#|# 실제 파일럿 절차서(설계도 §13.4, §18 M10)
+#|
+#|- 목적: 사내 PC에서 실제 지침·실제 소스로 도구 판정의 정밀도와 재현율을 담당자의 독립 정답표로 잰다. 합성 코퍼스의 통과(§13.1~§13.2)는 실제 정확도가 아니다(§0). 이 절차의 수가 실제 정확도의 첫 근거다.
+#|- 하는 사람: 업무 담당자(정답), 사용자(실행·집계). 정답은 사람이 쓴다. Qwen에게 정답을 쓰게 하지 않는다(정답이 도구와 같은 쪽으로 기운다).
+#|- 범위: 업무 2~3개를 층으로 나눈다(예: 선정, 급여 산정, 변경·중지). 시범 운영(M11)은 이 절차의 축소판이다(지침 1개·사업 1개, 층 1개, 표본을 줄임).
+#|- 반출: 원문·소스·DB 값·규칙 ID·판정 이름·층 이름은 밖으로 내지 않는다. 밖으로 가져오는 것은 `summary.json`·`summary.txt`(수와 비율만)와 아래 기록 서식의 수뿐이다(§16).
+#|- 걸리는 시간: [가정] 항목당 3~10분, 층당 200항목이면 담당자 하루 이상. 항목마다 걸린 시간을 적는 것 자체가 측정 항목이다(A12).
+#|
+#|## 1. 준비
+#|
+#|1. 반입 묶음으로 설치한 도구로 1·2·3단계를 끝까지 돌린다. 마지막 명령은 보고서다.
+#|
+#|   ```
+#|   py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work <작업폴더> engine report
+#|   ```
+#|
+#|   작업 폴더에 `engine\report\verdicts.jsonl`(판정 기록)과 `engine\report\population.jsonl`(모집단: 판정이 읽은 지침 규칙과 코드 효과 지점 전체)이 생긴다.
+#|2. 담당자는 이 단계부터 재현율 답안지를 다 채울 때까지 보고서 HTML(`engine\report\index.html`)을 열지 않는다.
+#|
+#|## 2. 층과 표본 수 정하기
+#|
+#|작업 폴더에 `engine\pilot\config.json`을 쓴다. 모든 칸은 생략할 수 있다(괄호는 기본값).
+#|
+#|```json
+#|{
+#|  "seed": 0,
+#|  "precision_n": 100,
+#|  "recall_n": 100,
+#|  "recall_guide_share": 0.5,
+#|  "targets": ["SYSTEM"],
+#|  "strata": [
+#|    {"name": "선정", "stage": ["<선정 단계 값>"]},
+#|    {"name": "급여 산정", "term": ["<급여액 용어 ID>", "<소득인정액 용어 ID>"]},
+#|    {"name": "변경·중지", "stage": ["<변경 단계 값>", "<중지 단계 값>"]}
+#|  ]
+#|}
+#|```
+#|
+#|- `seed`(0): 같은 씨앗·같은 보고서면 같은 표본이다. 표본을 고른 뒤 씨앗을 바꿔 다시 뽑지 않는다(마음에 드는 표본 고르기 방지). 바꿨으면 기록에 적는다.
+#|- `precision_n`(100)·`recall_n`(100): 층마다 표본 수. 비율이 0.9 근처일 때 95% 구간의 반폭은 약 30건 ±0.11, 50건 ±0.08, 100건 ±0.06이다 [계산: 1.96×√(0.9×0.1/n)]. 집계는 윌슨 구간을 쓴다(작은 표본에서도 0~1 안).
+#|- `recall_guide_share`(0.5): 재현율 표본 중 지침 규칙의 몫. 나머지는 코드 효과 지점이다. 한쪽이 모자라면 다른 쪽에서 채운다.
+#|- `targets`(SYSTEM): 재현율 표본에 넣을 지침 규칙의 대상 구분. 연계 시스템 몫(EXTERNAL)·수동 업무(MANUAL)는 기본으로 뺀다.
+#|- `strata`(없으면 한 층 "전체"): 층마다 `program`(사업)·`stage`(단계)·`term`(효과 용어 ID) 목록을 줄 수 있고, 준 칸이 모두 맞는 첫 층에 넣는다. 값은 1단계 규칙과 2단계 맥락에 쓰인 값 그대로다(보고서 HTML이 아니라 `population.jsonl`에서 확인). 어느 층에도 맞지 않는 항목은 표본에서 빠지고 그 수가 표본 결과에 나온다.
+#|
+#|## 3. 순서
+#|
+#|| 순서 | 할 일 | 명령 | 사람 |
+#||---|---|---|---|
+#|| 1 | 표본을 뽑고 재현율 답안지를 쓴다 | `engine pilot sample` | 사용자 |
+#|| 2 | 재현율 답안지(`engine\pilot\recall.tsv`)를 채운다. 도구 판정은 없다 | — | 담당자 |
+#|| 3 | 정밀도 답안지를 쓴다. 재현율 답에 빈칸이 있으면 거절된다 | `engine pilot precision` | 사용자 |
+#|| 4 | 정밀도 답안지(`engine\pilot\precision.tsv`)를 채운다. 도구 판정과 근거가 있다 | — | 담당자 |
+#|| 5 | 집계한다 | `engine pilot score` | 사용자 |
+#|| 6 | `engine\pilot\summary.txt`(또는 `.json`)만 밖으로 가져온다 | — | 사용자 |
+#|
+#|- 명령은 모두 `py -3.14 <설치 폴더>\rk.py --work <작업폴더>` 뒤에 붙인다.
+#|- 재현율과 정밀도를 다른 담당자가 나눠 맡으면 3번을 `engine pilot precision --before-recall`로 먼저 해도 된다. 그때 정밀도 담당자는 재현율 답안지를 보지 않는다.
+#|- 답안지는 엑셀·메모장으로 연다(UTF-8, 탭 구분). `정답`·`분`·`메모` 칸만 채운다. 다른 칸을 고치면 집계가 그 번호를 거절한다(확인값 대조). 엑셀에서 저장할 때는 "텍스트(탭으로 분리)"로 저장하고, 저장 뒤 한글이 깨졌으면 메모장에서 UTF-8로 다시 저장한다.
+#|- 표본을 뽑은 뒤 보고서를 다시 만들어 판정이 바뀌면 집계가 거절한다. 같은 입력으로 다시 만든 보고서는 그대로 쓸 수 있다. 판정이 바뀌었으면 `engine pilot sample --replace`로 다시 뽑고 답안지를 처음부터 채운다(채운 답안지는 따로 보관).
+#|
+#|## 4. 정답 고르는 법
+#|
+#|항목마다 지침 원문, 실제 소스·화면·DB를 보고 시스템이 지금 어떻게 구현했는지 하나를 고른다.
+#|
+#|| 정답 | 뜻 | 쓸 수 있는 항목 |
+#||---|---|---|
+#|| 일치 | 지침의 조건·값·대상대로 구현됨 | 모두 |
+#|| 불일치 | 구현은 있으나 조건(넓음·좁음·겹침)·값·대상·시점이 지침과 다름 | 모두 |
+#|| 미구현 | 지침 규칙인데 구현이 없음 | 지침 규칙만 |
+#|| 코드 단독 | 지침에 근거가 없는 코드 효과 | 코드 효과만 |
+#|| 대조 제외 | 연계 시스템 몫·수동 업무 등 이 시스템이 구현할 일이 아님 | 모두 |
+#|| 모름 | 원문·소스로 판단할 수 없음(이유를 메모에) | 모두 |
+#|
+#|- 정밀도 답안지에서 도구 판정이 맞으면 도구와 같은 답을 쓴다. 일치(경고)·일치(표본)·일치(제외 영역 있음)·준수·미정·코드 효과 없음은 "일치", 불일치 후보는 "불일치"와 같은 답으로 본다. 판단 불가·지침 내부(중복·모순 후보)·중복 통합 판정은 맞고 틀림을 세지 않고 담당자가 쓴 답의 분포만 센다.
+#|- 한 지침 규칙이 여러 판정에 들면 결함을 낸 판정이 있을 때 도구의 답은 그 결함이다(불일치 → 미구현 → 코드 단독 → 불일치 후보 → 판단 불가 → 일치 순).
+#|- `분`에는 그 항목에 쓴 시간(분)을, `메모`에는 근거를 짧게 쓴다(메모는 사내에만 남는다).
+#|
+#|## 5. 집계 읽기(`summary.txt`)
+#|
+#|층(S1, S2…)마다, 그리고 층을 합친 전체(가중 없음)에 대해:
+#|
+#|- 판정 전체(표본 아님): 판단 불가 비율, 준수·미정 비율, 모집단 항목 중 판정에 들지 않은 비율(판정 없음: 지침·코드 따로).
+#|- 정밀도: 맞출 수 있는 판정 중 담당자 답과 같은 비율, 결함 판정(불일치·불일치 후보·미구현·코드 단독)만의 비율, 구분·묶음별 비율과 95% 구간.
+#|- 재현율: 담당자 답별로 도구가 같은 답을 낸 비율, 결함 재현율(담당자가 결함이라 한 것 중 도구가 결함·후보를 낸 비율), 도구가 판정 없음·판단 불가였던 수, 혼동 표(정답 → 도구).
+#|- 시간: 답안지별 총 분·항목당 분(A12, 사람 확인 예산).
+#|- 코드 쪽 장부: 진입점 중 상한으로 잘린 비율·맥락 모름 비율, 효과 중 못 이은 쓰기의 몫(2단계 `meta.json`에 있을 때).
+#|
+#|모름·빈 답은 비율에서 빼고 수만 따로 센다. 모름이 많으면 비율이 쉬운 항목 쪽으로 기운다.
+#|
+#|## 6. 기록 서식(`pilot\record.md`, 사내에서 만들고 수만 가져옴)
+#|
+#|```
+#|# 파일럿 기록
+#|- 날짜: / 담당자 수: / 층 수: / 씨앗을 바꾼 횟수(이유):
+#|- 지침 문서 수·쪽 수: / 사업 수:
+#|## 지침 누락 보조 표본(사람)
+#|- 지침에서 무작위로 고른 쪽 수: / 그 쪽의 시스템 대상 의무 문장 수: / 그중 population.jsonl에 규칙이 없는 수:
+#|## 소감
+#|- 답하기 어려웠던 항목 유형(번호 없이):
+#|- 도구 근거(쪽·인용·경로)가 정답에 충분했는가:
+#|```
+#|
+#|- 지침 누락 보조 표본이 필요한 까닭: 재현율 표본은 도구가 읽은 규칙(1단계가 만든 규칙, 2단계가 찾은 진입점)에서 뽑는다. 1단계가 규칙으로 만들지 못한 지침 문장, 2단계가 닿지 못한 코드는 이 표본에 들어오지 않는다. 쪽 표본(층마다 [가정] 10쪽)으로 그 크기를 따로 잰다.
+#|
+#|## 7. 결과를 받은 뒤(개발 쪽)
+#|
+#|- 판정 유형별로 정밀도·재현율이 낮은 곳을 혼동 표로 찾고, 해당 판정의 결정 기록(§21) "뒤집히는 조건"을 본다.
+#|- 판단 불가 비율과 원인(보고서의 단계 간 미해석·opaque·상한)을 §19 위험과 대조한다.
+#|- 항목당 시간으로 사람 확인 예산(§12.3, A12)을 다시 정한다.
+#|- 정답표에서 나온 반례는 코퍼스 사례(§13.2)로 더해 시험으로 고정한다(값·이름은 합성으로 바꿔서).
+#@FILE make_bundle.py 983c835b8463648c496b43b7b80639396e3602cc3a0f89b2b687312e630b0d35
 #|r"""Make dist/rulekit-bundle.txt: the whole kit as one text file for a PC that accepts only .md/.txt.
 #|
 #|The bundle is itself a Python program (standard library only). On the closed PC:
@@ -8311,7 +8503,8 @@ if __name__ == "__main__":
 #|from pathlib import Path
 #|
 #|HERE = Path(__file__).resolve().parent
-#|INCLUDE = ["rk.py", "README.md", "make_bundle.py", "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
+#|INCLUDE = ["rk.py", "README.md", "make_bundle.py", "docs/p0-procedure.md", "docs/pilot-procedure.md",
+#|           "rulekit/**/*.py", "rulekit/_vendor/ORIGIN.md",
 #|           "skills/**/*.md", "contracts/**/*", "tests/*.py", "tests/fixtures/**/*", "tests/corpus/**/*",
 #|           "tests/scale/*.py", "rulekit/platforms/*.json", "rulekit/engine/**/*.json"]
 #|
@@ -12600,7 +12793,7 @@ if __name__ == "__main__":
 #|
 #|__all__ = ["AcquireError", "parse_pom", "find_poms", "Poms", "read_workspace", "plan", "blob_sha", "tree_sha",
 #|           "verify_listing", "decode_content", "accept"]
-#@FILE rulekit/api.py 6547b070b4c72cf42c16bd03d045db54d028ef75373533787f3626bc70c9f343
+#@FILE rulekit/api.py 748c58c24caf1c757b6820a83db4e640c34e59322ec324e326ee4c9eac2dc9e0
 #|"""Every operation the skill can call, shared by the command line (cli.py) and the MCP server (mcp_server.py).
 #|
 #|Each function takes the work folder first and returns a JSON-serialisable dict.
@@ -13309,6 +13502,24 @@ if __name__ == "__main__":
 #|    return _engine_report().review_put(work, fp, decision, by, note)
 #|
 #|
+#|def _pilot():
+#|    from .engine.pilot import run as EP
+#|    return EP
+#|
+#|
+#|def engine_pilot_sample(work, replace=False):
+#|    """파일럿 표본(§13.4): 사람의 절차 도구라 MCP 도구는 없다(명령줄만)."""
+#|    return _pilot().sample_start(work, replace)
+#|
+#|
+#|def engine_pilot_precision(work, before_recall=False):
+#|    return _pilot().precision_sheet(work, before_recall)
+#|
+#|
+#|def engine_pilot_score(work):
+#|    return _pilot().score(work)
+#|
+#|
 #|def _qwen():
 #|    from .engine.work import qwen as EQ
 #|    return EQ
@@ -13548,7 +13759,7 @@ if __name__ == "__main__":
 #|    if b == "MANUAL":
 #|        return "적용 제외(수작업)"
 #|    return None
-#@FILE rulekit/cli.py fbf5525755e843159cd28b2a86b6a0d8367fb868c0026934a6e7ffd34791763a
+#@FILE rulekit/cli.py 1bc2bd132201020f0cd88d8e31ba3b06becad5209e01d3e2caf7586073674a98
 #|"""Command line: `python -X utf8 -m rulekit --work <작업폴더> <명령> ...` (or `py -3.14 rk.py ...` on the closed PC).
 #|
 #|Every command prints one JSON object to stdout and exits 0 when the command ran (a check that finds open
@@ -13741,6 +13952,12 @@ if __name__ == "__main__":
 #|    y.add_argument("--decision", required=True, choices=["확인", "기각", "보류"])
 #|    y.add_argument("--by", required=True, help="확인한 사람")
 #|    y.add_argument("--note", default="")
+#|    x = e.add_parser("pilot", help="실제 파일럿(§13.4, M10): 표본·답안지·집계").add_subparsers(dest="sub", required=True)
+#|    y = x.add_parser("sample", help="층마다 정밀도·재현율 표본을 뽑고 재현율 답안지(도구 판정 없음)를 씀")
+#|    y.add_argument("--replace", action="store_true", help="이미 뽑은 표본·답안지를 버리고 새로")
+#|    y = x.add_parser("precision", help="정밀도 답안지를 씀(재현율 답안지를 다 채운 뒤)")
+#|    y.add_argument("--before-recall", action="store_true", help="재현율 답을 다 채우기 전에 씀(담당자가 다를 때만)")
+#|    x.add_parser("score", help="채운 답안지로 정밀도·재현율·비율·시간 집계(summary.json·summary.txt)")
 #|    x = e.add_parser("qwen", help="1단계 판단 묻기(§11.1 방식 1·2)").add_subparsers(dest="sub", required=True)
 #|    x.add_parser("plan", help="요청 목록 만들기(같은 내용이면 같은 ID, 받은 답 유지)")
 #|    x.add_parser("status")
@@ -13876,6 +14093,10 @@ if __name__ == "__main__":
 #|            if ns.sub == "next":
 #|                return api.engine_review_next(w, ns.limit)
 #|            return _review_by_person(ns)
+#|        if c == "pilot":
+#|            return {"sample": lambda: api.engine_pilot_sample(w, ns.replace),
+#|                    "precision": lambda: api.engine_pilot_precision(w, ns.before_recall),
+#|                    "score": lambda: api.engine_pilot_score(w)}[ns.sub]()
 #|        return {"plan": lambda: api.engine_qwen_plan(w), "status": lambda: api.engine_qwen_status(w),
 #|                "next": lambda: api.engine_qwen_next(w, ns.limit),
 #|                "put": lambda: api.engine_qwen_put(w, ns.id, Path(ns.src).read_text(encoding="utf-8-sig")),
@@ -26336,6 +26557,874 @@ if __name__ == "__main__":
 #|        if len(roots) > 1:
 #|            candidates.append(sorted(ids))
 #|    return MergeResult(merged, candidates, canon)
+#@FILE rulekit/engine/pilot/__init__.py 6ed7fd22033df49e9e54539cd061083e55aaf38dcbb9b8a4f84f81cc5afc292d
+#|"""실제 파일럿(설계도 §13.4, §18 M10): 층화 표본, 담당자 독립 정답표, 정밀도·재현율과 집계 내보내기.
+#|
+#|- `base`: 비교 묶음(보고서 구분 → 담당자 답), 답 목록, 윌슨 구간
+#|- `population`: 재현율 모집단(지침 규칙, 코드 효과 지점)과 층
+#|- `sample`: 설정 검사, 층마다 정밀도·재현율 표본(씨앗 고정)
+#|- `sheets`: 답안지(.tsv) 쓰기·읽기·검사(표본 칸이 바뀌면 거절)
+#|- `measure`: 정밀도·재현율·비율·시간, 집계만 담은 요약과 그 검사
+#|- `run`: 작업 폴더 순서(표본 → 재현율 답안지 → 정밀도 답안지 → 집계)
+#|"""
+#|from .base import PilotError
+#|from .run import precision_sheet, sample_start, score
+#|
+#|__all__ = ["PilotError", "sample_start", "precision_sheet", "score"]
+#@FILE rulekit/engine/pilot/base.py e23e6b7264a6b34223cf7d6e196750ec191c57e422668723aeb9895807b097e5
+#|"""파일럿(설계도 §13.4, M10)의 공통: 비교 묶음, 담당자 답, 신뢰구간.
+#|
+#|도구 판정 구분(보고서 16구분, `stage3.base.CATEGORIES`)을 담당자가 고를 수 있는 답의 묶음으로 모은다.
+#|담당자는 구현 상태를 일치·불일치·미구현·코드 단독·대조 제외 중에서 고르고, 확신이 없으면 "모름"을 쓴다.
+#|- 불일치 후보(진입점 좁음·정의역 없는 값 다름·수동 결정)는 도구가 확정하지 않은 불일치다. 정밀도는 따로 세고,
+#|  담당자가 불일치라고 하면 맞은 것으로 본다.
+#|- 준수·미정(상한 준수·하한 준수·지침 조건 미정)과 코드 효과 없음은 위반이 아니므로 일치 묶음이다. 보고서는
+#|  이것을 일치로 세지 않지만(§10.4) 파일럿 비교에서는 "결함이 아님"으로 본다. 그 비율은 따로 보고한다.
+#|- 판단 불가·지침 내부(중복·모순 후보)·중복 통합은 담당자 답과 맞출 수 없다. 정밀도에서 빼고 담당자 답의 분포만 센다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import math
+#|
+#|from ..stage3 import base as sb
+#|
+#|
+#|class PilotError(ValueError):
+#|    """파일럿 입력(설정·답안지·작업 폴더)이 잘못됨."""
+#|
+#|
+#|G_MATCH = "일치"
+#|G_MISMATCH = "불일치"
+#|G_CANDIDATE = "불일치 후보"
+#|G_UNIMPL = "미구현"
+#|G_CODE_ONLY = "코드 단독"
+#|G_UNKNOWN = "판단 불가"
+#|G_EXCLUDED = "대조 제외"
+#|G_OTHER = "그 밖"
+#|G_NONE = "판정 없음"
+#|A_UNSURE = "모름"
+#|
+#|GROUPS = (G_MISMATCH, G_CANDIDATE, G_UNIMPL, G_CODE_ONLY, G_UNKNOWN, G_MATCH, G_EXCLUDED, G_OTHER, G_NONE)
+#|DEFECT_ANSWERS = (G_MISMATCH, G_UNIMPL, G_CODE_ONLY)          # 담당자가 결함이라고 한 답
+#|DEFECT_TOOL = (G_MISMATCH, G_CANDIDATE, G_UNIMPL, G_CODE_ONLY)  # 도구가 결함(후보 포함)을 낸 묶음
+#|UNMATCHABLE = (G_UNKNOWN, G_OTHER)                             # 담당자 답과 맞추지 않는 묶음
+#|ANSWERS = (G_MATCH, G_MISMATCH, G_UNIMPL, G_CODE_ONLY, G_EXCLUDED, A_UNSURE)
+#|NOT_FOR_SIDE = {"guide": {G_CODE_ONLY}, "code": {G_UNIMPL}}      # 지침 규칙은 코드 단독일 수 없고 코드 효과는 미구현일 수 없음
+#|
+#|CATEGORY_GROUP = {
+#|    sb.C_MISMATCH: G_MISMATCH, sb.C_CANDIDATE: G_CANDIDATE, sb.C_UNIMPL: G_UNIMPL, sb.C_CODE_ONLY: G_CODE_ONLY,
+#|    sb.C_UNKNOWN: G_UNKNOWN, sb.C_GUIDE: G_OTHER, sb.C_BOUND: G_MATCH, sb.C_NO_EFFECT: G_MATCH,
+#|    sb.C_MATCH_EXCL: G_MATCH, sb.C_MATCH_SAMPLED: G_MATCH, sb.C_MATCH_WARNED: G_MATCH, sb.C_MATCH: G_MATCH,
+#|    sb.C_NOT_COMPARED: G_EXCLUDED, sb.C_OUT: G_EXCLUDED, sb.C_MERGE: G_OTHER, sb.C_OTHER: G_OTHER,
+#|}
+#|if set(CATEGORY_GROUP) != set(sb.CATEGORIES):                     # 보고서 구분이 늘면 여기서 막는다
+#|    raise ImportError(f"파일럿 비교 묶음에 없는 보고서 구분: {sorted(set(sb.CATEGORIES) - set(CATEGORY_GROUP))}")
+#|
+#|# 한 규칙이 판정 여러 건에 들면 이 순서로 앞선 묶음을 도구의 답으로 본다(결함을 낸 판정이 있으면 결함).
+#|PRIORITY = (G_MISMATCH, G_UNIMPL, G_CODE_ONLY, G_CANDIDATE, G_UNKNOWN, G_MATCH, G_EXCLUDED, G_OTHER)
+#|
+#|
+#|def group(category: str) -> str:
+#|    return CATEGORY_GROUP.get(category, G_OTHER)
+#|
+#|
+#|def first(groups) -> str:
+#|    """판정 여러 건의 묶음 → 도구의 답 하나. 없으면 판정 없음."""
+#|    have = set(groups)
+#|    for g in PRIORITY:
+#|        if g in have:
+#|            return g
+#|    return G_NONE
+#|
+#|
+#|def same(tool_group: str, answer: str) -> bool:
+#|    """도구 묶음과 담당자 답이 같은 구현 상태를 말하는가(불일치 후보는 불일치로 본다)."""
+#|    return tool_group == answer or (tool_group == G_CANDIDATE and answer == G_MISMATCH)
+#|
+#|
+#|def as_answer(tool_group: str) -> str:
+#|    """정답표 대조(`stage3.score`)용: 도구 묶음을 답 이름으로."""
+#|    return G_MISMATCH if tool_group == G_CANDIDATE else tool_group
+#|
+#|
+#|def wilson(k: int, n: int, z: float = 1.96):
+#|    """비율 k/n의 윌슨 95% 신뢰구간(소수 넷째 자리). n이 0이면 None. 표본이 작거나 비율이 0·1에 가까워도 구간이 [0, 1] 안이다."""
+#|    if n <= 0:
+#|        return None
+#|    p = k / n
+#|    den = 1 + z * z / n
+#|    mid = (p + z * z / (2 * n)) / den
+#|    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+#|    return [round(max(0.0, mid - half), 4), round(min(1.0, mid + half), 4)]
+#|
+#|
+#|def rate(k: int, n: int) -> dict:
+#|    return {"n": n, "k": k, "rate": None if n == 0 else round(k / n, 4), "ci95": wilson(k, n)}
+#|
+#|
+#|__all__ = ["PilotError", "GROUPS", "ANSWERS", "DEFECT_ANSWERS", "DEFECT_TOOL", "UNMATCHABLE", "NOT_FOR_SIDE",
+#|           "CATEGORY_GROUP", "PRIORITY", "A_UNSURE", "G_MATCH", "G_MISMATCH", "G_CANDIDATE", "G_UNIMPL", "G_CODE_ONLY",
+#|           "G_UNKNOWN", "G_EXCLUDED", "G_OTHER", "G_NONE", "group", "first", "same", "as_answer", "wilson", "rate"]
+#@FILE rulekit/engine/pilot/measure.py 03cdc2cb11acdca79af1086f3dc57c375a5a0c91e73c5df2496ef575261c9098
+#|"""채운 답안지 → 정밀도·재현율·비율·시간(설계도 §13.3·§13.4). 결과는 둘이다.
+#|
+#|- `result`(사내에 둠): 번호마다 도구 묶음·담당자 답·맞음 여부까지.
+#|- `summary`(밖으로 가져가는 것): 수와 비율만. 층 이름은 S1·S2…로 바꾸고, 규칙 ID·판정 이름·인용·진입점은 넣지 않는다.
+#|  `check_export`가 허용된 글(답·묶음·보고서 구분 이름, 층 별칭, 영문 칸 이름) 밖의 글이 있으면 거절한다.
+#|
+#|정밀도: 도구 판정 표본에서, 담당자 답이 도구 묶음과 같은 비율(구분별·묶음별·결함 판정만). 판단 불가·그 밖은
+#|맞출 수 없어 빼고 담당자 답의 분포만 센다. 재현율: 재현율 표본에서, 담당자 답별로 도구가 같은 묶음을 낸 비율과
+#|결함 재현율(담당자가 결함이라 한 것 중 도구가 결함·후보를 낸 비율). 구간은 윌슨 95%. 모름·빈 답은 비율에서 뺀다.
+#|판정 전체(표본 아님)에서 판단 불가·준수·미정 비율과, 모집단 항목 중 판정에 들지 않은 비율(판정 없음)을 함께 낸다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import re
+#|from collections import Counter
+#|
+#|from ..stage3 import base as sb
+#|from ..stage3 import score as sc
+#|from .base import (A_UNSURE, ANSWERS, DEFECT_ANSWERS, DEFECT_TOOL, G_NONE, G_UNKNOWN, GROUPS, UNMATCHABLE,
+#|                   PilotError, as_answer, first, group, rate, same)
+#|from .population import stratum_of
+#|from .sample import record_rules, record_stratum, rule_strata
+#|
+#|SUMMARY = "pilot-summary-1"
+#|CODE_STATS = ("entries", "trails", "effects", "variants", "truncated", "context_unknown", "unresolved_writes",
+#|              "reads_unmodeled", "loop_approx")
+#|
+#|
+#|def tool_groups(records: list) -> dict:
+#|    """규칙 ID → 그 규칙이 든 판정들의 묶음 집합."""
+#|    out: dict = {}
+#|    for r in records:
+#|        g = group(r.get("category"))
+#|        for x in record_rules(r):
+#|            out.setdefault(x, set()).add(g)
+#|    return out
+#|
+#|
+#|def _mins(rows) -> dict:
+#|    ms = [x["minutes"] for x in rows if x.get("minutes") is not None]
+#|    return {"items": len(rows), "timed": len(ms), "minutes": round(sum(ms), 1),
+#|            "per_item": round(sum(ms) / len(ms), 2) if ms else None}
+#|
+#|
+#|def _precision(rows: list) -> dict:
+#|    ans = [x for x in rows if x["answer"] not in (None, A_UNSURE)]
+#|    out = {"answered": len(ans), "unsure": sum(x["answer"] == A_UNSURE for x in rows),
+#|           "blank": sum(x["answer"] is None for x in rows)}
+#|    ok = [x for x in ans if x["group"] not in UNMATCHABLE]
+#|    out["all"] = rate(sum(x["correct"] for x in ok), len(ok))
+#|    d = [x for x in ok if x["group"] in DEFECT_TOOL]
+#|    out["defect"] = rate(sum(x["correct"] for x in d), len(d))
+#|    for key, f in (("by_category", "category"), ("by_group", "group")):
+#|        c = Counter(x[f] for x in ok)
+#|        k = Counter(x[f] for x in ok if x["correct"])
+#|        out[key] = {v: rate(k[v], c[v]) for v in sorted(c, key=_order)}
+#|    un: dict = {}
+#|    for x in ans:
+#|        if x["group"] in UNMATCHABLE:
+#|            un.setdefault(x["group"], Counter())[x["answer"]] += 1
+#|    out["unmatched_answers"] = {g: dict(c) for g, c in un.items()}
+#|    return out
+#|
+#|
+#|def _recall(rows: list) -> dict:
+#|    ans = [x for x in rows if x["answer"] not in (None, A_UNSURE)]
+#|    out = {"answered": len(ans), "unsure": sum(x["answer"] == A_UNSURE for x in rows),
+#|           "blank": sum(x["answer"] is None for x in rows)}
+#|    c = Counter(x["answer"] for x in ans)
+#|    k = Counter(x["answer"] for x in ans if x["hit"])
+#|    out["by_answer"] = {a: rate(k[a], c[a]) for a in ANSWERS if c[a]}
+#|    d = [x for x in ans if x["answer"] in DEFECT_ANSWERS]
+#|    out["defect"] = rate(sum(x["group"] in DEFECT_TOOL for x in d), len(d))
+#|    out["by_side"] = {s: rate(sum(x["hit"] for x in ans if x["side"] == s), sum(x["side"] == s for x in ans))
+#|                      for s in ("guide", "code")}
+#|    out["tool_none"] = sum(x["group"] == G_NONE for x in ans)
+#|    out["tool_unknown"] = sum(x["group"] == G_UNKNOWN for x in ans)
+#|    s = sc.score([{"id": x["no"], "verdict": as_answer(x["group"])} for x in ans],
+#|                 [{"id": x["no"], "verdict": x["answer"]} for x in ans])
+#|    out["agree"] = rate(s["agree"], len(ans))
+#|    out["confusion"] = s["confusion"]
+#|    return out
+#|
+#|
+#|def _order(v):
+#|    return (sb.CATEGORIES.index(v) if v in sb.CATEGORIES else len(sb.CATEGORIES),
+#|            GROUPS.index(v) if v in GROUPS else len(GROUPS), v)
+#|
+#|
+#|def score(key: dict, records: list, pop: list, prec_ans: dict | None, rec_ans: dict | None,
+#|          code_stats: dict | None = None) -> tuple[dict, dict]:
+#|    """key: 표본 열쇠(`sample.draw`), records: 지금 판정 기록, pop: 모집단, *_ans: 번호 → 답(`sheets.answers`).
+#|    돌려줌: (result, summary)."""
+#|    strata_cfg = key["config"]["strata"]
+#|    names = key["strata"]
+#|    by_id = {r["id"]: r for r in records}
+#|    tg = tool_groups(records)
+#|    prows, rrows = [], []
+#|    for e in key["precision"] if prec_ans is not None else ():
+#|        r = by_id.get(e["record"])
+#|        if r is None:
+#|            raise PilotError(f"{e['no']}: 표본의 판정이 지금 판정 기록에 없음(보고서를 다시 만들었으면 표본을 다시 뽑음)")
+#|        a = prec_ans[e["no"]]
+#|        g = group(r.get("category"))
+#|        prows.append({"no": e["no"], "stratum": e["stratum"], "category": r.get("category"), "group": g,
+#|                      "answer": a["answer"], "minutes": a["minutes"],
+#|                      "correct": a["answer"] not in (None, A_UNSURE) and same(g, a["answer"])})
+#|    for e in key["recall"] if rec_ans is not None else ():
+#|        a = rec_ans[e["no"]]
+#|        g = first(set().union(*(tg.get(x, set()) for x in e["rules"])) if e["rules"] else ())
+#|        rrows.append({"no": e["no"], "stratum": e["stratum"], "side": e["side"], "group": g,
+#|                      "answer": a["answer"], "minutes": a["minutes"],
+#|                      "hit": a["answer"] not in (None, A_UNSURE) and same(g, a["answer"])})
+#|    by_rule = rule_strata(pop, strata_cfg)
+#|    whole = [{"verdicts": 0, "unknown": 0, "bound": 0, "guide_items": 0, "guide_none": 0, "code_items": 0,
+#|              "code_none": 0} for _ in names]
+#|    for r in records:
+#|        s, _ = record_stratum(r, by_rule)
+#|        if s is None:
+#|            continue
+#|        w = whole[s]
+#|        w["verdicts"] += 1
+#|        w["unknown"] += r.get("category") == sb.C_UNKNOWN
+#|        w["bound"] += r.get("category") == sb.C_BOUND
+#|    targets = set(key["config"]["targets"])
+#|    for it in pop:
+#|        if it["side"] == "guide" and it.get("target") not in targets:
+#|            continue
+#|        s = stratum_of(it, strata_cfg)
+#|        if s is None:
+#|            continue
+#|        side = it["side"]
+#|        whole[s][f"{side}_items"] += 1
+#|        whole[s][f"{side}_none"] += not any(tg.get(x) for x in it["rules"])
+#|
+#|    def block(i=None):
+#|        pr = [x for x in prows if i is None or x["stratum"] == i]
+#|        rr = [x for x in rrows if i is None or x["stratum"] == i]
+#|        ws = whole if i is None else [whole[i]]
+#|        w = {k: sum(x[k] for x in ws) for k in whole[0]} if whole else {}
+#|        return {"population": {k: w.get(k, 0) for k in ("verdicts", "guide_items", "code_items")},
+#|                "whole": {"unknown_ratio": rate(w.get("unknown", 0), w.get("verdicts", 0)),
+#|                          "bound_ratio": rate(w.get("bound", 0), w.get("verdicts", 0)),
+#|                          "no_verdict_guide": rate(w.get("guide_none", 0), w.get("guide_items", 0)),
+#|                          "no_verdict_code": rate(w.get("code_none", 0), w.get("code_items", 0))},
+#|                "precision": _precision(pr) if prec_ans is not None else None,
+#|                "recall": _recall(rr) if rec_ans is not None else None,
+#|                "time": {"precision": _mins(pr), "recall": _mins(rr)}}
+#|
+#|    alias = {i: f"S{i + 1}" for i in range(len(names))}
+#|    cfg = key["config"]
+#|    summary = {"format": SUMMARY,
+#|               "config": {k: cfg[k] for k in ("precision_n", "recall_n", "recall_guide_share")} | {"strata": len(names)},
+#|               "counts": {k: v for k, v in key["counts"].items()},
+#|               "strata": {alias[i]: block(i) for i in range(len(names))}, "all": block(),
+#|               "code_stats": {k: (code_stats or {}).get(k) for k in CODE_STATS if (code_stats or {}).get(k) is not None},
+#|               "limits": ["pooled_rates_unweighted"]}
+#|    cs = summary["code_stats"]
+#|    if cs.get("entries"):
+#|        summary["code_ratios"] = {"truncated_per_entry": rate(cs.get("truncated", 0), cs["entries"]),
+#|                                  "context_unknown_per_entry": rate(cs.get("context_unknown", 0), cs["entries"])}
+#|    if cs.get("effects") is not None and cs.get("unresolved_writes") is not None:
+#|        summary.setdefault("code_ratios", {})["unresolved_write_share"] = rate(
+#|            cs["unresolved_writes"], cs["effects"] + cs["unresolved_writes"])
+#|    check_export(summary, set(alias.values()))
+#|    result = {"format": "pilot-result-1", "strata": names, "aliases": {alias[i]: n for i, n in enumerate(names)},
+#|              "precision": prows, "recall": rrows, "summary": summary}
+#|    return result, summary
+#|
+#|
+#|_KEY = re.compile(r"^[a-z0-9_]+$")
+#|
+#|
+#|def check_export(obj, aliases: set) -> None:
+#|    """밖으로 가져가는 요약에 허용된 글만 있는지. 숫자·참거짓·없음은 허용. 글은 답·묶음·보고서 구분 이름, 층 별칭,
+#|    형식 이름, 정답표 대조의 빈 표시만. 칸 이름은 영문 소문자이거나 같은 허용 글."""
+#|    ok = set(ANSWERS) | set(GROUPS) | set(sb.CATEGORIES) | set(aliases) | {
+#|        SUMMARY, "(정답 없음)", "(판정 없음)", "pooled_rates_unweighted"}
+#|
+#|    def walk(x, at):
+#|        if x is None or isinstance(x, (bool, int, float)):
+#|            return
+#|        if isinstance(x, str):
+#|            if x not in ok:
+#|                raise PilotError(f"내보낼 요약에 허용되지 않은 글({at}): 집계만 내보냄")
+#|            return
+#|        if isinstance(x, dict):
+#|            for k, v in x.items():
+#|                if not (isinstance(k, str) and (_KEY.match(k) or k in ok)):
+#|                    raise PilotError(f"내보낼 요약에 허용되지 않은 칸 이름({at})")
+#|                walk(v, f"{at}.{k}")
+#|            return
+#|        if isinstance(x, (list, tuple)):
+#|            for j, v in enumerate(x):
+#|                walk(v, f"{at}[{j}]")
+#|            return
+#|        raise PilotError(f"내보낼 요약에 알 수 없는 값({at})")
+#|    walk(obj, "summary")
+#|
+#|
+#|def text(summary: dict) -> str:
+#|    """요약을 읽기 쉬운 글로(밖으로 가져갈 때 .txt로). 요약에 있는 수만 쓴다."""
+#|    def r(x):
+#|        if not x or x.get("rate") is None:
+#|            return "없음(0건)"
+#|        lo, hi = x["ci95"]
+#|        return f"{x['rate']:.3f} ({x['k']}/{x['n']}, 95% {lo:.3f}~{hi:.3f})"
+#|    lines = [f"파일럿 요약 ({summary['format']})", f"층 {summary['config']['strata']}개, 층마다 정밀도 표본 "
+#|             f"{summary['config']['precision_n']}·재현율 표본 {summary['config']['recall_n']}", ""]
+#|    for name, b in list(summary["strata"].items()) + [("전체(층 합침, 가중 없음)", summary["all"])]:
+#|        lines.append(f"[{name}] 판정 {b['population']['verdicts']}건, 지침 항목 {b['population']['guide_items']}, "
+#|                     f"코드 효과 항목 {b['population']['code_items']}")
+#|        w = b["whole"]
+#|        lines.append(f"  판단 불가 비율 {r(w['unknown_ratio'])} / 준수·미정 비율 {r(w['bound_ratio'])}")
+#|        lines.append(f"  판정 없음: 지침 {r(w['no_verdict_guide'])}, 코드 {r(w['no_verdict_code'])}")
+#|        p = b["precision"]
+#|        if p:
+#|            lines.append(f"  정밀도(전체) {r(p['all'])} / 결함 판정 {r(p['defect'])} / 모름 {p['unsure']}·빈 답 {p['blank']}")
+#|            for g, x in p["by_group"].items():
+#|                lines.append(f"    {g}: {r(x)}")
+#|        q = b["recall"]
+#|        if q:
+#|            lines.append(f"  결함 재현율 {r(q['defect'])} / 일치율 {r(q['agree'])} / 판정 없음 {q['tool_none']}·"
+#|                         f"판단 불가 {q['tool_unknown']} / 모름 {q['unsure']}·빈 답 {q['blank']}")
+#|            for a, x in q["by_answer"].items():
+#|                lines.append(f"    담당자 {a}: {r(x)}")
+#|        t = b["time"]
+#|        for k, nm in (("recall", "재현율"), ("precision", "정밀도")):
+#|            if t[k]["timed"]:
+#|                lines.append(f"  {nm} 답 시간: {t[k]['minutes']}분({t[k]['timed']}건, 건당 {t[k]['per_item']}분)")
+#|        lines.append("")
+#|    if summary.get("code_ratios"):
+#|        cr = summary["code_ratios"]
+#|        names = {"truncated_per_entry": "진입점 중 상한으로 잘림", "context_unknown_per_entry": "진입점 중 맥락 모름",
+#|                 "unresolved_write_share": "효과 중 못 이은 쓰기"}
+#|        lines.append("코드 쪽 장부: " + ", ".join(f"{names.get(k, k)} {r(v)}" for k, v in cr.items()))
+#|    return "\n".join(lines) + "\n"
+#|
+#|
+#|__all__ = ["score", "check_export", "text", "tool_groups", "SUMMARY", "CODE_STATS"]
+#@FILE rulekit/engine/pilot/population.py 22a4c950f2fa104cb620719b356cb4c2cbf15f6d26f0a8ae568805906d1c081e
+#|"""재현율 표본의 모집단과 층(설계도 §13.4): 판정과 무관하게, 판정에 들어간 규칙 전체에서 만든다.
+#|
+#|- 지침 규칙: 지침 쪽 규칙 하나가 한 항목이다(대상 구분 `target`을 함께 둔다. 표본은 설정의 대상 구분만 뽑는다).
+#|  한 문장에서 나온 충분 조건(GRANT)과 필요 조건(REQUIRE)은 따로 항목이다(종류/역할 `roles`로 구별해 보인다).
+#|- 코드 효과 지점: 진입점 하나가 효과 하나(결정 함수 열쇠 §10.1: 용어·효과 종류·값·사업·단계·기간)를 내는 곳이 한 항목이다.
+#|  같은 진입점·같은 효과를 내는 코드 규칙(경로별로 갈린 것)은 한 항목으로 모은다.
+#|항목 ID는 내용(규칙 ID, 진입점과 효과 열쇠)의 해시라 같은 입력이면 같다.
+#|
+#|층(strata): 설정의 층마다 `program`·`stage`·`term` 목록을 줄 수 있고, 준 칸이 모두 맞는 첫 층에 넣는다
+#|(`term`은 항목의 효과 용어 중 하나가 목록에 있으면 맞음). 층을 주지 않으면 한 층("전체")이다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import hashlib
+#|
+#|from .. import decision as dc
+#|from ..ir import canon_json
+#|from .base import PilotError
+#|
+#|STRATUM_KEYS = ("program", "stage", "term")
+#|ALL = "전체"
+#|_QUOTE = 300
+#|
+#|
+#|def _hid(prefix: str, obj) -> str:
+#|    return prefix + hashlib.sha1(canon_json(obj).encode("utf-8")).hexdigest()[:12]
+#|
+#|
+#|def _label(e) -> str:
+#|    v = e.value if e.value is not None else e.to
+#|    return f"{e.term} {e.type}" + (f" = {canon_json(v)}" if v is not None else "")
+#|
+#|
+#|def _ctx(r) -> dict:
+#|    return ((r.data or {}).get("context") or {}) if isinstance(r.data, dict) else {}
+#|
+#|
+#|def items(rules: dict) -> list:
+#|    """rules: 규칙 ID → `Rule`(판정 파이프라인이 읽은 전체). 돌려줌: 항목 목록(ID 순)."""
+#|    out, points = [], {}
+#|    for r in rules.values():
+#|        data = r.data if isinstance(r.data, dict) else {}
+#|        ctx = _ctx(r)
+#|        if r.side == "guide":
+#|            tgt = data.get("target")
+#|            ev = data.get("evidence") or {}
+#|            it = {"item": _hid("G-", r.id), "side": "guide", "rules": [r.id],
+#|                  "target": (tgt.get("value") if isinstance(tgt, dict) else None) or "SYSTEM",
+#|                  "roles": [f"{r.kind}/{r.role}"],
+#|                  "terms": sorted({e.term for e in r.then if e.term}), "effects": [_label(e) for e in r.then],
+#|                  "program": ctx.get("program"), "stage": ctx.get("stage")}
+#|            for k in ("doc", "page"):
+#|                if ev.get(k) not in (None, ""):
+#|                    it[k] = ev[k]
+#|            if ev.get("quote"):
+#|                it["quote"] = str(ev["quote"])[:_QUOTE]
+#|            out.append(it)
+#|            continue
+#|        if r.side != "code":
+#|            continue
+#|        entry = dc.entry_of(r)
+#|        for e in r.then:
+#|            key = (entry, dc.function_key(r, e))
+#|            p = points.get(key)
+#|            if p is None:
+#|                p = points[key] = {"item": _hid("C-", [entry, list(key[1])]), "side": "code", "rules": set(), "roles": set(),
+#|                                   "entry": entry, "terms": [e.term] if e.term else [], "effects": [_label(e)],
+#|                                   "program": ctx.get("program"), "stage": ctx.get("stage")}
+#|            p["rules"].add(r.id)
+#|            p["roles"].add(f"{r.kind}/{r.role}")
+#|    for p in points.values():
+#|        p["rules"] = sorted(p["rules"])
+#|        p["roles"] = sorted(p["roles"])
+#|        out.append(p)
+#|    out.sort(key=lambda x: x["item"])
+#|    return out
+#|
+#|
+#|def check_strata(strata) -> list:
+#|    """설정의 층 목록을 검사하고 정리한다. 없으면 한 층."""
+#|    if not strata:
+#|        return [{"name": ALL}]
+#|    if not isinstance(strata, list):
+#|        raise PilotError("strata는 목록이어야 함")
+#|    seen, out = set(), []
+#|    for i, s in enumerate(strata):
+#|        if not isinstance(s, dict) or not str(s.get("name") or "").strip():
+#|            raise PilotError(f"strata[{i}]: 이름(name)이 필요함")
+#|        if s["name"] in seen:
+#|            raise PilotError(f"층 이름이 겹침: {s['name']}")
+#|        seen.add(s["name"])
+#|        bad = set(s) - {"name", *STRATUM_KEYS}
+#|        if bad:
+#|            raise PilotError(f"층 {s['name']}: 모르는 칸 {sorted(bad)} (쓸 수 있는 칸: name, {', '.join(STRATUM_KEYS)})")
+#|        d = {"name": s["name"]}
+#|        for k in STRATUM_KEYS:
+#|            if k in s:
+#|                v = s[k]
+#|                if not isinstance(v, list) or not v:
+#|                    raise PilotError(f"층 {s['name']}.{k}: 값 목록이어야 함")
+#|                d[k] = [str(x) for x in v]
+#|        out.append(d)
+#|    return out
+#|
+#|
+#|def stratum_of(item: dict, strata: list):
+#|    """항목이 든 층의 번호(0부터). 어느 층에도 맞지 않으면 None."""
+#|    for i, s in enumerate(strata):
+#|        ok = True
+#|        for k in STRATUM_KEYS:
+#|            if k not in s:
+#|                continue
+#|            if k == "term":
+#|                ok = any(t in s[k] for t in item.get("terms") or ())
+#|            else:
+#|                ok = item.get(k) is not None and str(item.get(k)) in s[k]
+#|            if not ok:
+#|                break
+#|        if ok:
+#|            return i
+#|    return None
+#|
+#|
+#|__all__ = ["items", "check_strata", "stratum_of", "STRATUM_KEYS", "ALL"]
+#@FILE rulekit/engine/pilot/run.py a80605d185b4d0832d0c1886b3fafd72a11dcaebaced409633b22d5ff83228d9
+#|"""파일럿을 작업 폴더에서(설계도 §13.4, M10). 순서: 보고서(`engine report`) → 표본 → 재현율 답안지 채움 →
+#|정밀도 답안지 → 채움 → 집계. 절차와 사람의 몫은 `docs/pilot-procedure.md`.
+#|
+#|파일(작업 폴더 `engine/pilot/`):
+#|- `config.json`(사람이 씀): 층·표본 수·씨앗·대상 구분(`sample.DEFAULTS`)
+#|- `key.json`: 표본 열쇠(번호 → 판정 기록 ID·모집단 항목, 답안지에 쓴 줄, 판정 기록 지문)
+#|- `recall.tsv`: 재현율 답안지(도구 판정 없음). `precision.tsv`: 정밀도 답안지(도구 판정 있음)
+#|- `result.json`: 번호별 대조(사내에 둠). `summary.json`·`summary.txt`: 집계만(밖으로 가져가는 것)
+#|"""
+#|from __future__ import annotations
+#|
+#|import hashlib
+#|from pathlib import Path
+#|
+#|from ..work import layout
+#|from . import measure, sample, sheets
+#|from .base import PilotError
+#|
+#|DIR = "engine/pilot"
+#|FILES = {"config": "config.json", "key": "key.json", "recall": "recall.tsv", "precision": "precision.tsv",
+#|         "result": "result.json", "summary": "summary.json", "summary_txt": "summary.txt"}
+#|
+#|RECALL_NOTES = [
+#|    "재현율 답안지(설계도 §13.4): 도구 판정을 보기 전에 채웁니다. 보고서 HTML을 열지 마세요.",
+#|    "항목마다 지침 원문과 실제 소스·화면·DB를 보고, 시스템이 지금 어떻게 구현했는지 '정답' 칸에 하나를 씁니다.",
+#|    "정답: 일치 / 불일치(조건·값·대상이 지침과 다름) / 미구현(지침 규칙인데 구현 없음, 지침 규칙만) / "
+#|    "코드 단독(지침에 근거 없는 코드 효과, 코드 효과만) / 대조 제외(연계 시스템 몫 등) / 모름(판단할 수 없음).",
+#|    "'분' 칸에 그 항목에 쓴 시간(분)을, '메모'에 근거를 짧게 씁니다. 다른 칸은 바꾸지 않습니다(확인값으로 검사합니다).",
+#|]
+#|PRECISION_NOTES = [
+#|    "정밀도 답안지(설계도 §13.4): 재현율 답안지를 다 채운 뒤에 엽니다.",
+#|    "항목마다 도구 판정과 근거를 보고, 실제 구현 상태를 '정답' 칸에 하나를 씁니다(도구가 맞으면 도구와 같은 답).",
+#|    "정답: 일치 / 불일치 / 미구현 / 코드 단독 / 대조 제외 / 모름. 일치(경고)·일치(표본)·준수·미정은 일치, "
+#|    "불일치 후보는 불일치와 같은 답으로 봅니다. 판단 불가 판정에는 담당자가 본 실제 상태를 씁니다.",
+#|    "'분'에 그 항목에 쓴 시간(분)을, '메모'에 근거를 짧게 씁니다. 다른 칸은 바꾸지 않습니다.",
+#|]
+#|
+#|
+#|def path(work, key: str) -> Path:
+#|    return Path(work) / DIR / FILES[key]
+#|
+#|
+#|def _sha(p: Path) -> str:
+#|    h = hashlib.sha256()
+#|    with open(p, "rb") as f:
+#|        for b in iter(lambda: f.read(1 << 20), b""):
+#|            h.update(b)
+#|    return h.hexdigest()[:16]
+#|
+#|
+#|def _inputs(work):
+#|    vp, pp = layout.path(work, "verdicts"), layout.path(work, "population")
+#|    if not vp.exists() or not pp.exists():
+#|        raise PilotError("판정 기록·모집단이 없음: 보고서(engine report)를 먼저 만듦")
+#|    return vp, pp
+#|
+#|
+#|def sample_start(work, replace: bool = False) -> dict:
+#|    vp, pp = _inputs(work)
+#|    if path(work, "key").exists() and not replace:
+#|        raise PilotError("표본이 이미 있음(답안지를 채우던 중일 수 있음). 새로 뽑으려면 --replace")
+#|    cfg = sample.check_config(layout.read_json(path(work, "config")) or {})
+#|    key = sample.draw(layout.read_jsonl(pp), layout.read_jsonl(vp), cfg)
+#|    key["verdicts_sha"], key["population_sha"] = _sha(vp), _sha(pp)
+#|    for k in ("precision", "result", "summary", "summary_txt"):
+#|        if path(work, k).exists():
+#|            path(work, k).unlink()
+#|    layout.write_json(path(work, "key"), key)
+#|    n = sheets.write(path(work, "recall"), sample.RECALL_COLUMNS, [e["row"] for e in key["recall"]], RECALL_NOTES)
+#|    return {"ok": True, "recall_sheet": str(path(work, "recall")), "recall_items": n,
+#|            "precision_items": len(key["precision"]), "strata": key["strata"], "counts": key["counts"],
+#|            "next": "재현율 답안지를 채운 뒤 engine pilot precision"}
+#|
+#|
+#|def _key(work) -> dict:
+#|    key = layout.read_json(path(work, "key"))
+#|    if not isinstance(key, dict) or key.get("format") != sample.FORMAT:
+#|        raise PilotError("표본이 없음: engine pilot sample 먼저")
+#|    vp, pp = _inputs(work)
+#|    if _sha(vp) != key.get("verdicts_sha") or _sha(pp) != key.get("population_sha"):
+#|        raise PilotError("표본을 뽑은 뒤 보고서가 바뀜(판정 기록·모집단 지문 다름). 표본을 다시 뽑음(--replace)")
+#|    return key
+#|
+#|
+#|def _rows(entries) -> dict:
+#|    return {e["no"]: e["row"] for e in entries}
+#|
+#|
+#|def precision_sheet(work, before_recall: bool = False) -> dict:
+#|    """정밀도 답안지를 쓴다. 재현율 답이 모두 채워지기 전에는 거절한다(담당자가 도구 판정을 먼저 보지 않게)."""
+#|    key = _key(work)
+#|    if not before_recall:
+#|        got = sheets.answers(path(work, "recall"), _rows(key["recall"]), {e["no"]: e["side"] for e in key["recall"]})
+#|        empty = [no for no, a in got.items() if a["answer"] is None]
+#|        if empty:
+#|            raise PilotError(f"재현율 답안지에 빈 정답 {len(empty)}건(예: {', '.join(empty[:5])}). 다 채운 뒤 정밀도 답안지를 엶")
+#|    n = sheets.write(path(work, "precision"), sample.PRECISION_COLUMNS, [e["row"] for e in key["precision"]],
+#|                     PRECISION_NOTES)
+#|    return {"ok": True, "precision_sheet": str(path(work, "precision")), "precision_items": n,
+#|            "before_recall": bool(before_recall)}
+#|
+#|
+#|def score(work) -> dict:
+#|    key = _key(work)
+#|    rec = sheets.answers(path(work, "recall"), _rows(key["recall"]), {e["no"]: e["side"] for e in key["recall"]})
+#|    prec = None
+#|    if path(work, "precision").exists():
+#|        prec = sheets.answers(path(work, "precision"), _rows(key["precision"]))
+#|    meta = layout.read_json(layout.path(work, "code_meta")) or {}
+#|    result, summary = measure.score(key, layout.read_jsonl(layout.path(work, "verdicts")),
+#|                                    layout.read_jsonl(layout.path(work, "population")), prec, rec, meta.get("stats"))
+#|    layout.write_json(path(work, "result"), result)
+#|    layout.write_json(path(work, "summary"), summary)
+#|    p = path(work, "summary_txt")
+#|    p.write_text(measure.text(summary), encoding="utf-8")
+#|    return {"ok": True, "summary": str(path(work, "summary")), "summary_text": str(p), "result": str(path(work, "result")),
+#|            "precision_answered": None if prec is None else summary["all"]["precision"]["answered"],
+#|            "recall_answered": summary["all"]["recall"]["answered"],
+#|            "note": "밖으로는 summary.json·summary.txt(집계)만 가져감. result.json·답안지·key.json은 사내에 둠"}
+#|
+#|
+#|__all__ = ["sample_start", "precision_sheet", "score", "path", "FILES"]
+#@FILE rulekit/engine/pilot/sample.py 4719fe18ae0ac203f7a1b4589b8adfac6b847e73160befe175a86da4c944b437
+#|"""표본 뽑기(설계도 §13.4): 층마다 정밀도 표본(도구 판정에서)과 재현율 표본(판정과 무관한 모집단에서)을 뽑는다.
+#|
+#|- 정밀도 표본: 판정 기록 중 층에 든 것에서 무작위로 `precision_n`건. 판정의 층은 그 판정에 든 규칙의 층이다
+#|  (여러 층이면 설정 순서로 앞선 층, 그 수를 따로 센다).
+#|- 재현율 표본: 모집단(`population`) 중 설정의 대상 구분(`targets`, 기본 SYSTEM)인 지침 규칙과 코드 효과 지점에서
+#|  `recall_n`건(지침 몫 `recall_guide_share`, 한쪽이 모자라면 다른 쪽으로). 도구 판정을 보지 않고 뽑는다.
+#|- 같은 설정·같은 입력이면 같은 표본이다(씨앗 `seed`, 항목을 ID 순으로 놓고 뽑는다. 문자열 씨앗이라 OS와 무관).
+#|- 답안지 순서는 층·종류가 드러나지 않게 섞는다. 재현율 답안지에는 도구 판정을 쓰지 않는다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import random
+#|
+#|from .base import PilotError
+#|from .population import check_strata, stratum_of
+#|
+#|FORMAT = "pilot-key-1"
+#|DEFAULTS = {"seed": 0, "precision_n": 100, "recall_n": 100, "recall_guide_share": 0.5, "targets": ["SYSTEM"]}
+#|_EV = 3
+#|_KEYS = set(DEFAULTS) | {"strata"}
+#|
+#|
+#|def check_config(cfg) -> dict:
+#|    cfg = dict(cfg or {})
+#|    bad = set(cfg) - _KEYS
+#|    if bad:
+#|        raise PilotError(f"파일럿 설정에 모르는 칸: {sorted(bad)}")
+#|    out = dict(DEFAULTS, **{k: v for k, v in cfg.items() if k != "strata"})
+#|    for k in ("precision_n", "recall_n"):
+#|        if not isinstance(out[k], int) or isinstance(out[k], bool) or out[k] < 0:
+#|            raise PilotError(f"{k}: 0 이상 정수")
+#|    if not isinstance(out["seed"], (int, str)) or isinstance(out["seed"], bool):
+#|        raise PilotError("seed: 정수 또는 글")
+#|    sh = out["recall_guide_share"]
+#|    if not isinstance(sh, (int, float)) or isinstance(sh, bool) or not 0 <= sh <= 1:
+#|        raise PilotError("recall_guide_share: 0~1")
+#|    if not isinstance(out["targets"], list) or not out["targets"]:
+#|        raise PilotError("targets: 대상 구분 목록(예: [\"SYSTEM\"])")
+#|    out["strata"] = check_strata(cfg.get("strata"))
+#|    return out
+#|
+#|
+#|def rule_strata(pop: list, strata: list) -> dict:
+#|    """규칙 ID → 든 층 번호 집합(모든 항목, 대상 구분과 무관)."""
+#|    out: dict = {}
+#|    for it in pop:
+#|        s = stratum_of(it, strata)
+#|        if s is None:
+#|            continue
+#|        for r in it["rules"]:
+#|            out.setdefault(r, set()).add(s)
+#|    return out
+#|
+#|
+#|def record_rules(rec: dict) -> list:
+#|    return [x["rule"] for k in ("guide", "code") for x in rec.get(k) or () if x.get("rule")]
+#|
+#|
+#|def record_stratum(rec: dict, by_rule: dict):
+#|    """판정의 층(앞선 층)과 여러 층에 걸쳤는지."""
+#|    ss = set()
+#|    for r in record_rules(rec):
+#|        ss |= by_rule.get(r, set())
+#|    return (min(ss) if ss else None), len(ss) > 1
+#|
+#|
+#|def _rng(seed, *parts) -> random.Random:
+#|    return random.Random(":".join(str(x) for x in (seed,) + parts))
+#|
+#|
+#|def _pick(seed, pool: list, n: int, *parts) -> list:
+#|    pool = sorted(pool, key=lambda x: x[0])
+#|    return pool if n >= len(pool) else _rng(seed, *parts).sample(pool, n)
+#|
+#|
+#|def _where(it: dict) -> str:
+#|    if it["side"] == "guide":
+#|        bits = [str(it[k]) for k in ("doc",) if it.get(k)]
+#|        if it.get("page") is not None:
+#|            bits.append(f"{it['page']}쪽")
+#|        if it.get("quote"):
+#|            bits.append(f"“{it['quote']}”")
+#|        return " ".join(bits) or "(근거 위치 없음)"
+#|    return f"진입점 {it['entry']}"
+#|
+#|
+#|def _guide_ev(rec: dict) -> str:
+#|    out = []
+#|    for g in rec.get("guide") or ():
+#|        s = " ".join(x for x in (str(g.get("doc") or ""), f"{g['page']}쪽" if g.get("page") is not None else "") if x)
+#|        q = g.get("quote")
+#|        s = (s + (f" “{str(q)[:200]}”" if q else "")).strip() or str(g.get("rule"))
+#|        if s not in out:                                  # 한 문장의 충분·필요 조건 규칙은 근거가 같다
+#|            out.append(s)
+#|    return " / ".join(out[:_EV]) + (f" 외 {len(out) - _EV}" if len(out) > _EV else "")
+#|
+#|
+#|def _code_ev(rec: dict) -> str:
+#|    ents = sorted({str(c.get("entry") or c.get("rule")) for c in rec.get("code") or ()})
+#|    return " / ".join(ents[:_EV]) + (f" 외 {len(ents) - _EV}" if len(ents) > _EV else "")
+#|
+#|
+#|def draw(pop: list, records: list, cfg: dict) -> dict:
+#|    """pop: 모집단 항목, records: 판정 기록, cfg: 확인된 설정(`check_config`). 돌려줌: 표본 열쇠(답안지 줄 포함)."""
+#|    strata = cfg["strata"]
+#|    names = [s["name"] for s in strata]
+#|    by_rule = rule_strata(pop, strata)
+#|    seed = cfg["seed"]
+#|    prec_pool = [[] for _ in strata]
+#|    multi = 0
+#|    for r in records:
+#|        s, many = record_stratum(r, by_rule)
+#|        if s is None:
+#|            continue
+#|        multi += many
+#|        prec_pool[s].append((r["id"], r))
+#|    rec_pool = [{"guide": [], "code": []} for _ in strata]
+#|    targets = set(cfg["targets"])
+#|    for it in pop:
+#|        if it["side"] == "guide" and it.get("target") not in targets:
+#|            continue
+#|        s = stratum_of(it, strata)
+#|        if s is not None:
+#|            rec_pool[s][it["side"]].append((it["item"], it))
+#|    prec, rec = [], []
+#|    for i, name in enumerate(names):
+#|        for rid, r in _pick(seed, prec_pool[i], cfg["precision_n"], "precision", i):
+#|            prec.append({"stratum": i, "record": rid, "row": {
+#|                "층": name, "도구 판정": r.get("label") or r.get("verdict") or "", "구분": r.get("category") or "",
+#|                "판정 이름": r.get("function") or "", "지침 근거": _guide_ev(r), "코드 근거": _code_ev(r)}})
+#|        n = cfg["recall_n"]
+#|        ng = min(round(n * cfg["recall_guide_share"]), len(rec_pool[i]["guide"]))
+#|        nc = min(n - ng, len(rec_pool[i]["code"]))
+#|        ng = min(n - nc, len(rec_pool[i]["guide"]))
+#|        for side, k in (("guide", ng), ("code", nc)):
+#|            for iid, it in _pick(seed, rec_pool[i][side], k, "recall", side, i):
+#|                rec.append({"stratum": i, "item": iid, "side": side, "rules": list(it["rules"]), "row": {
+#|                    "층": name, "종류": "지침 규칙" if side == "guide" else "코드 효과",
+#|                    "역할": ", ".join(it.get("roles") or ()), "효과": "; ".join(it.get("effects") or ()),
+#|                    "근거": _where(it)}})
+#|    for lst, tag, pre in ((prec, "precision-order", "P"), (rec, "recall-order", "R")):
+#|        _rng(seed, tag).shuffle(lst)
+#|        for j, x in enumerate(lst, 1):
+#|            x["no"] = f"{pre}{j}"
+#|            x["row"] = {"번호": x["no"], **x["row"]}
+#|    return {"format": FORMAT, "config": cfg, "strata": names,
+#|            "counts": {"verdicts": len(records), "verdicts_in_strata": sum(len(p) for p in prec_pool),
+#|                       "verdicts_multi_strata": multi,
+#|                       "precision_pool": [len(p) for p in prec_pool],
+#|                       "recall_pool": [{k: len(v) for k, v in p.items()} for p in rec_pool]},
+#|            "precision": prec, "recall": rec}
+#|
+#|
+#|PRECISION_COLUMNS = ["번호", "층", "도구 판정", "구분", "판정 이름", "지침 근거", "코드 근거"]
+#|RECALL_COLUMNS = ["번호", "층", "종류", "역할", "효과", "근거"]
+#|
+#|__all__ = ["FORMAT", "DEFAULTS", "check_config", "draw", "rule_strata", "record_rules", "record_stratum",
+#|           "PRECISION_COLUMNS", "RECALL_COLUMNS"]
+#@FILE rulekit/engine/pilot/sheets.py 365ad94d1e7943325dc4f364fd57f605aa745531a4ea23cfe5ec42e2b6402b74
+#|"""담당자 답안지(탭으로 나눈 글, `.tsv`): 쓰고 읽고 검사한다.
+#|
+#|- 엑셀·메모장으로 열 수 있게 UTF-8(BOM)로 쓴다. `#`으로 시작하는 줄은 안내이고 읽을 때 건너뛴다.
+#|- 담당자는 `정답`·`분`·`메모` 칸만 채운다. 다른 칸을 바꾸면 그 줄은 표본과 맞지 않아 거절한다(번호·지문 대조).
+#|- 칸 안의 탭·줄바꿈은 빈칸으로 바꿔 쓴다(인용은 보기용이며 판정에 쓰지 않는다).
+#|"""
+#|from __future__ import annotations
+#|
+#|import hashlib
+#|import os
+#|from pathlib import Path
+#|
+#|from .base import A_UNSURE, ANSWERS, NOT_FOR_SIDE, PilotError
+#|
+#|C_NO, C_ANSWER, C_MIN, C_MEMO, C_CHECK = "번호", "정답", "분", "메모", "확인값"
+#|FILL = (C_ANSWER, C_MIN, C_MEMO)
+#|
+#|
+#|def _cell(v) -> str:
+#|    s = "" if v is None else str(v)
+#|    return " ".join(s.replace("\t", " ").replace("\r", " ").replace("\n", " ").split())
+#|
+#|
+#|def check_value(row: dict) -> str:
+#|    """보이는 칸(채우는 칸·확인값 제외)의 지문: 담당자가 표본 내용을 바꾸지 않았는지 본다."""
+#|    body = "\t".join(f"{k}={_cell(v)}" for k, v in row.items() if k not in FILL and k != C_CHECK)
+#|    return hashlib.sha1(body.encode("utf-8")).hexdigest()[:10]
+#|
+#|
+#|def write(path, columns: list, rows: list, notes: list) -> int:
+#|    """rows: 칸 이름 → 값. 채우는 칸과 확인값 칸을 붙여 쓴다."""
+#|    cols = list(columns) + [c for c in FILL if c not in columns] + [C_CHECK]
+#|    lines = [f"# {_cell(n)}" for n in notes]
+#|    lines.append("\t".join(cols))
+#|    for r in rows:
+#|        r = {c: r.get(c, "") for c in columns}
+#|        full = dict(r, **{c: "" for c in FILL if c not in columns})
+#|        full[C_CHECK] = check_value(full)
+#|        lines.append("\t".join(_cell(full.get(c)) for c in cols))
+#|    p = Path(path)
+#|    p.parent.mkdir(parents=True, exist_ok=True)
+#|    tmp = p.with_name(p.name + ".tmp")
+#|    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+#|    os.replace(tmp, p)
+#|    return len(rows)
+#|
+#|
+#|def read(path) -> list:
+#|    """답안지 → 줄 목록(칸 이름 → 글). 머리줄이 없거나 칸 수가 다르면 오류."""
+#|    p = Path(path)
+#|    if not p.exists():
+#|        raise PilotError(f"답안지가 없음: {p}")
+#|    head, out = None, []
+#|    for n, line in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1):
+#|        if not line.strip() or line.startswith("#"):
+#|            continue
+#|        cells = line.split("\t")
+#|        if head is None:
+#|            head = [c.strip() for c in cells]
+#|            if C_NO not in head or C_CHECK not in head or C_ANSWER not in head:
+#|                raise PilotError(f"{p.name} {n}줄: 머리줄에 {C_NO}·{C_ANSWER}·{C_CHECK} 칸이 있어야 함")
+#|            continue
+#|        if len(cells) < len(head):                       # 끝의 빈칸을 지운 편집기
+#|            cells += [""] * (len(head) - len(cells))
+#|        if len(cells) != len(head):
+#|            raise PilotError(f"{p.name} {n}줄: 칸 수 {len(cells)}가 머리줄 {len(head)}와 다름(칸 안에 탭을 넣지 마세요)")
+#|        out.append({h: c.strip() for h, c in zip(head, cells)})
+#|    if head is None:
+#|        raise PilotError(f"{p.name}: 머리줄이 없음")
+#|    return out
+#|
+#|
+#|def answers(path, key_rows: dict, side_of=None) -> dict:
+#|    """답안지를 표본과 맞춰 읽는다. key_rows: 번호 → 답안지에 쓴 줄(확인값 대조용), side_of: 번호 → guide·code(답 제한).
+#|    돌려줌: 번호 → {answer, minutes, memo}. 답이 빈 줄은 answer None."""
+#|    got = {}
+#|    for r in read(path):
+#|        no = r.get(C_NO, "")
+#|        if no not in key_rows:
+#|            raise PilotError(f"표본에 없는 번호: {no!r}")
+#|        if no in got:
+#|            raise PilotError(f"번호가 두 번 나옴: {no}")
+#|        want = check_value(key_rows[no])
+#|        if r.get(C_CHECK) != want or check_value({k: r.get(k, "") for k in key_rows[no]}) != want:
+#|            raise PilotError(f"번호 {no}: 표본 칸이 바뀌었음(정답·분·메모 칸만 채움)")
+#|        ans = r.get(C_ANSWER) or None
+#|        if ans is not None and ans not in ANSWERS:
+#|            raise PilotError(f"번호 {no}: 정답 {ans!r}은(는) 고를 수 있는 답이 아님({', '.join(ANSWERS)})")
+#|        side = (side_of or {}).get(no)
+#|        if ans is not None and ans in NOT_FOR_SIDE.get(side, ()):
+#|            raise PilotError(f"번호 {no}: {'지침 규칙' if side == 'guide' else '코드 효과'}에는 '{ans}'을(를) 쓸 수 없음")
+#|        mins = r.get(C_MIN) or ""
+#|        if mins:
+#|            try:
+#|                mins = float(mins)
+#|            except ValueError:
+#|                raise PilotError(f"번호 {no}: 분 {mins!r}은(는) 숫자가 아님") from None
+#|            if mins < 0 or mins != mins:
+#|                raise PilotError(f"번호 {no}: 분은 0 이상")
+#|        got[no] = {"answer": ans, "minutes": mins if mins != "" else None, "memo": r.get(C_MEMO) or ""}
+#|    missing = sorted(set(key_rows) - set(got), key=_num)
+#|    if missing:
+#|        raise PilotError(f"답안지에서 빠진 번호: {', '.join(missing[:10])}{' 외' if len(missing) > 10 else ''}")
+#|    return got
+#|
+#|
+#|def _num(s):
+#|    return (len(s), s)
+#|
+#|
+#|__all__ = ["write", "read", "answers", "check_value", "C_NO", "C_ANSWER", "C_MIN", "C_MEMO", "C_CHECK", "A_UNSURE"]
 #@FILE rulekit/engine/pipeline.py bf734842dddab1742fcaca5960a556033cc5285a2a84c9aaacaa10a7ad4097f6
 #|"""IR 수준 대조(설계도 §10.1·§10.2 3-1~3-3): 정렬된 IR 묶음 하나를 받아 결정 함수마다 판정을 낸다.
 #|
@@ -29395,7 +30484,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["fingerprint", "attach", "entry", "DECISIONS"]
-#@FILE rulekit/engine/stage3/run.py cac4c5314d107e88fe3f5026ffe9e961f0185e5ebf36b18356a385678a9ffb4d
+#@FILE rulekit/engine/stage3/run.py 21c953efb969a999a1528cec18f53c825356af3d63c3fca96e37f919f73e3252
 #|"""3단계 실행(설계도 §10.2 3-0~3-10): 입력 → 판정 → 기록 → 규칙군 대응표 → 보고서 모형 → HTML.
 #|
 #|입력(`stage3-1`) — 판정 묶음을 얻는 길 하나:
@@ -29489,7 +30578,8 @@ if __name__ == "__main__":
 #|    return out
 #|
 #|
-#|def build(data: dict) -> dict:
+#|def build(data: dict, on_rules=None) -> dict:
+#|    """on_rules: 판정이 읽은 규칙 전체(규칙 ID → `Rule`)를 받는 함수(파일럿 모집단, M10). 판정·모형은 바꾸지 않는다."""
 #|    if not isinstance(data, dict) or data.get("format") != FORMAT:
 #|        raise Stage3Error(f"형식은 {FORMAT}")
 #|    try:
@@ -29503,7 +30593,10 @@ if __name__ == "__main__":
 #|        raise Stage3Error(f"판정 묶음: {e}") from None
 #|    if finish is not None:
 #|        out = finish(out, p)
-#|    return assemble(out, members, {r.id: r for r in p.b.rules}, groups=groups, contradictions=contra, notes=notes,
+#|    rules = {r.id: r for r in p.b.rules}
+#|    if on_rules is not None:
+#|        on_rules(rules)
+#|    return assemble(out, members, rules, groups=groups, contradictions=contra, notes=notes,
 #|                    code_ev=code_ev, config=data.get("config"), gold=data.get("gold"), reviews=data.get("reviews"))
 #|
 #|
@@ -32378,7 +33471,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["run", "reader", "DEFAULT_BATCH"]
-#@FILE rulekit/engine/work/layout.py 2c47ad239d8af9f91357ce19108d68be1347c5b8a55cdc9080360573c3acbb77
+#@FILE rulekit/engine/work/layout.py 37b13adff0264890662102fbe986721383bb0f5444934591a7bd319d7d1ed8b1
 #|"""엔진 작업 폴더 경로(작업 폴더 아래 `engine/`). 기존 작업 폴더 경로(`rulekit.store.LAYOUT`)와 겹치지 않는다."""
 #|from __future__ import annotations
 #|
@@ -32392,6 +33485,7 @@ if __name__ == "__main__":
 #|    "code_meta": "engine/code/meta.json",         # 코드 규칙 수·통계·지문
 #|    "model": "engine/report/model.json",          # 보고서 모형
 #|    "verdicts": "engine/report/verdicts.jsonl",   # 판정 기록(지문 포함)
+#|    "population": "engine/report/population.jsonl",  # 파일럿 재현율 모집단(판정에 든 규칙 전체, M10)
 #|    "html": "engine/report/index.html",
 #|    "reviews": "engine/reviews.jsonl",            # 사람 확인(판정 지문으로 이월)
 #|    "qwen": "engine/qwen",                         # Qwen 요청·답·임시 파일
@@ -33010,14 +34104,15 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["plan", "next_batch", "put", "merged", "status", "run", "check", "prompt_of", "settings"]
-#@FILE rulekit/engine/work/report.py 54df3d22a0707aa2d0e0b221b1d6aac82711fa753887d041a8f970b32bcfb1a8
+#@FILE rulekit/engine/work/report.py 642ebcec6c06ad1f0b95cd6c60b4a04960e9345e6a6c74ae25b78f7e435c7fe9
 #|"""3단계 판정·보고서를 작업 폴더에서(설계도 §10.2, §11.3 `audit_compare_start`·`audit_report_start`, M8).
 #|
 #|입력: `engine/input.json`(stage3-1). 그 `code`에 `"from_work": true`가 있으면 코드 규칙은 작업 폴더의 저장소
 #|(`coderules`가 끝까지 돈 것)에서 읽는다. 이전 사람 확인(`engine/reviews.jsonl`)은 판정 지문으로 이월한다(3-10).
 #|
 #|출력: `engine/report/model.json`(보고서 모형), `engine/report/verdicts.jsonl`(판정 기록, 지문 포함),
-#|`engine/report/index.html`(HTML 한 개).
+#|`engine/report/index.html`(HTML 한 개), `engine/report/population.jsonl`(파일럿 재현율 모집단: 판정에 든 지침 규칙과
+#|코드 효과 지점 전체, `pilot.population`, M10).
 #|"""
 #|from __future__ import annotations
 #|
@@ -33051,11 +34146,14 @@ if __name__ == "__main__":
 #|def run(work) -> dict:
 #|    t = time.perf_counter()
 #|    data = _input(work)
-#|    model = stage3.build(data)
+#|    from ..pilot import population as pp
+#|    pop: list = []
+#|    model = stage3.build(data, on_rules=lambda rules: pop.extend(pp.items(rules)))
 #|    text = stage3.render(model, (data.get("config") or {}).get("max_bytes"))
 #|    bad = stage3.check_html(model, text)
 #|    layout.write_json(layout.path(work, "model"), model)
 #|    layout.write_jsonl(layout.path(work, "verdicts"), model["records"])
+#|    layout.write_jsonl(layout.path(work, "population"), pop)
 #|    p = layout.path(work, "html")
 #|    p.parent.mkdir(parents=True, exist_ok=True)
 #|    p.write_text(text, encoding="utf-8")
@@ -38113,7 +39211,7 @@ if __name__ == "__main__":
 #|            obj[name] = value
 #|        else:
 #|            obj = obj[name]
-#@FILE skills/rule-audit/SKILL.md 35e5e37a495b0f713d54cf09e264b18c8405c8df8b613013fda3c768021701ed
+#@FILE skills/rule-audit/SKILL.md 18c1dc29d65c24969a5d85c200b6a3c582dd290b4ce6f72eb93d4c741299bfe1
 #|---
 #|name: rule-audit
 #|description: 복지 사업안내(지침) PDF와 업무 시스템 소스를 같은 용어·같은 형식의 규칙으로 만들고 대조해 미구현·오구현 후보를 찾는다. 지침 규칙 도출(1단계), 소스 규칙 도출(2단계), 대조·보고(3단계), 용어 통일, 연계 시스템 몫 제외, 기준값 오라클 조회 때 사용한다.
@@ -38305,6 +39403,7 @@ if __name__ == "__main__":
 #|   - `RK engine qwen status`에서 `pending`이 0이 될 때까지 되풀이한다. 규칙으로 분류된 조각이 생기면 다음 차례 요청이 자동으로 더해진다.
 #|3. 판정과 보고서: `RK engine report`(MCP `engine_report`). 보고서는 `engine/report/index.html` 한 개다.
 #|4. 판정 확인은 **사람만** 한다. `RK engine review next`로 확인할 판정을 볼 수는 있지만, `review put`은 사람이 콘솔에서 직접 입력해야 기록된다(파이프·파일 입력은 거절). 이 스킬은 `review put`을 실행하지 않는다. 같은 판정이면 다음 실행에도 확인이 이어지고, 판정 근거가 바뀌면 그 확인은 '다시 확인 필요'로 표시된다.
+#|5. 실제 파일럿(`RK engine pilot …`, `docs/pilot-procedure.md`)의 답안지(`engine/pilot/*.tsv`)는 **담당자가** 채운다. 이 스킬은 답안지의 정답·분·메모 칸을 쓰지 않고, 재현율 답안지를 채우는 사람에게 보고서나 판정을 보여 주지 않는다. 표본 뽑기·집계 명령은 사용자가 시킬 때만 실행한다.
 #|
 #|## 5. 하지 않는 일
 #|
@@ -160285,7 +161384,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_engine_work.py f7e981cb30e14f251009f75d358c3169dfee9566a0ba40063a74ad09e1caf609
+#@FILE tests/test_engine_work.py 50f4a1340475a20863f747bba8d74ddb19acf48beef5adad604e2bcab39b7ad3
 #|"""M8: 엔진 작업 폴더(engine/) — Qwen 연결부(방식 1·2), 판정·보고서 교체, 사람 확인 이월, 명령줄·MCP.
 #|
 #|- Qwen 연결: 코퍼스의 모든 지침 입력(guide-1)에서 답을 지우고, 대역 Qwen(정답표)으로 방식 1(자식 프로세스)과
@@ -160483,35 +161582,40 @@ if __name__ == "__main__":
 #|    return copy.deepcopy(x[0] if isinstance(x, list) else x)
 #|
 #|
+#|def case1_work(self):
+#|    """사례 1(지침 글 + 합성 소스)의 작업 폴더(색인·연결·코드 규칙 저장소·엔진 입력)를 `self.tmp/w`에 만든다(파일럿 시험도 씀)."""
+#|    c = _case(1)
+#|    self.g = _first(c["layers"]["guideline"])
+#|    self.g.pop("code", None)
+#|    self.code = _first(c["layers"]["code"])
+#|    self.want = c["layers"]["ir"]["expect"]
+#|    self.want = self.want[0] if isinstance(self.want, list) else self.want
+#|    self.w = self.tmp / "w"
+#|    src = self.w / "src"
+#|    for rel, text in self.code["code"]["files"].items():
+#|        p = src / rel
+#|        p.parent.mkdir(parents=True, exist_ok=True)
+#|        p.write_bytes(text.encode("utf-8"))
+#|    prof = self.w / "profiles"                          # 사례 프로필의 플랫폼 열쇠는 작업 폴더 프로필로(색인·연결이 씀)
+#|    prof.mkdir()
+#|    for k, v in self.code.get("profile", {}).items():
+#|        if k in PL.load() and isinstance(v, dict):
+#|            (prof / f"{k}.json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
+#|    self.assertTrue(api.code_index(self.w, [str(src)], workers=1)["ok"])
+#|    api.code_link(self.w)
+#|    cin = {k: v for k, v in self.code.items() if k not in ("code",)}
+#|    cin["from_work"] = True
+#|    self.input = {"format": stage3.FORMAT, "guide": self.g, "code": cin}
+#|    EL.write_json(EL.path(self.w, "input"), self.input)
+#|    self.assertTrue(EC.run(self.w, [str(src)])["ok"])
+#|
+#|
 #|class ReportReviewTest(Tmp):
-#|    """사례 1(지침 글 + 합성 소스): 작업 폴더의 색인·그래프·코드 규칙 저장소로 판정하고 사람 확인을 이어 붙인다."""
+#|    """사례 1 작업 폴더의 색인·그래프·코드 규칙 저장소로 판정하고 사람 확인을 이어 붙인다."""
 #|
 #|    def setUp(self):
 #|        super().setUp()
-#|        c = _case(1)
-#|        self.g = _first(c["layers"]["guideline"])
-#|        self.g.pop("code", None)
-#|        self.code = _first(c["layers"]["code"])
-#|        self.want = c["layers"]["ir"]["expect"]
-#|        self.want = self.want[0] if isinstance(self.want, list) else self.want
-#|        self.w = self.tmp / "w"
-#|        src = self.w / "src"
-#|        for rel, text in self.code["code"]["files"].items():
-#|            p = src / rel
-#|            p.parent.mkdir(parents=True, exist_ok=True)
-#|            p.write_bytes(text.encode("utf-8"))
-#|        prof = self.w / "profiles"                          # 사례 프로필의 플랫폼 열쇠는 작업 폴더 프로필로(색인·연결이 씀)
-#|        prof.mkdir()
-#|        for k, v in self.code.get("profile", {}).items():
-#|            if k in PL.load() and isinstance(v, dict):
-#|                (prof / f"{k}.json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
-#|        self.assertTrue(api.code_index(self.w, [str(src)], workers=1)["ok"])
-#|        api.code_link(self.w)
-#|        cin = {k: v for k, v in self.code.items() if k not in ("code",)}
-#|        cin["from_work"] = True
-#|        self.input = {"format": stage3.FORMAT, "guide": self.g, "code": cin}
-#|        EL.write_json(EL.path(self.w, "input"), self.input)
-#|        self.assertTrue(EC.run(self.w, [str(src)])["ok"])
+#|        case1_work(self)
 #|
 #|    def test_engine_replaces_compare_and_report_and_matches_inline_code(self):
 #|        res = api.compare_run(self.w)
@@ -162346,6 +163450,314 @@ if __name__ == "__main__":
 #|        st = G.page_states(led, [{"doc": "", "page": 2, "kind": "checked", "fingerprint": p2["fingerprint"]}])
 #|        self.assertNotIn(2, st["unsure_number_pages"])
 #|        self.assertIn(4, st["unsure_number_pages"])
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_pilot.py d754c64fe6f808d87bdc3ad5f690733620eed77e5beb5b67536ab49413fb9c50
+#|"""M10 파일럿 도구(설계도 §13.4): 표본·답안지·집계와 집계만 내보내기."""
+#|import copy
+#|import json
+#|import random
+#|import unittest
+#|
+#|from rulekit import api
+#|from rulekit.engine.pilot import base as B, measure as M, population as P, run as R, sample as S, sheets as SH
+#|from rulekit.engine.stage3 import base as sb
+#|from rulekit.engine.work import layout as EL
+#|
+#|from tests import test_engine_work as TW
+#|
+#|
+#|def _pop_records(n_fn=60, seed=3):
+#|    """합성 모집단과 판정 기록: 함수마다 지침 규칙 1~2개, 코드 효과 지점 1~3개(사업 둘로 나눔)."""
+#|    rng = random.Random(seed)
+#|    pop, recs = [], []
+#|    cats = list(sb.CATEGORIES)
+#|    for i in range(n_fn):
+#|        prog = "A" if i % 2 else "B"
+#|        term = f"T:E{i % 7}"
+#|        g = [f"g{i}a"] + ([f"g{i}b"] if i % 3 == 0 else [])
+#|        c = [f"c{i}_{k}" for k in range(1 + i % 3)]
+#|        for r in g:
+#|            pop.append({"item": f"G-{r}", "side": "guide", "rules": [r], "target": "SYSTEM" if i % 5 else "EXTERNAL",
+#|                        "terms": [term], "effects": [f"{term} GRANT"], "program": prog, "stage": "s",
+#|                        "doc": "지침", "page": i, "quote": f"인용 {i}"})
+#|        for r in c:
+#|            pop.append({"item": f"C-{r}", "side": "code", "rules": [r], "entry": f"/e{i}/{r}", "terms": [term],
+#|                        "effects": [f"{term} GRANT"], "program": prog, "stage": "s"})
+#|        if i % 11 == 10:
+#|            continue                                       # 판정에 들지 않은 함수(판정 없음)
+#|        cat = cats[rng.randrange(len(cats))]
+#|        recs.append({"id": f"F{i}", "function": f"F{i}", "category": cat, "label": cat, "verdict": cat,
+#|                     "guide": [{"rule": r, "doc": "지침", "page": i, "quote": f"인용 {i}"} for r in g],
+#|                     "code": [{"rule": r, "entry": f"/e{i}/{r}"} for r in c]})
+#|    pop.sort(key=lambda x: x["item"])
+#|    return pop, recs
+#|
+#|
+#|def _oracle(key, recs, flip=()):
+#|    """도구 묶음을 그대로 답으로(flip 번호는 다른 답으로) 채운 답."""
+#|    tg = M.tool_groups(recs)
+#|    by_id = {r["id"]: r for r in recs}
+#|    prec, rec = {}, {}
+#|    for e in key["precision"]:
+#|        g = B.group(by_id[e["record"]]["category"])
+#|        a = B.as_answer(g) if g in B.ANSWERS else B.A_UNSURE
+#|        prec[e["no"]] = {"answer": a, "minutes": 2.0, "memo": ""}
+#|    for e in key["recall"]:
+#|        g = B.first(set().union(*(tg.get(x, set()) for x in e["rules"])))
+#|        a = B.as_answer(g) if B.as_answer(g) in B.ANSWERS else B.A_UNSURE
+#|        if a in B.NOT_FOR_SIDE[e["side"]]:
+#|            a = B.A_UNSURE
+#|        if e["no"] in flip:
+#|            a = B.G_MATCH if a != B.G_MATCH else B.G_MISMATCH
+#|        rec[e["no"]] = {"answer": a, "minutes": 3.0, "memo": ""}
+#|    return prec, rec
+#|
+#|
+#|class BaseTest(unittest.TestCase):
+#|    def test_every_report_category_has_a_group_and_answers_are_groups(self):
+#|        self.assertEqual(set(B.CATEGORY_GROUP), set(sb.CATEGORIES))
+#|        self.assertTrue(set(B.ANSWERS) - {B.A_UNSURE} <= set(B.GROUPS))
+#|        self.assertTrue(set(B.DEFECT_ANSWERS) <= set(B.DEFECT_TOOL))
+#|
+#|    def test_wilson_interval_known_values(self):
+#|        self.assertIsNone(B.wilson(0, 0))
+#|        lo, hi = B.wilson(90, 100)
+#|        self.assertAlmostEqual(lo, 0.8256, places=3)       # 윌슨 구간 공식값
+#|        self.assertAlmostEqual(hi, 0.9448, places=3)
+#|        self.assertEqual(B.wilson(0, 10)[0], 0.0)
+#|        self.assertEqual(B.wilson(10, 10)[1], 1.0)
+#|        for n in (1, 5, 37):
+#|            for k in range(n + 1):
+#|                lo, hi = B.wilson(k, n)
+#|                self.assertTrue(0 <= lo <= k / n <= hi <= 1)
+#|
+#|    def test_first_prefers_a_defect_and_same_counts_candidate_as_mismatch(self):
+#|        self.assertEqual(B.first({B.G_MATCH, B.G_CANDIDATE}), B.G_CANDIDATE)
+#|        self.assertEqual(B.first({B.G_OTHER, B.G_MATCH}), B.G_MATCH)
+#|        self.assertEqual(B.first(set()), B.G_NONE)
+#|        self.assertTrue(B.same(B.G_CANDIDATE, B.G_MISMATCH))
+#|        self.assertFalse(B.same(B.G_MISMATCH, B.G_CANDIDATE))
+#|
+#|
+#|class SampleTest(unittest.TestCase):
+#|    def setUp(self):
+#|        self.pop, self.recs = _pop_records()
+#|        self.cfg = S.check_config({"seed": 7, "precision_n": 12, "recall_n": 10, "recall_guide_share": 0.4,
+#|                                   "strata": [{"name": "가 사업", "program": ["A"]}, {"name": "나 사업", "program": ["B"]}]})
+#|
+#|    def test_same_config_same_sample_and_seed_changes_it(self):
+#|        a = S.draw(self.pop, self.recs, self.cfg)
+#|        b = S.draw(copy.deepcopy(self.pop)[::-1], list(reversed(self.recs)), self.cfg)
+#|        self.assertEqual(a, b)                             # 입력 순서와 무관
+#|        c = S.draw(self.pop, self.recs, dict(self.cfg, seed=8))
+#|        self.assertNotEqual([e["record"] for e in a["precision"]], [e["record"] for e in c["precision"]])
+#|
+#|    def test_counts_per_stratum_targets_and_share(self):
+#|        k = S.draw(self.pop, self.recs, self.cfg)
+#|        for i in range(2):
+#|            p = [e for e in k["precision"] if e["stratum"] == i]
+#|            self.assertEqual(len(p), min(12, k["counts"]["precision_pool"][i]))
+#|            r = [e for e in k["recall"] if e["stratum"] == i]
+#|            self.assertEqual(len(r), 10)
+#|            self.assertEqual(sum(e["side"] == "guide" for e in r), 4)
+#|        guide_items = {it["item"]: it for it in self.pop}
+#|        self.assertTrue(all(guide_items[e["item"]]["target"] == "SYSTEM" for e in k["recall"] if e["side"] == "guide"))
+#|        self.assertEqual(sorted(int(e["no"][1:]) for e in k["recall"]), list(range(1, len(k["recall"]) + 1)))
+#|
+#|    def test_short_side_gives_the_rest_to_the_other(self):
+#|        cfg = dict(self.cfg, recall_n=10_000)
+#|        k = S.draw(self.pop, self.recs, cfg)
+#|        pool = k["counts"]["recall_pool"]
+#|        self.assertEqual(len(k["recall"]), sum(p["guide"] + p["code"] for p in pool))
+#|
+#|    def test_recall_rows_are_blind_to_tool_verdicts(self):
+#|        k = S.draw(self.pop, self.recs, self.cfg)
+#|        tool = {r[f] for r in self.recs for f in ("label", "category", "verdict", "function", "id")}
+#|        for e in k["recall"]:
+#|            self.assertEqual(list(e["row"]), S.RECALL_COLUMNS)
+#|            for v in e["row"].values():
+#|                self.assertNotIn(v, tool)
+#|            self.assertNotIn("record", e)
+#|
+#|    def test_bad_config_is_refused(self):
+#|        for bad in ({"precision_n": -1}, {"recall_guide_share": 2}, {"targets": []}, {"extra": 1},
+#|                    {"strata": [{"name": "x", "programme": ["A"]}]}, {"strata": [{"name": "x"}, {"name": "x"}]},
+#|                    {"strata": [{"name": "x", "term": "T"}]}):
+#|            with self.assertRaises(B.PilotError, msg=bad):
+#|                S.check_config(bad)
+#|
+#|
+#|class SheetTest(unittest.TestCase):
+#|    def setUp(self):
+#|        import tempfile
+#|        from pathlib import Path
+#|        self.d = tempfile.TemporaryDirectory()
+#|        self.p = Path(self.d.name) / "r.tsv"
+#|        self.rows = {"R1": {"번호": "R1", "층": "가", "종류": "지침 규칙", "역할": "E/GRANT", "효과": "T:A GRANT", "근거": "탭\t있는\n인용"},
+#|                     "R2": {"번호": "R2", "층": "가", "종류": "코드 효과", "역할": "E/GRANT", "효과": "T:B GRANT", "근거": "진입점 /x"}}
+#|        SH.write(self.p, S.RECALL_COLUMNS, list(self.rows.values()), ["안내"])
+#|        self.side = {"R1": "guide", "R2": "code"}
+#|
+#|    def tearDown(self):
+#|        self.d.cleanup()
+#|
+#|    def _fill(self, fn):
+#|        lines = self.p.read_text(encoding="utf-8-sig").splitlines()
+#|        head = None
+#|        for i, ln in enumerate(lines):
+#|            if ln.startswith("#"):
+#|                continue
+#|            cells = ln.split("\t")
+#|            if head is None:
+#|                head = cells
+#|                continue
+#|            row = dict(zip(head, cells))
+#|            fn(row)
+#|            lines[i] = "\t".join(row[h] for h in head)
+#|        self.p.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+#|
+#|    def test_round_trip_blank_then_filled(self):
+#|        got = SH.answers(self.p, self.rows, self.side)
+#|        self.assertEqual({k: v["answer"] for k, v in got.items()}, {"R1": None, "R2": None})
+#|        self._fill(lambda r: r.update({"정답": "미구현" if r["번호"] == "R1" else "코드 단독", "분": "4.5"}))
+#|        got = SH.answers(self.p, self.rows, self.side)
+#|        self.assertEqual(got["R1"], {"answer": "미구현", "minutes": 4.5, "memo": ""})
+#|
+#|    def test_edited_sample_cell_bad_answer_and_side_rule_are_refused(self):
+#|        cases = [lambda r: r.update({"효과": "바꿈"}), lambda r: r.update({"정답": "아마 일치"}),
+#|                 lambda r: r.update({"정답": "코드 단독"} if r["번호"] == "R1" else {}),
+#|                 lambda r: r.update({"정답": "미구현"} if r["번호"] == "R2" else {}),
+#|                 lambda r: r.update({"분": "열"}), lambda r: r.update({"번호": "R9"} if r["번호"] == "R2" else {})]
+#|        keep = self.p.read_bytes()
+#|        for fn in cases:
+#|            self.p.write_bytes(keep)
+#|            self._fill(fn)
+#|            with self.assertRaises(B.PilotError):
+#|                SH.answers(self.p, self.rows, self.side)
+#|
+#|    def test_missing_row_is_refused(self):
+#|        lines = self.p.read_text(encoding="utf-8-sig").splitlines()
+#|        self.p.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8-sig")
+#|        with self.assertRaises(B.PilotError):
+#|            SH.answers(self.p, self.rows, self.side)
+#|
+#|
+#|class MeasureTest(unittest.TestCase):
+#|    def setUp(self):
+#|        self.pop, self.recs = _pop_records(n_fn=120)
+#|        self.cfg = S.check_config({"seed": 1, "precision_n": 40, "recall_n": 40,
+#|                                   "strata": [{"name": "가 사업 비밀명", "program": ["A"]}, {"name": "나", "term": ["T:E1", "T:E2"]}]})
+#|        self.key = S.draw(self.pop, self.recs, self.cfg)
+#|
+#|    def test_oracle_answers_give_full_agreement(self):
+#|        prec, rec = _oracle(self.key, self.recs)
+#|        result, summary = M.score(self.key, self.recs, self.pop, prec, rec)
+#|        a = summary["all"]
+#|        self.assertEqual(a["precision"]["all"]["rate"], 1.0)
+#|        self.assertEqual(a["recall"]["agree"]["rate"], 1.0)
+#|        if a["recall"]["defect"]["n"]:
+#|            self.assertEqual(a["recall"]["defect"]["rate"], 1.0)
+#|        self.assertEqual(a["recall"]["confusion"], [])
+#|        self.assertEqual(a["time"]["recall"]["minutes"], 3.0 * len(self.key["recall"]))
+#|
+#|    def test_flipped_answers_count_exactly(self):
+#|        nos = [e["no"] for e in self.key["recall"]][:7]
+#|        prec, rec = _oracle(self.key, self.recs, flip=set(nos))
+#|        _, summary = M.score(self.key, self.recs, self.pop, prec, rec)
+#|        q = summary["all"]["recall"]
+#|        flipped = sum(rec[n]["answer"] != B.A_UNSURE for n in nos)
+#|        self.assertEqual(q["agree"]["n"] - q["agree"]["k"], flipped)
+#|        self.assertEqual(sum(c["n"] for c in q["confusion"]), flipped)
+#|
+#|    def test_whole_ratios_and_no_verdict_from_population(self):
+#|        prec, rec = _oracle(self.key, self.recs)
+#|        _, summary = M.score(self.key, self.recs, self.pop, prec, rec)
+#|        tg = M.tool_groups(self.recs)
+#|        strata = self.cfg["strata"]
+#|        want = sum(1 for it in self.pop if it["side"] == "code" and P.stratum_of(it, strata) is not None
+#|                   and not any(tg.get(x) for x in it["rules"]))
+#|        self.assertEqual(summary["all"]["whole"]["no_verdict_code"]["k"], want)
+#|        self.assertGreater(want, 0)
+#|
+#|    def test_summary_is_aggregate_only(self):
+#|        prec, rec = _oracle(self.key, self.recs)
+#|        _, summary = M.score(self.key, self.recs, self.pop, prec, rec)
+#|        blob = json.dumps(summary, ensure_ascii=False)
+#|        for secret in ["비밀명", "인용", "/e1", "F1", "g1a", "T:E1", "지침"]:
+#|            self.assertNotIn(secret, blob)
+#|        self.assertEqual(set(summary["strata"]), {"S1", "S2"})
+#|        M.check_export(summary, {"S1", "S2"})
+#|        txt = M.text(summary)
+#|        self.assertNotIn("비밀명", txt)
+#|        for bad in ({"x": "인용 1"}, {"비밀": 1}, {"x": [{"y": object()}]}):
+#|            with self.assertRaises(B.PilotError):
+#|                M.check_export(dict(summary, extra=bad), {"S1", "S2"})
+#|
+#|    def test_changed_verdicts_are_refused(self):
+#|        prec, rec = _oracle(self.key, self.recs)
+#|        gone = self.key["precision"][0]["record"]
+#|        with self.assertRaises(B.PilotError):
+#|            M.score(self.key, [r for r in self.recs if r["id"] != gone], self.pop, prec, rec)
+#|
+#|
+#|class WorkFolderTest(TW.Tmp):
+#|    """사례 1 작업 폴더: 보고서 → 표본 → 재현율 답안지 → 정밀도 답안지 → 집계(명령줄과 같은 api)."""
+#|
+#|    def setUp(self):
+#|        super().setUp()
+#|        TW.case1_work(self)
+#|
+#|    def _fill_all(self, path, answer):
+#|        lines = path.read_text(encoding="utf-8-sig").splitlines()
+#|        head = None
+#|        for i, ln in enumerate(lines):
+#|            if ln.startswith("#"):
+#|                continue
+#|            cells = ln.split("\t")
+#|            if head is None:
+#|                head = cells
+#|                continue
+#|            row = dict(zip(head, cells))
+#|            row["정답"] = answer(row)
+#|            row["분"] = "1"
+#|            lines[i] = "\t".join(row[h] for h in head)
+#|        path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+#|
+#|    def test_whole_procedure(self):
+#|        with self.assertRaises(ValueError):
+#|            api.engine_pilot_sample(self.w)                # 보고서 전
+#|        api.engine_report(self.w)
+#|        pop = EL.read_jsonl(EL.path(self.w, "population"))
+#|        self.assertTrue(any(x["side"] == "guide" for x in pop) and any(x["side"] == "code" for x in pop))
+#|        res = api.engine_pilot_sample(self.w)
+#|        self.assertTrue(res["ok"] and res["recall_items"] > 0, res)
+#|        with self.assertRaises(ValueError):
+#|            api.engine_pilot_sample(self.w)                # 이미 있음
+#|        with self.assertRaises(ValueError):
+#|            api.engine_pilot_precision(self.w)             # 재현율 답 전
+#|        self.assertFalse(R.path(self.w, "precision").exists())
+#|        self._fill_all(R.path(self.w, "recall"), lambda r: "모름")
+#|        res = api.engine_pilot_precision(self.w)
+#|        self.assertTrue(res["ok"] and res["precision_items"] > 0)
+#|        self._fill_all(R.path(self.w, "precision"), lambda r: "불일치" if "불일치" in r["구분"] else "일치")
+#|        res = api.engine_pilot_score(self.w)
+#|        self.assertTrue(res["ok"], res)
+#|        summary = EL.read_json(R.path(self.w, "summary"))
+#|        M.check_export(summary, {"S1"})
+#|        self.assertEqual(summary["all"]["recall"]["unsure"], summary["all"]["recall"]["answered"] +
+#|                         summary["all"]["recall"]["unsure"])
+#|        self.assertTrue(R.path(self.w, "summary_txt").read_text(encoding="utf-8").startswith("파일럿 요약"))
+#|        api.engine_report(self.w)                          # 같은 입력이면 같은 판정·모집단: 표본 그대로 유효
+#|        self.assertTrue(api.engine_pilot_score(self.w)["ok"])
+#|        EL.write_jsonl(EL.path(self.w, "verdicts"), EL.read_jsonl(EL.path(self.w, "verdicts"))[1:])
+#|        with self.assertRaises(ValueError):
+#|            api.engine_pilot_score(self.w)                 # 판정 기록이 바뀜
+#|        res = api.engine_pilot_sample(self.w, replace=True)
+#|        self.assertTrue(res["ok"])
+#|        self.assertFalse(R.path(self.w, "summary").exists())
 #|
 #|
 #|if __name__ == "__main__":
