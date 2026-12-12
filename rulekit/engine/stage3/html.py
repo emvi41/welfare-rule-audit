@@ -60,6 +60,8 @@ function detail(r){
       else d.appendChild(el('pre',null,txt(v)));});});
   if(r.counterexamples){d.appendChild(el('div','note','반례(구체 가구)'+(r.counterexample_ok===false?' · 재평가 실패':'')));r.counterexamples.forEach(function(x){d.appendChild(el('pre',null,txt(x)));});}
   if(r.entries)d.appendChild(el('pre',null,'진입점 판정 '+txt(r.entries)));
+  if(r.review)d.appendChild(el('div','note','사람 확인: '+r.review.decision+' · '+(r.review.by||'')+' · '+(r.review.at||'')+(r.review.note?' · '+r.review.note:'')));
+  if(r.review_stale)d.appendChild(el('div','note','이전 확인('+(r.review_stale.decision||'')+', 그때 판정 '+(r.review_stale.old_verdict||'')+')은 판정이나 근거가 바뀌어 다시 확인해야 함'));
   return d;
 }
 function draw(box,recs,cat,n,fid){
@@ -154,6 +156,15 @@ def _score(m: dict) -> str:
             '<th>참 양성</th><th>거짓 양성</th><th>거짓 음성</th><th>정밀도</th><th>재현율</th></tr>' + rows + "</table></section>")
 
 
+def _reviews(m: dict) -> str:
+    rv = m.get("reviews") or {}
+    if not (rv.get("carried") or rv.get("stale") or rv.get("orphaned")):
+        return ""
+    return (f'<section><h2>사람 확인</h2><p class="note">이전 확인을 이어받은 판정 {rv["carried"]} · 판정이 바뀌어 다시 '
+            f'확인할 판정 {rv["stale"]} · 확인 대기 {rv["pending"]} · 판정이 없어진 확인 {len(rv.get("orphaned") or ())}'
+            '</p></section>')
+
+
 def _notes(m: dict) -> str:
     items = "".join(f"<li>{_e(x)}</li>" for x in m.get("notes") or ())
     return f'<section><h2>입력 기록</h2><ul class="note">{items}</ul></section>' if items else ""
@@ -173,7 +184,7 @@ def render(model: dict, alerts=()) -> str:
             f'<title>{_e(model["title"])}</title><style>{_CSS}</style></head><body>'
             f'<header><h1>{_e(model["title"])}</h1><p>판정은 엔진이 낸 후보다. 확정은 사람이 한다. '
             f'{_e(model.get("subtitle") or "")}</p></header><main>{alert}{_summary(model)}{_families(model)}'
-            f'{_score(model)}{_notes(model)}{_limits(model)}</main>{data}<script>{_JS % PAGE_ROWS}</script></body></html>')
+            f'{_score(model)}{_reviews(model)}{_notes(model)}{_limits(model)}</main>{data}<script>{_JS % PAGE_ROWS}</script></body></html>')
 
 
 __all__ = ["render", "chunk", "unchunk", "PAGE_ROWS"]

@@ -174,6 +174,32 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--allow-incomplete", action="store_true",
                    help="장부가 닫히지 않아도 대조(결과에 미완료와 남은 수를 표시)")
     sub.add_parser("report", help="보고서 HTML")
+
+    e = sub.add_parser("engine", help="판정 엔진 작업 폴더(engine/input.json, M8)").add_subparsers(dest="cmd", required=True)
+    x = e.add_parser("code-rules", help="2단계 코드 규칙을 진입점 묶음마다 저장소에(끊기면 같은 명령으로 이어 함)")
+    x.add_argument("--root", required=True, action="append", help="색인할 때 준 소스 최상위(이름=경로, 여러 번)")
+    x.add_argument("--batch", type=int, help="묶음 하나의 진입점 수(기본: 입력 limits.entry_batch 또는 2000)")
+    x.add_argument("--reset", action="store_true", help="저장소를 비우고 처음부터")
+    e.add_parser("report", help="3단계 판정·보고서(엔진)")
+    e.add_parser("status", help="엔진 작업 폴더 상황")
+    x = e.add_parser("review", help="판정 사람 확인(3-10)").add_subparsers(dest="sub", required=True)
+    y = x.add_parser("next", help="확인 대기 판정(읽기만)")
+    y.add_argument("--limit", type=int, default=20)
+    y = x.add_parser("put", help="사람이 판정을 확인·기각·보류(콘솔에서 확인 숫자 입력)")
+    y.add_argument("--fp", required=True, help="판정 지문(review next의 fp)")
+    y.add_argument("--decision", required=True, choices=["확인", "기각", "보류"])
+    y.add_argument("--by", required=True, help="확인한 사람")
+    y.add_argument("--note", default="")
+    x = e.add_parser("qwen", help="1단계 판단 묻기(§11.1 방식 1·2)").add_subparsers(dest="sub", required=True)
+    x.add_parser("plan", help="요청 목록 만들기(같은 내용이면 같은 ID, 받은 답 유지)")
+    x.add_parser("status")
+    y = x.add_parser("next", help="방식 2: 답이 없는 요청과 지시문")
+    y.add_argument("--limit", type=int, default=1)
+    y = x.add_parser("put", help="방식 2: 답 넘기기(검사 뒤 저장)")
+    y.add_argument("--id", required=True)
+    y.add_argument("--from", dest="src", required=True, help="답 JSON 또는 모델 출력 글 파일")
+    y = x.add_parser("run", help="방식 1: 설정 명령(config.qwen.command)을 요청마다 자식 프로세스로")
+    y.add_argument("--limit", type=int)
     sub.add_parser("status", help="전체 진행 상황")
 
     j = sub.add_parser("job", help="오래 걸리는 명령을 뒤에서").add_subparsers(dest="cmd", required=True)
@@ -183,7 +209,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("id")
     x.add_argument("--wait", type=float, default=0, help="최대 대기 초(100 이하 권장)")
 
-    sub.add_parser("mcp", help="MCP 서버(stdio)")
+    x = sub.add_parser("mcp", help="MCP 서버(stdio)")
+    x.add_argument("--server", help="분야 서버 하나만(rk-guide·rk-code·rk-terms·rk-db·rk-audit). 없으면 모든 도구")
     x = sub.add_parser("_runjob")
     x.add_argument("id")
     x.add_argument("args", nargs=argparse.REMAINDER)
@@ -206,6 +233,30 @@ def _confirm_page_by_person(ns) -> dict:
     if typed != code:
         return {"ok": False, "error": "확인 숫자가 다릅니다. 기록하지 않았습니다"}
     return api.guideline_confirm_page(ns.work, ns.page, ns.kind, ns.reason, ns.by, ns.doc)
+
+
+def _person_code(prompt: str):
+    """사람 전용 기록: 콘솔에서 보여 준 숫자를 입력받는다. 입력이 파이프·파일(모델이 실행한 명령)이면 None."""
+    import secrets
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None
+    code = f"{secrets.randbelow(9000) + 1000}"
+    print(f"{prompt} 이 숫자를 입력하세요: {code}", file=sys.stderr)
+    try:
+        typed = input().strip()
+    except EOFError:
+        typed = ""
+    return typed == code
+
+
+def _review_by_person(ns) -> dict:
+    """판정 확정(3-10)은 사람의 일이다(§11.2). 쪽 확인과 같은 콘솔 확인을 거친다. MCP에는 이 도구가 없다."""
+    ok = _person_code(f"판정 {ns.fp}을(를) '{ns.decision}'(으)로 기록하는 사람: {ns.by}. 근거를 보고 확인했으면")
+    if ok is None:
+        return {"ok": False, "error": "판정 확인은 사람이 콘솔에서 직접 입력합니다(입력이 파이프·파일이라 거절)"}
+    if not ok:
+        return {"ok": False, "error": "확인 숫자가 다릅니다. 기록하지 않았습니다"}
+    return api.engine_review_put(ns.work, ns.fp, ns.decision, ns.by, ns.note)
 
 
 def dispatch(ns) -> dict:
@@ -263,6 +314,21 @@ def dispatch(ns) -> dict:
         return api.compare_run(w, ns.allow_incomplete)
     if g == "report":
         return api.report_build(w)
+    if g == "engine":
+        if c == "code-rules":
+            return api.engine_code_rules(w, ns.root, ns.batch, ns.reset)
+        if c == "report":
+            return api.engine_report(w)
+        if c == "status":
+            return api.engine_status(w)
+        if c == "review":
+            if ns.sub == "next":
+                return api.engine_review_next(w, ns.limit)
+            return _review_by_person(ns)
+        return {"plan": lambda: api.engine_qwen_plan(w), "status": lambda: api.engine_qwen_status(w),
+                "next": lambda: api.engine_qwen_next(w, ns.limit),
+                "put": lambda: api.engine_qwen_put(w, ns.id, Path(ns.src).read_text(encoding="utf-8-sig")),
+                "run": lambda: api.engine_qwen_run(w, ns.limit)}[ns.sub]()
     if g == "status":
         return api.status(w)
     if g == "job":
@@ -285,10 +351,16 @@ def run(argv=None) -> int:
 
     if ns.group == "mcp":
         from . import mcp_server
-        mcp_server.serve(ns.work)
+        mcp_server.serve(ns.work, server=ns.server)
         return 0
     if ns.group == "_runjob":
         args = ns.args[1:] if ns.args[:1] == ["--"] else ns.args
+        owner = jobs.claim(ns.work, ns.id)
+        if owner is not None:                   # the same command is already running: this later one stops
+            res = {"error": "같은 명령이 이미 실행 중이라 멈춤", "duplicate_of": owner.get("id")}
+            jobs.finish(ns.work, ns.id, False, res)
+            out(res)
+            return 3
         try:
             res = dispatch(ap.parse_args(["--work", ns.work, *args]))
             jobs.finish(ns.work, ns.id, True, res)
@@ -297,6 +369,8 @@ def run(argv=None) -> int:
         except BaseException as e:  # record every failure in the job file
             jobs.finish(ns.work, ns.id, False, {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]})
             raise
+        finally:
+            jobs.release()
     try:
         res = dispatch(ns)
     except (FileNotFoundError, ValueError, KeyError) as e:

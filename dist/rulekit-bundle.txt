@@ -57,7 +57,7 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 
-#@FILE README.md d76d3c7330458a068c8b97fef8cda516423b8c11af80130078420340eaca5353
+#@FILE README.md fb62e8573648039824c1f0cedf89733edda4ebd32a9a2b7be710498750105eaf
 #|# welfare-rule-audit: 지침·소스 규칙 대조 도구(rulekit)
 #|
 #|사업안내(지침)와 업무 시스템 소스를 **같은 용어 ID·같은 규칙 형식**으로 만들어 대조하고, 미구현·오구현 **후보**를 찾는 도구와 Qwen Code 스킬이다.
@@ -80,15 +80,16 @@ if __name__ == "__main__":
 #|| `rulekit/rules.py` | 두 단계 공통 규칙 형식과 검사(코드 규칙은 인용한 원자의 비교·값과 대조), 값 표의 산식 행(8인 이상 가구 등) 계산 |
 #|| `rulekit/compare.py` | 3단계 대조: 용어 ID로 짝짓기, 정확한 분수, 단위 환산, 경계 ±1 시험, 기준 테이블 값(스냅샷), 공통코드 뜻 비교, 값 목록 집합 비교 |
 #|| `rulekit/report.py` | 외부 파일 없는 한 파일 HTML 보고서: 판정 분포·깔때기·쪽 띠·열지도·업무 영역 그림, 규칙별 근거 펼침 |
-#|| `rulekit/jobs.py` | 2분 제한을 넘는 명령을 뒤에서 실행 |
-#|| `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 30개) |
+#|| `rulekit/jobs.py` | 2분 제한을 넘는 명령을 뒤에서 실행: 같은 명령이면 같은 작업 ID, 맥박(heartbeat)으로 살아 있는지 확인, 죽은 작업은 '중단됨(이어서 가능)', 같은 명령이 둘이면 뒤의 것이 멈춤, `--wait`는 100초까지 |
+#|| `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 44개). `mcp --server rk-guide\|rk-code\|rk-terms\|rk-db\|rk-audit`로 분야별 5개(각 8~16개)로 나눠 띄운다. 사람만 하는 도구(쪽 확인, 판정 확인)는 어느 서버에도 없다 |
 #|| `skills/rule-audit/SKILL.md` | Qwen Code 스킬: 단계별 도구 호출법 |
 #|| `make_bundle.py` | 텍스트 한 파일 반입본(`dist/rulekit-bundle.txt`) 만들기 |
 #|| `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험, 코퍼스 133종(`tests/corpus/`, 단계 전 사례는 엄격한 예상 실패) |
 #|| `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 #|| `docs/design.md` | 설계(현재 판) |
 #|| `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
-#|| `rulekit/engine/` | 판정 엔진(구현 중): IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개), 측정 틀(`metrics.py`) |
+#|| `rulekit/engine/` | 판정 엔진: IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`, 진입점 묶음마다 sqlite 저장소로 내보내고 끊기면 이어 함), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개, 사람 확인 이어받기), 측정 틀(`metrics.py`) |
+#|| `rulekit/engine/work/` | 엔진 작업 폴더(`<작업폴더>/engine/`): 코드 규칙 저장소(`coderules.py`), 판정·보고서·사람 확인(`report.py`), Qwen 판단 요청·답 검사(`qwen.py`, 방식 1 자식 프로세스·방식 2 MCP), 지시문(`prompts.py`) |
 #|
 #|## 2. 설치
 #|
@@ -127,6 +128,7 @@ if __name__ == "__main__":
 #|     "timeout": 600000
 #|   }
 #|   ```
+#|   도구가 많아 한 서버로 부담되면 분야별 서버로 나눠 등록한다. 위 항목 대신 이름만 바꾼 다섯 항목을 더하고, 각 `args` 끝에 `"--server", "rk-guide"`(지침·Qwen 판단), `"rk-code"`(코드), `"rk-terms"`(용어·공통코드), `"rk-db"`(기준 테이블), `"rk-audit"`(규칙·대조·보고·판정 현황)를 붙인다. `status`·`job_status`는 모든 서버에 있다.
 #|
 #|6. 쪽 확인을 Qwen이 실행하지 않게(사람이 직접 추가, 선택): `guideline confirm-page`는 콘솔에서 사람이 보이는 숫자를 입력해야 기록되지만, 한 겹 더 막으려면 작업 공간 `.qwen\settings.json`의 `permissions.deny`에 다음을 더한다. Qwen Code 0.21.4에서 이 형식이 그대로 먹는지는 확인하지 않았다[미확인]. 더한 뒤 Qwen에게 그 명령을 시켜 거절되는지 한 번 본다.
 #|   ```json
@@ -156,6 +158,8 @@ if __name__ == "__main__":
 #|| 3 | 2단계 소스: 원자 장부(뒤에서) → 범위 → 원자 받기 → 규칙 넣기 → 닫힘 확인 | `RK job start -- code scan --root online=C:\SSISFrameStudio\workspace\ssis-ubu-online --root batch=C:\SSISFrameStudio\workspace\ssis-ubu-batch` · `RK code scope --all-terms` · `RK code next --limit 20` · `RK rules put --from c_rules.json` · `RK code coverage` |
 #|| 4 | 기준 테이블 값: 오라클 MCP(SELECT만) 결과를 스냅샷으로 | `RK db put --from snapshot.json` |
 #|| 5 | 3단계 대조와 보고서 | `RK job start -- compare run` · `RK report` |
+#|| 5' | 엔진 경로(작업 폴더에 `engine/input.json`이 있으면 `compare run`·`report`가 엔진으로 간다) | `RK engine code-rules --root <소스>`(뒤에서 작업, 끊기면 같은 명령으로 이어 함) · `RK engine qwen plan` → `RK engine qwen next`/`put` 또는 `RK engine qwen run` · `RK engine report` · `RK engine status` |
+#|| 6 | 판정 확인(사람만, 콘솔에서) | `RK engine review next` · `RK engine review put --fp <지문> --decision 확인\|기각\|보류 --by <이름>` |
 #|| - | 뒤에서 돌린 명령 확인(2분 제한 회피) | `RK job status <id> --wait 100` |
 #|
 #|- 소스 최상위가 하나면 `--root D:\src`, 따로 배포되는 시스템이 여럿이면 `--root 이름=경로`를 되풀이한다. 시스템마다 따로 잇기 때문에 두 시스템에 같은 이름의 클래스·SQL ID가 있으면 `java:CommonDao.select@online`처럼 뒤에 시스템 이름이 붙는다. DB 원문(`code db-source`)은 두 시스템이 함께 쓴다.
@@ -166,7 +170,7 @@ if __name__ == "__main__":
 #|
 #|| 검증 | 명령 | 기대 결과 |
 #||---|---|---|
-#|| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 128 tests ... OK` |
+#|| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `OK`(예상 실패는 단계 전 코퍼스 사례) |
 #|| 반입본·설치 폴더 대조 | `py -3.14 dist\rulekit-bundle.txt check <설치 폴더>` | `ok: <설치 폴더>`, 종료 코드 0 |
 #|| 실행기 동작 | `RK status` (빈 작업 폴더) | 모든 장부 항목이 `false`인 JSON, 종료 코드 0 |
 #|| MCP 왕복 | 시험의 `InterfaceTest`가 initialize·tools/list·tools/call을 확인 | 위 시험에 포함 |
@@ -12520,7 +12524,7 @@ if __name__ == "__main__":
 #|
 #|__all__ = ["AcquireError", "parse_pom", "find_poms", "Poms", "read_workspace", "plan", "blob_sha", "tree_sha",
 #|           "verify_listing", "decode_content", "accept"]
-#@FILE rulekit/api.py 9e9f9a42a8cbfdde9597d9c387a8143058219389c496fdf8098b9b5c9b659942
+#@FILE rulekit/api.py 6547b070b4c72cf42c16bd03d045db54d028ef75373533787f3626bc70c9f343
 #|"""Every operation the skill can call, shared by the command line (cli.py) and the MCP server (mcp_server.py).
 #|
 #|Each function takes the work folder first and returns a JSON-serialisable dict.
@@ -13191,13 +13195,67 @@ if __name__ == "__main__":
 #|    return {"servers": RO.SERVERS, "roles": RO.ROLES, "recorded": store.read_json(store.path(work, "mcp_tools")) or {}}
 #|
 #|
-#|# ----- stage 3
+#|# ----- stage 3. 엔진 입력(engine/input.json)이 있는 작업 폴더는 엔진 판정(stage3)으로, 없으면 기존 대조(D68)
+#|def _engine_report():
+#|    from .engine.work import report as ER
+#|    return ER
+#|
+#|
 #|def compare_run(work, allow_incomplete=False):
+#|    if _engine_report().has_input(work):
+#|        return _engine_report().run(work)
 #|    return CMP.run(work, allow_incomplete=bool(allow_incomplete))
 #|
 #|
 #|def report_build(work):
+#|    if _engine_report().has_input(work):
+#|        res = _engine_report().run(work)
+#|        return dict(res, report=res["html"])
 #|    return {"report": report.build(work)}
+#|
+#|
+#|# ----- engine work folder (M8, 설계도 §11.2·§11.3): 오래 걸리는 것은 job으로, 끊겨도 같은 명령으로 이어 한다
+#|def engine_code_rules(work, roots, batch=None, reset=False):
+#|    from .engine.work import coderules as EC
+#|    return EC.run(work, _list(roots), batch, bool(reset), progress=jobs.progress)
+#|
+#|
+#|def engine_report(work):
+#|    return _engine_report().run(work)
+#|
+#|
+#|def engine_review_next(work, limit=20):
+#|    return _engine_report().review_next(work, limit)
+#|
+#|
+#|def engine_review_put(work, fp, decision, by, note=""):
+#|    """사람 전용(판정 확인): 명령줄이 콘솔 확인 숫자를 받은 뒤에만 부른다. MCP 도구는 없다."""
+#|    return _engine_report().review_put(work, fp, decision, by, note)
+#|
+#|
+#|def _qwen():
+#|    from .engine.work import qwen as EQ
+#|    return EQ
+#|
+#|
+#|def engine_qwen_plan(work):
+#|    return _qwen().plan(work)
+#|
+#|
+#|def engine_qwen_status(work):
+#|    return _qwen().status(work)
+#|
+#|
+#|def engine_qwen_next(work, limit=1):
+#|    return _qwen().next_batch(work, limit)
+#|
+#|
+#|def engine_qwen_put(work, id, answer):
+#|    return _qwen().put(work, id, answer)
+#|
+#|
+#|def engine_qwen_run(work, limit=None):
+#|    return _qwen().run(work, limit, progress=jobs.progress)
 #|
 #|
 #|def status(work):
@@ -13219,6 +13277,23 @@ if __name__ == "__main__":
 #|                              "words": len(d.words)}
 #|    if out["compare"]:
 #|        out["summary"] = store.read_json(store.path(work, "summary"))
+#|    if _engine_report().has_input(work):
+#|        out["engine"] = engine_status(work)
+#|    return out
+#|
+#|
+#|def engine_status(work):
+#|    from .engine.work import layout as EL
+#|    meta = EL.read_json(EL.path(work, "code_meta")) or {}
+#|    model = EL.read_json(EL.path(work, "model")) or {}
+#|    out = {"input": True, "code": {k: meta[k] for k in ("counts", "batch", "resumed_batches") if k in meta} or None,
+#|           "report": {"summary": model.get("summary"), "reviews": {
+#|               k: (len(v) if isinstance(v, list) else v) for k, v in (model.get("reviews") or {}).items()}}
+#|           if model else None}
+#|    try:
+#|        out["qwen"] = {k: v for k, v in _qwen().status(work).items() if k in ("requests", "pending", "by_kind")}
+#|    except ValueError:
+#|        out["qwen"] = None                       # 지침 입력이 없음(코드·정렬만으로 판정하는 작업 폴더)
 #|    return out
 #|
 #|
@@ -13261,7 +13336,8 @@ if __name__ == "__main__":
 #|
 #|for _name in ("terms_import", "terms_add", "terms_alias", "terms_promote", "terms_check", "guideline_ingest",
 #|              "guideline_confirm_page", "guideline_assign", "code_db_source_put", "code_source_put", "code_scope",
-#|              "code_mark", "rules_put", "db_snapshot_put", "mcp_tools_put", "compare_run", "report_build"):
+#|              "code_mark", "rules_put", "db_snapshot_put", "mcp_tools_put", "compare_run", "report_build", "engine_report",
+#|              "engine_review_put", "engine_qwen_plan", "engine_qwen_put"):
 #|    globals()[_name] = _locked(globals()[_name])
 #@FILE rulekit/boundary.py 8cbdc3b35823417d3b2dd0974575654ff18aa427ad6f17a5ebefd617b461b25a
 #|"""System boundary: which guideline rules belong to the audited systems and which to a linked system.
@@ -13396,7 +13472,7 @@ if __name__ == "__main__":
 #|    if b == "MANUAL":
 #|        return "적용 제외(수작업)"
 #|    return None
-#@FILE rulekit/cli.py 6863299f68e5ef0ab5dc73320eaef3f5fd8e418fd16b4b07adb80bd3cc270f51
+#@FILE rulekit/cli.py fbf5525755e843159cd28b2a86b6a0d8367fb868c0026934a6e7ffd34791763a
 #|"""Command line: `python -X utf8 -m rulekit --work <작업폴더> <명령> ...` (or `py -3.14 rk.py ...` on the closed PC).
 #|
 #|Every command prints one JSON object to stdout and exits 0 when the command ran (a check that finds open
@@ -13573,6 +13649,32 @@ if __name__ == "__main__":
 #|    x.add_argument("--allow-incomplete", action="store_true",
 #|                   help="장부가 닫히지 않아도 대조(결과에 미완료와 남은 수를 표시)")
 #|    sub.add_parser("report", help="보고서 HTML")
+#|
+#|    e = sub.add_parser("engine", help="판정 엔진 작업 폴더(engine/input.json, M8)").add_subparsers(dest="cmd", required=True)
+#|    x = e.add_parser("code-rules", help="2단계 코드 규칙을 진입점 묶음마다 저장소에(끊기면 같은 명령으로 이어 함)")
+#|    x.add_argument("--root", required=True, action="append", help="색인할 때 준 소스 최상위(이름=경로, 여러 번)")
+#|    x.add_argument("--batch", type=int, help="묶음 하나의 진입점 수(기본: 입력 limits.entry_batch 또는 2000)")
+#|    x.add_argument("--reset", action="store_true", help="저장소를 비우고 처음부터")
+#|    e.add_parser("report", help="3단계 판정·보고서(엔진)")
+#|    e.add_parser("status", help="엔진 작업 폴더 상황")
+#|    x = e.add_parser("review", help="판정 사람 확인(3-10)").add_subparsers(dest="sub", required=True)
+#|    y = x.add_parser("next", help="확인 대기 판정(읽기만)")
+#|    y.add_argument("--limit", type=int, default=20)
+#|    y = x.add_parser("put", help="사람이 판정을 확인·기각·보류(콘솔에서 확인 숫자 입력)")
+#|    y.add_argument("--fp", required=True, help="판정 지문(review next의 fp)")
+#|    y.add_argument("--decision", required=True, choices=["확인", "기각", "보류"])
+#|    y.add_argument("--by", required=True, help="확인한 사람")
+#|    y.add_argument("--note", default="")
+#|    x = e.add_parser("qwen", help="1단계 판단 묻기(§11.1 방식 1·2)").add_subparsers(dest="sub", required=True)
+#|    x.add_parser("plan", help="요청 목록 만들기(같은 내용이면 같은 ID, 받은 답 유지)")
+#|    x.add_parser("status")
+#|    y = x.add_parser("next", help="방식 2: 답이 없는 요청과 지시문")
+#|    y.add_argument("--limit", type=int, default=1)
+#|    y = x.add_parser("put", help="방식 2: 답 넘기기(검사 뒤 저장)")
+#|    y.add_argument("--id", required=True)
+#|    y.add_argument("--from", dest="src", required=True, help="답 JSON 또는 모델 출력 글 파일")
+#|    y = x.add_parser("run", help="방식 1: 설정 명령(config.qwen.command)을 요청마다 자식 프로세스로")
+#|    y.add_argument("--limit", type=int)
 #|    sub.add_parser("status", help="전체 진행 상황")
 #|
 #|    j = sub.add_parser("job", help="오래 걸리는 명령을 뒤에서").add_subparsers(dest="cmd", required=True)
@@ -13582,7 +13684,8 @@ if __name__ == "__main__":
 #|    x.add_argument("id")
 #|    x.add_argument("--wait", type=float, default=0, help="최대 대기 초(100 이하 권장)")
 #|
-#|    sub.add_parser("mcp", help="MCP 서버(stdio)")
+#|    x = sub.add_parser("mcp", help="MCP 서버(stdio)")
+#|    x.add_argument("--server", help="분야 서버 하나만(rk-guide·rk-code·rk-terms·rk-db·rk-audit). 없으면 모든 도구")
 #|    x = sub.add_parser("_runjob")
 #|    x.add_argument("id")
 #|    x.add_argument("args", nargs=argparse.REMAINDER)
@@ -13605,6 +13708,30 @@ if __name__ == "__main__":
 #|    if typed != code:
 #|        return {"ok": False, "error": "확인 숫자가 다릅니다. 기록하지 않았습니다"}
 #|    return api.guideline_confirm_page(ns.work, ns.page, ns.kind, ns.reason, ns.by, ns.doc)
+#|
+#|
+#|def _person_code(prompt: str):
+#|    """사람 전용 기록: 콘솔에서 보여 준 숫자를 입력받는다. 입력이 파이프·파일(모델이 실행한 명령)이면 None."""
+#|    import secrets
+#|    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+#|        return None
+#|    code = f"{secrets.randbelow(9000) + 1000}"
+#|    print(f"{prompt} 이 숫자를 입력하세요: {code}", file=sys.stderr)
+#|    try:
+#|        typed = input().strip()
+#|    except EOFError:
+#|        typed = ""
+#|    return typed == code
+#|
+#|
+#|def _review_by_person(ns) -> dict:
+#|    """판정 확정(3-10)은 사람의 일이다(§11.2). 쪽 확인과 같은 콘솔 확인을 거친다. MCP에는 이 도구가 없다."""
+#|    ok = _person_code(f"판정 {ns.fp}을(를) '{ns.decision}'(으)로 기록하는 사람: {ns.by}. 근거를 보고 확인했으면")
+#|    if ok is None:
+#|        return {"ok": False, "error": "판정 확인은 사람이 콘솔에서 직접 입력합니다(입력이 파이프·파일이라 거절)"}
+#|    if not ok:
+#|        return {"ok": False, "error": "확인 숫자가 다릅니다. 기록하지 않았습니다"}
+#|    return api.engine_review_put(ns.work, ns.fp, ns.decision, ns.by, ns.note)
 #|
 #|
 #|def dispatch(ns) -> dict:
@@ -13662,6 +13789,21 @@ if __name__ == "__main__":
 #|        return api.compare_run(w, ns.allow_incomplete)
 #|    if g == "report":
 #|        return api.report_build(w)
+#|    if g == "engine":
+#|        if c == "code-rules":
+#|            return api.engine_code_rules(w, ns.root, ns.batch, ns.reset)
+#|        if c == "report":
+#|            return api.engine_report(w)
+#|        if c == "status":
+#|            return api.engine_status(w)
+#|        if c == "review":
+#|            if ns.sub == "next":
+#|                return api.engine_review_next(w, ns.limit)
+#|            return _review_by_person(ns)
+#|        return {"plan": lambda: api.engine_qwen_plan(w), "status": lambda: api.engine_qwen_status(w),
+#|                "next": lambda: api.engine_qwen_next(w, ns.limit),
+#|                "put": lambda: api.engine_qwen_put(w, ns.id, Path(ns.src).read_text(encoding="utf-8-sig")),
+#|                "run": lambda: api.engine_qwen_run(w, ns.limit)}[ns.sub]()
 #|    if g == "status":
 #|        return api.status(w)
 #|    if g == "job":
@@ -13684,10 +13826,16 @@ if __name__ == "__main__":
 #|
 #|    if ns.group == "mcp":
 #|        from . import mcp_server
-#|        mcp_server.serve(ns.work)
+#|        mcp_server.serve(ns.work, server=ns.server)
 #|        return 0
 #|    if ns.group == "_runjob":
 #|        args = ns.args[1:] if ns.args[:1] == ["--"] else ns.args
+#|        owner = jobs.claim(ns.work, ns.id)
+#|        if owner is not None:                   # the same command is already running: this later one stops
+#|            res = {"error": "같은 명령이 이미 실행 중이라 멈춤", "duplicate_of": owner.get("id")}
+#|            jobs.finish(ns.work, ns.id, False, res)
+#|            out(res)
+#|            return 3
 #|        try:
 #|            res = dispatch(ap.parse_args(["--work", ns.work, *args]))
 #|            jobs.finish(ns.work, ns.id, True, res)
@@ -13696,6 +13844,8 @@ if __name__ == "__main__":
 #|        except BaseException as e:  # record every failure in the job file
 #|            jobs.finish(ns.work, ns.id, False, {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]})
 #|            raise
+#|        finally:
+#|            jobs.release()
 #|    try:
 #|        res = dispatch(ns)
 #|    except (FileNotFoundError, ValueError, KeyError) as e:
@@ -19006,7 +19156,7 @@ if __name__ == "__main__":
 #|    return s
 #@FILE rulekit/engine/codepath/__init__.py f144a5f48b1d42488fed85ef1db1efd329fd54a88e658253adad1617a1eec513
 #|"""코드 쪽 규칙화(`codeside`)의 역할별 모듈. 바깥에서는 `rulekit.engine.codeside`로 쓴다."""
-#@FILE rulekit/engine/codepath/assemble.py 4c62079c2aaf2f9de40407161ce441aeb3ef3550ddd2fdc96fa53c6d450c42ec
+#@FILE rulekit/engine/codepath/assemble.py 7d5c334e3b44722af51e0adca0657ac001a45a5553234b997add4db75d4aeefa
 #|"""규칙 조립: 맥락 원자, 상태 열, 쓰기 경로·읽기, 효과 → IR 규칙(§9.7~§9.8)."""
 #|from __future__ import annotations
 #|
@@ -19016,68 +19166,134 @@ if __name__ == "__main__":
 #|from ..ir import Atom, Origin, RowBinding, canon_json, cond_from_json, cond_to_json
 #|from ..substitute import conj
 #|
+#|from . import stream
 #|from .base import DECIDE_DOMAINS, Val, _lit, _walk_preds
+#|from .stream import MemStore
 #|
 #|
 #|class AssembleMixin:
 #|    """규칙 조립: 맥락 원자, 상태 열, 쓰기 경로·읽기, 효과 → IR 규칙(§9.7~§9.8). `CodeSide`가 상속한다."""
 #|
 #|    def build(self) -> tuple[list, list, list]:
-#|        raw = []
-#|        for entry in self.entries():
-#|            self.stats["entries"] += 1
-#|            self._rx_cache = {}                              # 열쇠에 진입점이 들어 있어 다른 진입점엔 안 맞음
-#|            ctx = self.context(entry)
-#|            if ctx is None or "program" not in ctx:
-#|                self.stats["context_unknown"] += 1
-#|                self.ledger.append({"kind": "context_unknown", "entry": entry})
-#|            ctx = ctx or {}
-#|            for tr in self.trails(entry):
-#|                self.stats["trails"] += 1
-#|                self._unglossed = []
-#|                try:
-#|                    effs = self.effects(tr)
-#|                except Unsupported as x:
-#|                    self.stats["unresolved_writes"] += 1
-#|                    self.ledger.append({"kind": "unresolved_statement", "entry": entry, "stmt": tr.stmt,
-#|                                        "reason": str(x)})
-#|                    self._unresolved_paths(entry, ctx, tr)
-#|                    continue
-#|                for table, col in self._unglossed:
-#|                    self.points.add((ctx.get("program"), ctx.get("stage"), table, col))
-#|                for w in effs:
-#|                    for col, tid, v, how in w["vals"]:
-#|                        raw.append(dict(w, entry=entry, ctx=ctx, col=col, term=tid, val=v, how=how, stmt=tr.stmt,
-#|                                        approx=tr.approx, hops=tr.hops))
-#|        raw = self._contexts(raw)
-#|        self.raw = raw
-#|        state = self._state_terms(raw)
-#|        rules, seen, rule_of = [], {}, []
-#|        for r in raw:
-#|            if r["how"] != "set" and r["term"] not in state:
-#|                continue                                     # 생략·DEFAULT 열은 상태 열일 때만 효과
-#|            ids = []
-#|            for rule in self._rules(r):
-#|                k = canon_json({x: y for x, y in rule.items() if x != "id"})
-#|                if k not in seen:
-#|                    rule["id"] = f"code.{len(rules) + 1}"
-#|                    seen[k] = rule["id"]
-#|                    rules.append(rule)
-#|                ids.append(seen[k])
-#|            for rid in ids:
-#|                self._evidence(rid, r)
-#|            rule_of.append((r, ids))
-#|        paths = self._paths(raw, state) + self.extra_paths
-#|        reads = self._reads(rule_of, rules, state, paths)
-#|        return rules, paths, reads
+#|        """메모리에서 한 번에(사례·시험). 전체 규모는 `export`에 작업 폴더 저장소(`SqlStore`)를 준다."""
+#|        st = MemStore()
+#|        self.export(st)
+#|        self.ledger, self.evidence = st.ledger(), st.evidence
+#|        return st.rules, st.paths, st.reads
 #|
-#|    def _evidence(self, rid, r) -> None:
+#|    def export(self, st, *, fingerprint: str = "", progress=None) -> None:
+#|        """진입점 묶음 내보내기(§11.2·§15). 가 단계: 진입점 묶음(설정 `entry_batch`, 0 = 한 묶음)마다 효과 행과
+#|        장부·요약을 저장소에 넣는다(끝난 묶음은 건너뜀). 나 단계: 저장한 행을 순서대로 읽어 규칙·경로·읽기를 만든다.
+#|        progress(단계, 끝난 수, 전체 수)는 작업 상태·심장 박동용이다."""
+#|        ents = list(self.entries())
+#|        size = int(self.cfg.get("entry_batch") or 0) or max(1, len(ents))
+#|        chunks = [ents[i:i + size] for i in range(0, len(ents), size)] or [[]]
+#|        st.begin(len(chunks), size, fingerprint, stream.fingerprint(ents))
+#|        if st.finished():
+#|            return
+#|        for i, chunk in enumerate(chunks):
+#|            if st.done(i):
+#|                continue
+#|            self._collect_batch(st, i, chunk)
+#|            if progress:
+#|                progress("walk", i + 1, len(chunks))
+#|        self._finish(st, progress)
+#|
+#|    # ---------------------------------------------------------------- 가 단계(걷기)
+#|    def _collect_batch(self, st, i, chunk) -> None:
+#|        keep = (self.ledger, self.points, self.pending_unresolved, self.stats)
+#|        self.ledger, self.points, self.pending_unresolved = [], set(), []
+#|        self.stats = dict.fromkeys(keep[3], 0)
+#|        summ = {"progs": {}, "written": set(), "pterms": set()}
+#|        rows = []
+#|        for entry in chunk:
+#|            for r in self._collect(entry):
+#|                self._summarize(r, summ)
+#|                rows.append(r)
+#|        st.put_batch(i, rows, self.ledger, self.points, self.pending_unresolved, self.stats, summ)
+#|        self.ledger, self.points, self.pending_unresolved, self.stats = keep
+#|
+#|    def _collect(self, entry) -> list:
+#|        out = []
+#|        self.stats["entries"] += 1
+#|        self._rx_cache = {}                              # 열쇠에 진입점이 들어 있어 다른 진입점엔 안 맞음
+#|        ctx = self.context(entry)
+#|        if ctx is None or "program" not in ctx:
+#|            self.stats["context_unknown"] += 1
+#|            self.ledger.append({"kind": "context_unknown", "entry": entry})
+#|        ctx = ctx or {}
+#|        for tr in self.trails(entry):
+#|            self.stats["trails"] += 1
+#|            self._unglossed = []
+#|            try:
+#|                effs = self.effects(tr)
+#|            except Unsupported as x:
+#|                self.stats["unresolved_writes"] += 1
+#|                self.ledger.append({"kind": "unresolved_statement", "entry": entry, "stmt": tr.stmt,
+#|                                    "reason": str(x)})
+#|                self._unresolved_paths(entry, ctx, tr)
+#|                continue
+#|            for table, col in self._unglossed:
+#|                self.points.add((ctx.get("program"), ctx.get("stage"), table, col))
+#|            for w in effs:
+#|                for col, tid, v, how in w["vals"]:
+#|                    out.append(self._biz_program(dict(w, entry=entry, ctx=ctx, col=col, term=tid, val=v, how=how,
+#|                                                      stmt=tr.stmt, approx=tr.approx, hops=tr.hops)))
+#|        return out
+#|
+#|    def _summarize(self, r, summ) -> None:
+#|        """나 단계가 미리 알아야 하는 값: 사업별 쓰기 용어(맥락 원자), 결정 열·조건에 나온 용어(상태 열)."""
+#|        if r["ctx"].get("program"):
+#|            summ["progs"].setdefault(r["term"], set()).add(r["ctx"]["program"])
+#|        if self._domain(r["term"]) in DECIDE_DOMAINS:
+#|            summ["written"].add(r["term"])
+#|        for _, c in r["parts"]:
+#|            summ["pterms"].update(p.term for p in _walk_preds(c))
+#|        for c in r["conds"]:
+#|            summ["pterms"].update(p.term for p in _walk_preds(c) if p.term != r["term"])
+#|
+#|    # ---------------------------------------------------------------- 나 단계(정리)
+#|    def _finish(self, st, progress=None) -> None:
+#|        stats, points, pending, summ = st.load_a()
+#|        base = dict(self.stats)
+#|        self.stats = {k: stats.get(k, 0) for k in base}
+#|        self.points = points
+#|        self.pending_unresolved = list(pending)
+#|        state = summ.state()
+#|        st.begin_b()
+#|        keep = self.ledger
+#|        led = {k: st.sink(k) for k in ("ctx", "rules", "paths")}
+#|        cap = self.cfg.get("evidence_trails", 3)
+#|        n = 0
+#|        for r0 in st.iter_rows():
+#|            self.ledger = led["ctx"]
+#|            rows = self._ctx_expand(r0, summ.progs)
+#|            for r in rows:
+#|                self.ledger = led["rules"]
+#|                ids, fresh = [], []
+#|                if r["how"] == "set" or r["term"] in state:  # 생략·DEFAULT 열은 상태 열일 때만 효과
+#|                    for rule in self._rules(r):
+#|                        k = canon_json({x: y for x, y in rule.items() if x != "id"})
+#|                        rid, _ = st.rule_id(k, rule)
+#|                        ids.append(rid)
+#|                        fresh.append(rule)
+#|                    for rid in ids:
+#|                        st.add_evidence(rid, lambda: self._evidence(r), cap)
+#|                self.ledger = led["paths"]
+#|                if r["term"] in state:
+#|                    st.add_path(self._path(r, f"W{st.npaths() + 1}"))
+#|                self._read_groups(st, r, ids, fresh, state)
+#|            n += 1
+#|            if progress and n % 20000 == 0:
+#|                progress("assemble", n, None)
+#|        for d in self._pending_paths(state, st.npaths()) + self.extra_paths:
+#|            st.add_path(d)
+#|        self.ledger = keep
+#|        st.end_b(self.stats)
+#|
+#|    def _evidence(self, r) -> dict:
 #|        """규칙 근거(§10.5): 진입점 → 효과 경로의 걸음마다 (노드, 파일:줄, 호출 방식)과 끝 문장. 규칙마다 상한까지만
 #|        (설정 `evidence_trails`), 같은 경로는 한 번. 규칙 자체에는 넣지 않는다(규칙 바이트·중복 제거가 그대로)."""
-#|        lst = self.evidence.setdefault(rid, [])
-#|        cap = self.cfg.get("evidence_trails", 3)
-#|        if len(lst) >= cap:
-#|            return
 #|        steps = []
 #|        for h in r.get("hops") or ():
 #|            n = self.g.node(h.src) or {}
@@ -19085,39 +19301,31 @@ if __name__ == "__main__":
 #|            steps.append({"node": h.src, "via": h.via, "at": f"{where}:{h.line}" if h.line is not None else where})
 #|        n = self.g.node(r["stmt"]) or {}
 #|        where = f"{n.get('system') or ''}:{n.get('file') or ''}".strip(":")
-#|        ev = {"entry": r["entry"], "statement": r["stmt"], "statement_at": f"{where}:{n['line']}" if n.get("line") else where,
-#|              "steps": steps}
-#|        if ev not in lst:
-#|            lst.append(ev)
+#|        return {"entry": r["entry"], "statement": r["stmt"],
+#|                "statement_at": f"{where}:{n['line']}" if n.get("line") else where, "steps": steps}
 #|
 #|    # ---------------------------------------------------------------- 맥락(§9.7)
-#|    def _contexts(self, raw) -> list:
-#|        """사업 맥락이 없는 쓰기: 사업 키 값이 프로필의 사업 코드 표에 있으면 그 사업, 아니면 같은 쓰기 대상(용어)을 쓰는
-#|        다른 사업마다 맥락 원자를 붙여 그 사업의 판정에 넣는다. 같은 대상이 없으면 맥락 미상으로 둔다."""
+#|    def _biz_program(self, r) -> dict:
+#|        """사업 맥락이 없는 쓰기: 사업 키 값이 프로필의 사업 코드 표에 있으면 그 사업(행 하나만 보고 정함)."""
+#|        if "program" in r["ctx"]:
+#|            return r
 #|        biz_prog = self.profile.get("business_programs") or {}
-#|        for r in raw:
-#|            if "program" in r["ctx"]:
-#|                continue
-#|            for t in self.biz_terms:
-#|                v = r["keys"].get(t)
-#|                if v and len(v) == 1 and str(v[0]) in biz_prog:
-#|                    r["ctx"] = dict(r["ctx"], program=biz_prog[str(v[0])])
-#|        progs: dict = {}
-#|        for r in raw:
-#|            if r["ctx"].get("program"):
-#|                progs.setdefault(r["term"], set()).add(r["ctx"]["program"])
-#|        out = []
-#|        for r in raw:
-#|            ps = progs.get(r["term"]) if "program" not in r["ctx"] else None
-#|            if not ps:
-#|                out.append(r)
-#|                continue
-#|            atom = self._ctx_atom(r)
-#|            self.ledger.append({"kind": "context_atom", "entry": r["entry"], "stmt": r["stmt"], "text": atom.text,
-#|                                "programs": sorted(ps)})
-#|            for prog in sorted(ps):
-#|                out.append(dict(r, ctx=dict(r["ctx"], program=prog), conds=list(r["conds"]) + [atom]))
-#|        return out
+#|        for t in self.biz_terms:
+#|            v = r["keys"].get(t)
+#|            if v and len(v) == 1 and str(v[0]) in biz_prog:
+#|                r["ctx"] = dict(r["ctx"], program=biz_prog[str(v[0])])
+#|        return r
+#|
+#|    def _ctx_expand(self, r, progs) -> list:
+#|        """그래도 사업이 없으면 같은 쓰기 대상(용어)을 쓰는 다른 사업마다 맥락 원자를 붙여 그 사업의 판정에 넣는다.
+#|        같은 대상이 없으면 맥락 미상으로 둔다(progs: 전체 행의 용어 → 사업, 가 단계 요약)."""
+#|        ps = progs.get(r["term"]) if "program" not in r["ctx"] else None
+#|        if not ps:
+#|            return [r]
+#|        atom = self._ctx_atom(r)
+#|        self.ledger.append({"kind": "context_atom", "entry": r["entry"], "stmt": r["stmt"], "text": atom.text,
+#|                            "programs": sorted(ps)})
+#|        return [dict(r, ctx=dict(r["ctx"], program=prog), conds=list(r["conds"]) + [atom]) for prog in sorted(ps)]
 #|
 #|    def _ctx_atom(self, r) -> Atom:
 #|        for t in sorted(self.biz_terms):
@@ -19128,22 +19336,7 @@ if __name__ == "__main__":
 #|        return Atom("context", f"맥락 미상: {r['entry']}", Origin(f"entry:{r['entry']}", RowBinding("self")),
 #|                    side="code")
 #|
-#|    # ---------------------------------------------------------------- 상태 열·쓰기 경로·읽기(§9.7)
-#|    def _state_terms(self, raw) -> set:
-#|        """상태 열: 어떤 경로가 쓰고, 다른 효과의 조건(또는 자기 쓰기의 원래 상태 조건)이 읽는 용어."""
-#|        written = {r["term"] for r in raw if self._domain(r["term"]) in DECIDE_DOMAINS}   # 상태 열은 코드·참거짓 열
-#|        out = set()
-#|        for r in raw:
-#|            for tid, c in r["parts"]:
-#|                for p in _walk_preds(c):
-#|                    if p.term in written:
-#|                        out.add(p.term)
-#|            for c in r["conds"]:
-#|                for p in _walk_preds(c):
-#|                    if p.term in written and p.term != r["term"]:
-#|                        out.add(p.term)
-#|        return out
-#|
+#|    # ---------------------------------------------------------------- 쓰기 경로·읽기(§9.7)
 #|    def _unresolved_paths(self, entry, ctx, tr):
 #|        """해석하지 못한 쓰기 문장: 문장에 나오는 상태 후보 열마다 미해석 쓰기 경로(값 미상)로 남긴다."""
 #|        try:
@@ -19178,92 +19371,76 @@ if __name__ == "__main__":
 #|            vals = v if vals is None else [x for x in vals if x in v]
 #|        return vals
 #|
-#|    def _paths(self, raw, state) -> list:
-#|        out = []
-#|        for r in raw:
-#|            tid = r["term"]
-#|            if tid not in state:
-#|                continue
-#|            v = r["val"]
-#|            pid = f"W{len(out) + 1}"
-#|            own = [c for t, c in r["parts"] if t == tid]
-#|            rest = [c for t, c in r["parts"] if t != tid]
-#|            cond, _ = self._split_premises(conj(*r["conds"], *rest))
-#|            d = {"id": pid, "column": r["col"], "cond": cond_to_json(cond), "context": dict(r["ctx"]),
-#|                 "resolved": not r["approx"]}
-#|            if v.kind == "lit":
-#|                d["values"], d["via"] = [v.value], ("default" if r["how"] == "default" else "const")
-#|            elif v.kind == "choice":
-#|                d["values"], d["via"] = list(v.items), "choice"
-#|                d["value_origin"] = {"source": v.origin, "row": {"role": "self", "select": []}}
+#|    def _path(self, r, pid) -> dict:
+#|        """상태 열 쓰기 행 → 쓰기 경로."""
+#|        tid = r["term"]
+#|        v = r["val"]
+#|        own = [c for t, c in r["parts"] if t == tid]
+#|        rest = [c for t, c in r["parts"] if t != tid]
+#|        cond, _ = self._split_premises(conj(*r["conds"], *rest))
+#|        d = {"id": pid, "column": r["col"], "cond": cond_to_json(cond), "context": dict(r["ctx"]),
+#|             "resolved": not r["approx"]}
+#|        if v.kind == "lit":
+#|            d["values"], d["via"] = [v.value], ("default" if r["how"] == "default" else "const")
+#|        elif v.kind == "choice":
+#|            d["values"], d["via"] = list(v.items), "choice"
+#|            d["value_origin"] = {"source": v.origin, "row": {"role": "self", "select": []}}
+#|        else:
+#|            d["values"], d["via"] = None, "expr"
+#|        if own:
+#|            ss = self._src_state(tid, conj(*own))
+#|            if ss is None:
+#|                d["resolved"] = False
+#|                self.ledger.append({"kind": "unresolved_source_state", "path": pid, "stmt": r["stmt"]})
 #|            else:
-#|                d["values"], d["via"] = None, "expr"
-#|            if own:
-#|                ss = self._src_state(tid, conj(*own))
-#|                if ss is None:
-#|                    d["resolved"] = False
-#|                    self.ledger.append({"kind": "unresolved_source_state", "path": pid, "stmt": r["stmt"]})
-#|                else:
-#|                    d["source_state"] = ss
-#|            if r["keys"]:
-#|                d["keys"] = r["keys"]
-#|            if r["key_origins"]:
-#|                d["key_origins"] = {k: {x: y for x, y in o.items() if x != "text"} for k, o in r["key_origins"].items()}
-#|            d["current"] = r["current"]
-#|            if r["current_filter"] is not None:
-#|                d["current_filter"] = cond_to_json(r["current_filter"])
-#|            if r["kind"] == "insert":
-#|                d["inserts"] = True
-#|            d["effect"] = {"term": tid, "values": d["values"]}
-#|            d["sites"] = [r["stmt"]]
-#|            r["path"] = pid
-#|            out.append(d)
+#|                d["source_state"] = ss
+#|        if r["keys"]:
+#|            d["keys"] = r["keys"]
+#|        if r["key_origins"]:
+#|            d["key_origins"] = {k: {x: y for x, y in o.items() if x != "text"} for k, o in r["key_origins"].items()}
+#|        d["current"] = r["current"]
+#|        if r["current_filter"] is not None:
+#|            d["current_filter"] = cond_to_json(r["current_filter"])
+#|        if r["kind"] == "insert":
+#|            d["inserts"] = True
+#|        d["effect"] = {"term": tid, "values": d["values"]}
+#|        d["sites"] = [r["stmt"]]
+#|        r["path"] = pid
+#|        return d
+#|
+#|    def _pending_paths(self, state, n) -> list:
+#|        """해석하지 못한 쓰기 문장의 상태 열 → 값 미상 쓰기 경로(쓰기 경로 번호 n 다음부터)."""
+#|        out = []
 #|        for tid, col, entry, ctx, stmt in self.pending_unresolved:
 #|            if tid in state:
-#|                out.append({"id": f"W{len(out) + 1}", "column": col, "values": None, "via": "expr", "cond": True,
+#|                out.append({"id": f"W{n + len(out) + 1}", "column": col, "values": None, "via": "expr", "cond": True,
 #|                            "context": dict(ctx), "resolved": False, "current": "none", "sites": [stmt],
 #|                            "effect": {"term": tid, "values": None}})
 #|        return out
 #|
-#|    def _reads(self, rule_of, rules, state, paths) -> list:
-#|        """상태 술어를 조건에 둔 규칙 → 읽기(같은 술어·키·현재 행·자기 경로끼리 묶음)."""
-#|        by_id = {r["id"]: r for r in rules}
-#|        groups = {}
-#|        for r, ids in rule_of:
-#|            for rid in ids:
-#|                rule = by_id[rid]
-#|                for p in _walk_preds(cond_from_json(rule["when"])):
-#|                    if p.term not in state:
-#|                        continue
-#|                    meta = (r.get("read_meta") or {}).get(canon_json(cond_to_json(p)))
-#|                    if meta is not None:                     # 다른 테이블의 EXISTS 읽기(§9.6)
-#|                        of_path, keys, cur, mode, table = None, meta["keys"] or None, None, meta["mode"], meta["table"]
-#|                    else:
-#|                        of_path = r.get("path") if p.term == r["term"] else None
-#|                        keys = r["keys"] or None
-#|                        cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
-#|                        mode, table = "row", r["table"]
-#|                    k = canon_json([cond_to_json(p), keys, cur, of_path, mode])
-#|                    g = groups.setdefault(k, {"pred": p, "keys": keys, "current": cur, "of_path": of_path, "mode": mode,
-#|                                              "column": self._col_of(p.term, table), "rules": set()})
-#|                    g["rules"].add(rid)                      # 집합: 큰 묶음에서 목록 검사가 제곱 시간이 됨
-#|        out = []
-#|        for i, (_, g) in enumerate(sorted(groups.items()), 1):
-#|            p = g["pred"]
-#|            d = {"id": f"R{i}", "column": g["column"], "op": p.op, "term": p.term, "pred": cond_to_json(p),
-#|                 "rules": sorted(g["rules"])}
-#|            if p.value is not None:
-#|                d["value"] = list(p.value) if isinstance(p.value, tuple) else p.value
-#|            if g["keys"]:
-#|                d["keys"] = g["keys"]
-#|            if g["current"] is not None:
-#|                d["current"] = g["current"]
-#|            if g["of_path"]:
-#|                d["of_path"] = g["of_path"]
-#|            if g["mode"] != "row":
-#|                d["mode"], d["members"] = g["mode"], False
-#|            out.append(d)
-#|        return out
+#|    def _read_groups(self, st, r, ids, rules, state) -> None:
+#|        """상태 술어를 조건에 둔 규칙 → 읽기 묶음(같은 술어·키·현재 행·자기 경로끼리, 저장소의 묶음 표)."""
+#|        for rid, rule in zip(ids, rules):
+#|            for p in _walk_preds(cond_from_json(rule["when"])):
+#|                if p.term not in state:
+#|                    continue
+#|                meta = (r.get("read_meta") or {}).get(canon_json(cond_to_json(p)))
+#|                if meta is not None:                     # 다른 테이블의 EXISTS 읽기(§9.6)
+#|                    of_path, keys, cur, mode, table = None, meta["keys"] or None, None, meta["mode"], meta["table"]
+#|                else:
+#|                    of_path = r.get("path") if p.term == r["term"] else None
+#|                    keys = r["keys"] or None
+#|                    cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
+#|                    mode, table = "row", r["table"]
+#|                k = canon_json([cond_to_json(p), keys, cur, of_path, mode])
+#|
+#|                def make(p=p, keys=keys, cur=cur, of_path=of_path, mode=mode, table=table):
+#|                    g = {"column": self._col_of(p.term, table), "op": p.op, "term": p.term, "pred": cond_to_json(p),
+#|                         "keys": keys, "current": cur, "of_path": of_path, "mode": mode}
+#|                    if p.value is not None:
+#|                        g["value"] = list(p.value) if isinstance(p.value, tuple) else p.value
+#|                    return g
+#|                st.group(k, make, rid)
 #|
 #|    def _col_of(self, tid, table):
 #|        spec = self.tables.get(table) or {}
@@ -20683,6 +20860,406 @@ if __name__ == "__main__":
 #|        if ok:
 #|            return _lit(v)
 #|        return Val("unknown", reason=f"SQL 식 값 {t}")
+#@FILE rulekit/engine/codepath/stream.py 1c05dd94d1798dc636ae0c28d345158fc7fce1e4543987443bfcc3e4503b7516
+#|"""코드 쪽 규칙화의 진입점 묶음 내보내기와 이어 하기(설계도 §11.2·§15, M8).
+#|
+#|규칙화는 두 단계다.
+#|
+#|- 가 단계(걷기): 진입점을 묶음(설정 `entry_batch`)으로 나눠 경로를 걷고 효과 행(raw)을 만든다. 묶음이 끝날 때마다
+#|  행·장부·효과 지점·통계·요약(사업별 용어, 결정 열, 조건에 나온 용어)을 한 트랜잭션으로 저장한다. 중단되면 끝난 묶음을
+#|  건너뛰고 다음 묶음부터 이어 한다. 진입점은 서로 독립이고 캐시는 다시 만들 수 있는 값뿐이라 이어 한 결과가 같다.
+#|- 나 단계(정리): 저장한 행을 순서대로 읽어 맥락 원자·규칙(중복 제거 표)·쓰기 경로·읽기 묶음·근거를 만든다. 중간에
+#|  멈추면 나 단계만 처음부터 다시 한다(가 단계의 몇 분의 일).
+#|
+#|저장소는 둘이다. `MemStore`는 메모리(사례·시험, 기존 `build()`와 같은 결과), `SqlStore`는 작업 폴더의 sqlite
+#|파일이다(전체 규모: 메모리에는 묶음 하나와 요약만 든다). 두 저장소의 산출물은 같다(`tests/test_code_stream.py`).
+#|
+#|행은 조건 객체(IR 자료형)를 담으므로 pickle로 저장한다. 읽을 때는 이 엔진의 자료형(dataclass)과 몇 가지 내장 형식만
+#|허용하는 제한 해제기를 쓴다(작업 폴더 파일이 바뀌어 임의 코드가 실행되는 일을 막음).
+#|"""
+#|from __future__ import annotations
+#|
+#|import dataclasses
+#|import hashlib
+#|import importlib
+#|import io
+#|import json
+#|import pickle
+#|import sqlite3
+#|from pathlib import Path
+#|
+#|from .base import CodeError
+#|
+#|STORE_FORMAT = "code-stream-1"
+#|_BUILTINS = {"set", "frozenset", "tuple", "list", "dict", "bytes", "bytearray", "complex"}
+#|
+#|
+#|class _SafeUnpickler(pickle.Unpickler):
+#|    def find_class(self, module, name):
+#|        if module == "builtins" and name in _BUILTINS:
+#|            return getattr(__import__("builtins"), name)
+#|        if (module, name) == ("decimal", "Decimal"):
+#|            import decimal
+#|            return decimal.Decimal
+#|        if module.startswith("rulekit.engine."):
+#|            obj = getattr(importlib.import_module(module), name, None)
+#|            if isinstance(obj, type) and (dataclasses.is_dataclass(obj) or name == "_Bottom"):
+#|                return obj
+#|        raise CodeError(f"저장 행에 허용하지 않는 형식: {module}.{name}")
+#|
+#|
+#|def dumps(obj) -> bytes:
+#|    return pickle.dumps(obj, protocol=5)
+#|
+#|
+#|def loads(b: bytes):
+#|    return _SafeUnpickler(io.BytesIO(b)).load()
+#|
+#|
+#|def fingerprint(*parts) -> str:
+#|    """입력 지문: 설정·프로필·용어집·테이블 명세·그래프 파일 같은 값을 넣는다(바뀌면 이어 하지 않음)."""
+#|    h = hashlib.sha256()
+#|    for p in parts:
+#|        h.update(json.dumps(p, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8"))
+#|        h.update(b"\0")
+#|    return h.hexdigest()
+#|
+#|
+#|class _Summary:
+#|    """가 단계 요약: 나 단계가 전체를 보기 전에 알아야 하는 값(사업별 용어, 결정 열, 조건에 나온 용어)."""
+#|
+#|    def __init__(self):
+#|        self.progs: dict = {}
+#|        self.written: set = set()
+#|        self.pterms: set = set()
+#|
+#|    def merge(self, d: dict):
+#|        for t, ps in d["progs"].items():
+#|            self.progs.setdefault(t, set()).update(ps)
+#|        self.written |= d["written"]
+#|        self.pterms |= d["pterms"]
+#|
+#|    def state(self) -> set:
+#|        return self.pterms & self.written
+#|
+#|
+#|class MemStore:
+#|    """메모리 저장소(이어 하기 없음). 산출물은 목록 그대로 `rules`·`paths`·`reads`·`ledger`·`evidence`."""
+#|
+#|    resumable = False
+#|
+#|    def __init__(self):
+#|        self.rows, self.ledger_a, self.points, self.pending, self.stats_a = [], [], set(), [], {}
+#|        self.summary = _Summary()
+#|        self.rules, self.paths, self.evidence = [], [], {}
+#|        self._seen, self._groups = {}, {}
+#|        self.led = {"ctx": [], "rules": [], "paths": []}
+#|        self.reads: list = []
+#|
+#|    # 가 단계
+#|    def begin(self, nbatches, size, fp, entries_fp) -> None:
+#|        pass
+#|
+#|    def done(self, i) -> bool:
+#|        return False
+#|
+#|    def finished(self) -> bool:
+#|        return False
+#|
+#|    def put_batch(self, i, rows, ledger, points, pending, stats, summary) -> None:
+#|        self.rows.extend(rows)
+#|        self.ledger_a.extend(ledger)
+#|        self.points |= points
+#|        self.pending.extend(pending)
+#|        for k, v in stats.items():
+#|            self.stats_a[k] = self.stats_a.get(k, 0) + v
+#|        self.summary.merge(summary)
+#|
+#|    def load_a(self) -> tuple:
+#|        return self.stats_a, self.points, self.pending, self.summary
+#|
+#|    # 나 단계
+#|    def begin_b(self) -> None:
+#|        pass
+#|
+#|    def iter_rows(self):
+#|        return iter(self.rows)
+#|
+#|    def sink(self, phase):
+#|        return self.led[phase]
+#|
+#|    def rule_id(self, key, rule) -> tuple[str, bool]:
+#|        rid = self._seen.get(key)
+#|        if rid is not None:
+#|            return rid, False
+#|        rid = f"code.{len(self.rules) + 1}"
+#|        rule["id"] = rid
+#|        self._seen[key] = rid
+#|        self.rules.append(rule)
+#|        return rid, True
+#|
+#|    def add_evidence(self, rid, make, cap) -> None:
+#|        lst = self.evidence.setdefault(rid, [])
+#|        if len(lst) < cap:
+#|            ev = make()
+#|            if ev not in lst:
+#|                lst.append(ev)
+#|
+#|    def npaths(self) -> int:
+#|        return len(self.paths)
+#|
+#|    def add_path(self, d) -> None:
+#|        self.paths.append(d)
+#|
+#|    def group(self, key, make, rid) -> None:
+#|        g = self._groups.get(key)
+#|        if g is None:
+#|            g = self._groups[key] = dict(make(), rules=set())
+#|        g["rules"].add(rid)
+#|
+#|    def end_b(self, stats) -> None:
+#|        self.reads = [_read(i, g, sorted(g["rules"])) for i, (_, g) in enumerate(sorted(self._groups.items()), 1)]
+#|        self.stats = stats
+#|
+#|    def ledger(self) -> list:
+#|        return self.ledger_a + self.led["ctx"] + self.led["rules"] + self.led["paths"]
+#|
+#|
+#|def _read(i, g, rules) -> dict:
+#|    """읽기 묶음 → 읽기 레코드(키 순서는 기존 `_reads`와 같다)."""
+#|    d = {"id": f"R{i}", "column": g["column"], "op": g["op"], "term": g["term"], "pred": g["pred"], "rules": rules}
+#|    if "value" in g:
+#|        d["value"] = g["value"]
+#|    if g.get("keys"):
+#|        d["keys"] = g["keys"]
+#|    if g.get("current") is not None:
+#|        d["current"] = g["current"]
+#|    if g.get("of_path"):
+#|        d["of_path"] = g["of_path"]
+#|    if g["mode"] != "row":
+#|        d["mode"], d["members"] = g["mode"], False
+#|    return d
+#|
+#|
+#|_SCHEMA = """
+#|CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+#|CREATE TABLE IF NOT EXISTS batches(i INTEGER PRIMARY KEY, summary BLOB);
+#|CREATE TABLE IF NOT EXISTS rows(i INTEGER, seq INTEGER, blob BLOB, PRIMARY KEY(i, seq)) WITHOUT ROWID;
+#|CREATE TABLE IF NOT EXISTS rules(n INTEGER PRIMARY KEY, key TEXT UNIQUE, data BLOB);
+#|CREATE TABLE IF NOT EXISTS paths(n INTEGER PRIMARY KEY, data BLOB);
+#|CREATE TABLE IF NOT EXISTS groups(gid INTEGER PRIMARY KEY, key TEXT UNIQUE, data BLOB);
+#|CREATE TABLE IF NOT EXISTS group_rules(gid INTEGER, rid TEXT, PRIMARY KEY(gid, rid)) WITHOUT ROWID;
+#|CREATE TABLE IF NOT EXISTS evidence(rid INTEGER, n INTEGER, data BLOB, PRIMARY KEY(rid, n)) WITHOUT ROWID;
+#|CREATE TABLE IF NOT EXISTS ledger(phase INTEGER, seq INTEGER, data BLOB, PRIMARY KEY(phase, seq)) WITHOUT ROWID;
+#|"""
+#|_PHASES = {"ctx": 1, "rules": 2, "paths": 3}
+#|_B_TABLES = ("rules", "paths", "groups", "group_rules", "evidence", "ledger")
+#|
+#|
+#|class _Sink:
+#|    """나 단계 장부: 모아 두었다가 일정 수마다 저장소에 쓴다(순서 유지)."""
+#|
+#|    def __init__(self, con, phase):
+#|        self.con, self.phase, self.buf, self.n = con, phase, [], 0
+#|
+#|    def append(self, item):
+#|        self.buf.append(item)
+#|        if len(self.buf) >= 5000:
+#|            self.flush()
+#|
+#|    def flush(self):
+#|        self.con.executemany("INSERT INTO ledger VALUES(?,?,?)",
+#|                             [(self.phase, self.n + k, dumps(x)) for k, x in enumerate(self.buf)])
+#|        self.n += len(self.buf)
+#|        self.buf = []
+#|
+#|
+#|class SqlStore:
+#|    """작업 폴더의 sqlite 저장소. 같은 지문·묶음 크기로 다시 열면 끝난 가 단계 묶음과 끝난 나 단계를 건너뛴다."""
+#|
+#|    resumable = True
+#|
+#|    def __init__(self, path):
+#|        self.path = Path(path)
+#|        self.path.parent.mkdir(parents=True, exist_ok=True)
+#|        self.con = sqlite3.connect(self.path, isolation_level=None)
+#|        self.con.execute("PRAGMA journal_mode=WAL")
+#|        self.con.execute("PRAGMA synchronous=NORMAL")
+#|        self.con.executescript(_SCHEMA)
+#|        self._sinks: dict = {}
+#|        self._group_lru: dict = {}
+#|        self.stats: dict = {}
+#|
+#|    def close(self):
+#|        self.con.close()
+#|
+#|    def _meta(self, k, default=None):
+#|        r = self.con.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+#|        return json.loads(r[0]) if r else default
+#|
+#|    def _set(self, k, v):
+#|        self.con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, json.dumps(v, ensure_ascii=False)))
+#|
+#|    # 가 단계
+#|    def begin(self, nbatches, size, fp, entries_fp) -> None:
+#|        want = {"format": STORE_FORMAT, "fingerprint": fp, "entries": entries_fp, "batch": size, "nbatches": nbatches}
+#|        have = {k: self._meta(k) for k in want}
+#|        if any(v is not None for v in have.values()) and have != want:
+#|            diff = sorted(k for k in want if have[k] != want[k])
+#|            raise CodeError(f"저장소의 이전 실행과 입력·설정이 다름({', '.join(diff)}): 새 폴더에서 다시 시작하거나 reset")
+#|        self.con.execute("BEGIN")
+#|        for k, v in want.items():
+#|            self._set(k, v)
+#|        self.con.execute("COMMIT")
+#|
+#|    def reset(self) -> None:
+#|        self.con.execute("BEGIN")
+#|        for t in ("meta", "batches", "rows") + _B_TABLES:
+#|            self.con.execute(f"DELETE FROM {t}")
+#|        self.con.execute("COMMIT")
+#|
+#|    def done(self, i) -> bool:
+#|        return self.con.execute("SELECT 1 FROM batches WHERE i=?", (i,)).fetchone() is not None
+#|
+#|    def done_count(self) -> int:
+#|        return self.con.execute("SELECT count(*) FROM batches").fetchone()[0]
+#|
+#|    def finished(self) -> bool:
+#|        return bool(self._meta("b_done"))
+#|
+#|    def put_batch(self, i, rows, ledger, points, pending, stats, summary) -> None:
+#|        self.con.execute("BEGIN")
+#|        self.con.execute("DELETE FROM rows WHERE i=?", (i,))
+#|        self.con.executemany("INSERT INTO rows VALUES(?,?,?)", [(i, k, dumps(r)) for k, r in enumerate(rows)])
+#|        blob = dumps({"ledger": ledger, "points": points, "pending": pending, "stats": stats, "summary": summary})
+#|        self.con.execute("INSERT OR REPLACE INTO batches VALUES(?,?)", (i, blob))
+#|        self.con.execute("COMMIT")
+#|
+#|    def _batches(self):
+#|        for (blob,) in self.con.execute("SELECT summary FROM batches ORDER BY i"):
+#|            yield loads(blob)
+#|
+#|    def load_a(self) -> tuple:
+#|        stats, points, pending, summ = {}, set(), [], _Summary()
+#|        for b in self._batches():
+#|            for k, v in b["stats"].items():
+#|                stats[k] = stats.get(k, 0) + v
+#|            points |= b["points"]
+#|            pending.extend(b["pending"])
+#|            summ.merge(b["summary"])
+#|        return stats, points, pending, summ
+#|
+#|    # 나 단계
+#|    def begin_b(self) -> None:
+#|        self.con.execute("BEGIN")
+#|        for t in _B_TABLES:
+#|            self.con.execute(f"DELETE FROM {t}")
+#|        self._set("b_done", False)
+#|        self.con.execute("COMMIT")
+#|        self.con.execute("BEGIN")
+#|        self._nrules = self._npaths = 0
+#|        self._sinks = {}
+#|
+#|    def iter_rows(self):
+#|        cur = self.con.cursor()
+#|        cur.execute("SELECT blob FROM rows ORDER BY i, seq")
+#|        for (blob,) in cur:
+#|            yield loads(blob)
+#|
+#|    def sink(self, phase):
+#|        if phase not in self._sinks:
+#|            self._sinks[phase] = _Sink(self.con, _PHASES[phase])
+#|        return self._sinks[phase]
+#|
+#|    def rule_id(self, key, rule) -> tuple[str, bool]:
+#|        r = self.con.execute("SELECT n FROM rules WHERE key=?", (key,)).fetchone()
+#|        if r is not None:
+#|            return f"code.{r[0]}", False
+#|        self._nrules += 1
+#|        rule["id"] = f"code.{self._nrules}"
+#|        self.con.execute("INSERT INTO rules VALUES(?,?,?)", (self._nrules, key, dumps(rule)))
+#|        return rule["id"], True
+#|
+#|    def add_evidence(self, rid, make, cap) -> None:
+#|        n = int(rid.split(".", 1)[1])
+#|        have = [loads(j) for (j,) in self.con.execute("SELECT data FROM evidence WHERE rid=? ORDER BY n", (n,))]
+#|        if len(have) >= cap:
+#|            return
+#|        ev = make()
+#|        if ev not in have:
+#|            self.con.execute("INSERT INTO evidence VALUES(?,?,?)", (n, len(have), dumps(ev)))
+#|
+#|    def npaths(self) -> int:
+#|        return self._npaths
+#|
+#|    def add_path(self, d) -> None:
+#|        self._npaths += 1
+#|        self.con.execute("INSERT INTO paths VALUES(?,?)", (self._npaths, dumps(d)))
+#|
+#|    def group(self, key, make, rid) -> None:
+#|        gid = self._group_lru.get(key)
+#|        if gid is None:
+#|            r = self.con.execute("SELECT gid FROM groups WHERE key=?", (key,)).fetchone()
+#|            if r is None:
+#|                cur = self.con.execute("INSERT INTO groups(key, data) VALUES(?,?)",
+#|                                       (key, dumps(make())))
+#|                gid = cur.lastrowid
+#|            else:
+#|                gid = r[0]
+#|            if len(self._group_lru) > 20000:
+#|                self._group_lru.clear()
+#|            self._group_lru[key] = gid
+#|        self.con.execute("INSERT OR IGNORE INTO group_rules VALUES(?,?)", (gid, rid))
+#|
+#|    def end_b(self, stats) -> None:
+#|        for s in self._sinks.values():
+#|            s.flush()
+#|        self._set("stats", stats)
+#|        self._set("b_done", True)
+#|        self.con.execute("COMMIT")
+#|
+#|    # 산출물(나 단계가 끝난 뒤)
+#|    def iter_rules(self):
+#|        for (j,) in self.con.execute("SELECT data FROM rules ORDER BY n"):
+#|            yield loads(j)
+#|
+#|    def iter_paths(self):
+#|        for (j,) in self.con.execute("SELECT data FROM paths ORDER BY n"):
+#|            yield loads(j)
+#|
+#|    def iter_reads(self):
+#|        cur = self.con.cursor()
+#|        cur.execute("SELECT gid, data FROM groups ORDER BY key")
+#|        for i, (gid, j) in enumerate(cur, 1):
+#|            rules = [r for (r,) in self.con.execute("SELECT rid FROM group_rules WHERE gid=? ORDER BY rid", (gid,))]
+#|            yield _read(i, loads(j), rules)
+#|
+#|    def iter_ledger(self):
+#|        for b in self._batches():
+#|            yield from b["ledger"]
+#|        for (j,) in self.con.execute("SELECT data FROM ledger ORDER BY phase, seq"):
+#|            yield loads(j)
+#|
+#|    def iter_evidence(self):
+#|        """(규칙 ID, 근거 목록), 규칙 번호 순."""
+#|        cur, lst = None, []
+#|        for n, j in self.con.execute("SELECT rid, data FROM evidence ORDER BY rid, n"):
+#|            if n != cur and cur is not None:
+#|                yield f"code.{cur}", lst
+#|                lst = []
+#|            cur = n
+#|            lst.append(loads(j))
+#|        if cur is not None:
+#|            yield f"code.{cur}", lst
+#|
+#|    def final_stats(self) -> dict:
+#|        return self._meta("stats") or {}
+#|
+#|    def points(self) -> set:
+#|        return self.load_a()[1]
+#|
+#|
+#|__all__ = ["MemStore", "SqlStore", "STORE_FORMAT", "fingerprint", "dumps", "loads"]
 #@FILE rulekit/engine/codepath/values.py 74f8f2fff53d87d9aac9a1d53807e61c45aa22cee95ee683ed56bf21896f1fac
 #|"""값 흐름: `#{키}` → Map.put → 호출 인자 → 화면 요청 열, 자바 식 값과 형식(§9.5)."""
 #|from __future__ import annotations
@@ -21007,7 +21584,7 @@ if __name__ == "__main__":
 #|                    if _local(c.tag) in _lower(ui.get("data_column_tags") or ["column"]):
 #|                        cols.add(c.get(ui.get("data_column_name_attr", "name")))
 #|        return cols
-#@FILE rulekit/engine/codeside.py 3147b1f85d1d7a993eb35d8729b696317b0a44da7d4255f89fa4cf8a9b921756
+#@FILE rulekit/engine/codeside.py 4f4e40ec9b378836f426e281edb65c4141c93fbb03d8be5456d77ee7c23e4f01
 #|"""2단계 코드 쪽 규칙화(설계도 §9.5~§9.8, M4): 연결 그래프(link-1) 위에서 진입점마다 효과 지점까지의 경로를 따라가
 #|경로 조건과 효과를 IR 규칙으로 만든다.
 #|
@@ -21083,9 +21660,10 @@ if __name__ == "__main__":
 #|                      "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
 #|
 #|
-#|def _platform(case_profile: dict) -> dict:
+#|def _platform(case_profile: dict, work=None) -> dict:
+#|    """플랫폼 설정(작업 폴더가 있으면 그 profiles/*.json까지, 색인·연결과 같게) 위에 입력 프로필의 같은 열쇠를 덮는다."""
 #|    from .. import platform as P
-#|    prof = P.load()
+#|    prof = P.load(work)
 #|    for k, v in (case_profile or {}).items():
 #|        if k in prof and isinstance(v, dict):
 #|            prof[k] = dict(prof[k]) | v
@@ -21093,14 +21671,17 @@ if __name__ == "__main__":
 #|
 #|
 #|def build(data: dict) -> tuple[dict, dict]:
-#|    """code-1 입력 → (IR 묶음, 측정·장부). 지침 쪽은 IR 규칙 그대로(지침 층은 M6)."""
-#|    from .. import facts as F, linker as L
+#|    """code-1 입력 → (IR 묶음, 측정·장부). 지침 쪽은 IR 규칙 그대로(지침 층은 M6).
+#|    `code` 대신 `store`(작업 폴더의 코드 규칙 저장소 경로, `export`가 끝난 것)를 주면 저장한 산출물로 묶음을 만든다."""
 #|    if data.get("format") != FORMAT:
 #|        raise CodeError(f"형식이 {FORMAT}이 아님")
 #|    gloss = Glossary(data["glossary"])
+#|    if data.get("store"):
+#|        return bundle_of(data, gloss, *from_store(data["store"]))
 #|    profile = data.get("profile") or {}
 #|    plat = _platform(profile)
 #|    roots = data["code"]["roots"] if "roots" in data["code"] else {"": data["code"]["files"]}
+#|    from .. import facts as F, linker as L
 #|    with tempfile.TemporaryDirectory() as td:
 #|        td = Path(td)
 #|        args, files = [], {}
@@ -21120,6 +21701,28 @@ if __name__ == "__main__":
 #|            crules, paths, reads = cs.build()
 #|        finally:
 #|            g.close()
+#|    meta = {"code": cs.stats, "ledger": cs.ledger, "points": cs.points, "evidence": cs.evidence}
+#|    return bundle_of(data, gloss, crules, paths, reads, meta)
+#|
+#|
+#|def from_store(path) -> tuple:
+#|    """작업 폴더 저장소(`SqlStore`, 나 단계까지 끝난 것) → (규칙, 경로, 읽기, 측정·장부)."""
+#|    from .codepath.stream import SqlStore
+#|    st = SqlStore(path)
+#|    try:
+#|        if not st.finished():
+#|            raise CodeError(f"코드 규칙 저장소가 끝나지 않음: {path}(코드 규칙 작업을 먼저 끝까지 돌림)")
+#|        out = (list(st.iter_rules()), list(st.iter_paths()), list(st.iter_reads()),
+#|               {"code": st.final_stats(), "ledger": list(st.iter_ledger()), "points": st.points(),
+#|                "evidence": dict(st.iter_evidence())})
+#|    finally:
+#|        st.close()
+#|    return out
+#|
+#|
+#|def bundle_of(data: dict, gloss: Glossary, crules, paths, reads, meta) -> tuple[dict, dict]:
+#|    """코드 규칙·경로·읽기 + 지침 규칙·정렬 → IR 묶음(`ir-case-1`)과 측정·장부."""
+#|    profile = data.get("profile") or {}
 #|    grules = [dict(r, side="guide", id=r.get("id") or f"guide.{i}") for i, r in enumerate(data.get("guide") or (), 1)]
 #|    pairs = []
 #|    for a in data.get("alignment") or ():
@@ -21134,7 +21737,7 @@ if __name__ == "__main__":
 #|        pairs.append({"guide": a["guide"], "code": dict(a["code"], paths=ps)})
 #|    for p in paths:
 #|        p.pop("effect", None)
-#|    bundle = {"format": "ir-case-1", "terms": gloss.ir_terms(), "rules": grules + crules, "paths": paths,
+#|    bundle = {"format": "ir-case-1", "terms": gloss.ir_terms(), "rules": grules + list(crules), "paths": paths,
 #|              "reads": reads, "pairs": pairs}
 #|    for k in ("align", "config", "checks"):
 #|        if data.get(k) is not None:
@@ -21147,8 +21750,8 @@ if __name__ == "__main__":
 #|        cfg["single_rels"] = sorted(set(cfg.get("single_rels") or ()) | set(singles))
 #|    points = [{"term": f"C:{col}", "column": col, "table": table,
 #|               "context": {k: v for k, v in (("program", prg), ("stage", stage)) if v is not None}}
-#|              for prg, stage, table, col in sorted(cs.points, key=lambda x: tuple(str(v) for v in x))]
-#|    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points, "evidence": cs.evidence}
+#|              for prg, stage, table, col in sorted(meta["points"], key=lambda x: tuple(str(v) for v in x))]
+#|    return bundle, {"code": meta["code"], "ledger": meta["ledger"], "points": points, "evidence": meta["evidence"]}
 #|
 #|
 #|def run(data):
@@ -28192,7 +28795,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["make", "members", "totals"]
-#@FILE rulekit/engine/stage3/html.py 677a39c05b63c8c5dd081c80d5e52eeaece0cb0f52a3950cf2f65e90756fe3ca
+#@FILE rulekit/engine/stage3/html.py a5f8e66ebb36ba80c02bc13703d2e006b94aa9ebcf06e52f7464f4afa849ba76
 #|"""보고서 HTML(설계도 §10.6): 외부 파일·CDN 없는 HTML 한 개.
 #|
 #|- 처음 그리는 것: 요약(판정 구분별 수, 일치로 세는 수, 경고·증명/표본 수, 양방향 덮인 비율)과 규칙군 표
@@ -28255,6 +28858,8 @@ if __name__ == "__main__":
 #|      else d.appendChild(el('pre',null,txt(v)));});});
 #|  if(r.counterexamples){d.appendChild(el('div','note','반례(구체 가구)'+(r.counterexample_ok===false?' · 재평가 실패':'')));r.counterexamples.forEach(function(x){d.appendChild(el('pre',null,txt(x)));});}
 #|  if(r.entries)d.appendChild(el('pre',null,'진입점 판정 '+txt(r.entries)));
+#|  if(r.review)d.appendChild(el('div','note','사람 확인: '+r.review.decision+' · '+(r.review.by||'')+' · '+(r.review.at||'')+(r.review.note?' · '+r.review.note:'')));
+#|  if(r.review_stale)d.appendChild(el('div','note','이전 확인('+(r.review_stale.decision||'')+', 그때 판정 '+(r.review_stale.old_verdict||'')+')은 판정이나 근거가 바뀌어 다시 확인해야 함'));
 #|  return d;
 #|}
 #|function draw(box,recs,cat,n,fid){
@@ -28349,6 +28954,15 @@ if __name__ == "__main__":
 #|            '<th>참 양성</th><th>거짓 양성</th><th>거짓 음성</th><th>정밀도</th><th>재현율</th></tr>' + rows + "</table></section>")
 #|
 #|
+#|def _reviews(m: dict) -> str:
+#|    rv = m.get("reviews") or {}
+#|    if not (rv.get("carried") or rv.get("stale") or rv.get("orphaned")):
+#|        return ""
+#|    return (f'<section><h2>사람 확인</h2><p class="note">이전 확인을 이어받은 판정 {rv["carried"]} · 판정이 바뀌어 다시 '
+#|            f'확인할 판정 {rv["stale"]} · 확인 대기 {rv["pending"]} · 판정이 없어진 확인 {len(rv.get("orphaned") or ())}'
+#|            '</p></section>')
+#|
+#|
 #|def _notes(m: dict) -> str:
 #|    items = "".join(f"<li>{_e(x)}</li>" for x in m.get("notes") or ())
 #|    return f'<section><h2>입력 기록</h2><ul class="note">{items}</ul></section>' if items else ""
@@ -28368,7 +28982,7 @@ if __name__ == "__main__":
 #|            f'<title>{_e(model["title"])}</title><style>{_CSS}</style></head><body>'
 #|            f'<header><h1>{_e(model["title"])}</h1><p>판정은 엔진이 낸 후보다. 확정은 사람이 한다. '
 #|            f'{_e(model.get("subtitle") or "")}</p></header><main>{alert}{_summary(model)}{_families(model)}'
-#|            f'{_score(model)}{_notes(model)}{_limits(model)}</main>{data}<script>{_JS % PAGE_ROWS}</script></body></html>')
+#|            f'{_score(model)}{_reviews(model)}{_notes(model)}{_limits(model)}</main>{data}<script>{_JS % PAGE_ROWS}</script></body></html>')
 #|
 #|
 #|__all__ = ["render", "chunk", "unchunk", "PAGE_ROWS"]
@@ -28450,7 +29064,86 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["make"]
-#@FILE rulekit/engine/stage3/run.py f7d790b417be4d58bdc7074498dc9f6c1c58a19599d1403debeb86e683485b62
+#@FILE rulekit/engine/stage3/review.py 724aa4a89e120fe0d36d00fb1ef0a8e471758afeb6e7b8f411cd6070279c07fb
+#|"""판정 지문과 사람 확인의 이월(설계도 §10.2 3-10, §12.3).
+#|
+#|- 지문: 판정 이름·판정·하위 유형·증명/표본·반례·진입점 판정과, 그 판정에 든 지침·코드 규칙의 **내용**(규칙 ID 빼고)의
+#|  해시다. 규칙 번호는 실행마다 바뀔 수 있으므로 넣지 않는다. 판정이나 그 근거 규칙이 한 글자라도 바뀌면 지문이 바뀐다.
+#|- 이월: 이전 실행의 확인 기록 중 지문이 같은 것을 그 판정에 다시 붙인다(`review`). 이름은 같은데 지문이 다르면
+#|  "판정 바뀜: 다시 확인"으로 이전 결정을 보이기만 한다(`review_stale`, 확인으로 세지 않음). 판정이 사라진 확인은
+#|  모형의 `reviews.orphaned`에 남긴다(조용히 버리지 않음).
+#|- 확인 기록은 사람이 명령줄에서만 쓴다(§11.2 사람 전용 도구). 이 모듈은 읽고 붙이기만 한다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import hashlib
+#|
+#|from ..ir import canon_json
+#|
+#|DECISIONS = ("확인", "기각", "보류")
+#|_VERDICT_KEYS = ("function", "verdict", "subtypes", "proof", "counterexamples", "entries", "excluded")
+#|
+#|
+#|def _content(rule) -> dict:
+#|    data = rule.data if hasattr(rule, "data") else rule
+#|    return {k: v for k, v in (data or {}).items() if k != "id"}
+#|
+#|
+#|def fingerprint(rec: dict, members: dict, rules: dict) -> str:
+#|    """판정 기록 한 건의 지문(판정 + 근거 규칙 내용)."""
+#|    m = members.get(rec["function"]) or {}
+#|    body = {k: rec.get(k) for k in _VERDICT_KEYS if rec.get(k) not in (None, [], {})}
+#|    for side in ("guide", "code"):
+#|        body[side] = sorted(canon_json(_content(rules[x])) for x in m.get(side) or () if x in rules)
+#|    return "v1:" + hashlib.sha256(canon_json(body).encode("utf-8")).hexdigest()[:32]
+#|
+#|
+#|def attach(recs: list, members: dict, rules: dict, reviews: list) -> dict:
+#|    """기록마다 지문(`fp`)을 달고 이전 확인을 이월한다. 돌려줌: 확인 요약(모형 `reviews`)."""
+#|    latest: dict = {}
+#|    for rv in reviews or ():                      # 같은 지문의 확인은 나중 것이 앞선 것을 대신한다
+#|        latest[rv["fp"]] = rv
+#|    by_name: dict = {}
+#|    for rv in latest.values():
+#|        by_name.setdefault(rv.get("function"), []).append(rv)
+#|    used = set()
+#|    n_carried = n_stale = 0
+#|    for r in recs:
+#|        r["fp"] = fingerprint(r, members, rules)
+#|        rv = latest.get(r["fp"])
+#|        if rv is not None:
+#|            r["review"] = {k: rv.get(k) for k in ("decision", "by", "at", "note") if rv.get(k) is not None}
+#|            used.add(rv["fp"])
+#|            n_carried += 1
+#|            continue
+#|        old = [x for x in by_name.get(r["function"]) or () if x["fp"] not in used]
+#|        if old:
+#|            o = old[-1]
+#|            r["review_stale"] = {"decision": o.get("decision"), "by": o.get("by"), "at": o.get("at"),
+#|                                 "old_verdict": o.get("verdict"), "reason": "판정이나 근거 규칙이 바뀜: 다시 확인"}
+#|            used.add(o["fp"])
+#|            n_stale += 1
+#|    orphaned = [{"function": rv.get("function"), "decision": rv.get("decision"), "fp": rv["fp"]}
+#|                for rv in latest.values() if rv["fp"] not in used]
+#|    return {"carried": n_carried, "stale": n_stale, "pending": sum(1 for r in recs if "review" not in r),
+#|            "orphaned": orphaned}
+#|
+#|
+#|def entry(rec: dict, decision: str, by: str, at: str, note: str = "") -> dict:
+#|    """확인 기록 한 줄(사람 명령이 씀)."""
+#|    if decision not in DECISIONS:
+#|        raise ValueError(f"결정은 {', '.join(DECISIONS)} 중 하나")
+#|    if not by:
+#|        raise ValueError("확인한 사람(by)이 필요함")
+#|    d = {"fp": rec["fp"], "function": rec["function"], "verdict": rec.get("verdict"), "decision": decision,
+#|         "by": by, "at": at}
+#|    if note:
+#|        d["note"] = note
+#|    return d
+#|
+#|
+#|__all__ = ["fingerprint", "attach", "entry", "DECISIONS"]
+#@FILE rulekit/engine/stage3/run.py 39dc7c17def6b69b0ca75b38085eb86f664dbbd91c325f5c599406ed65099ef0
 #|"""3단계 실행(설계도 §10.2 3-0~3-10): 입력 → 판정 → 기록 → 규칙군 대응표 → 보고서 모형 → HTML.
 #|
 #|입력(`stage3-1`) — 판정 묶음을 얻는 길 하나:
@@ -28460,6 +29153,7 @@ if __name__ == "__main__":
 #|  만들어 지침 규칙과 한 묶음으로 잇고, `align`이 함께 오면 그 묶음을 정렬한 뒤 판정한다(1·2단계 → 3단계).
 #|  `code`가 IR 조각({rules, terms?, pairs?, config?})이면 지침 층의 `bundle`로 잇는다.
 #|선택: `groups`(1단계 규칙군, `guide`로 오면 그 결과를 씀), `contradictions`(지침 모순 후보 규칙 ID 쌍),
+#|`reviews`(이전 실행의 사람 확인 기록, 판정 지문으로 이월 — `review`),
 #|`gold`(정답표 [{function, verdict}] → 판정 유형별 정밀도·재현율), `config`: {title, subtitle, max_bytes}.
 #|
 #|`build`는 보고서 모형, `render`는 HTML, `run`은 코퍼스 보고서층 결과(판정 줄 + 보고서 줄)를 낸다.
@@ -28474,6 +29168,7 @@ if __name__ == "__main__":
 #|from . import families as fm
 #|from . import html as hm
 #|from . import records as rc
+#|from . import review as rv
 #|from . import score as sc
 #|from .base import C_MATCH, CATEGORIES, FORMAT, MODEL, Stage3Error
 #|
@@ -28553,11 +29248,11 @@ if __name__ == "__main__":
 #|    if finish is not None:
 #|        out = finish(out)
 #|    return assemble(out, members, {r.id: r for r in p.b.rules}, groups=groups, contradictions=contra, notes=notes,
-#|                    code_ev=code_ev, config=data.get("config"), gold=data.get("gold"))
+#|                    code_ev=code_ev, config=data.get("config"), gold=data.get("gold"), reviews=data.get("reviews"))
 #|
 #|
 #|def assemble(out: list, members: dict, rules: dict, *, groups=None, contradictions=None, notes=(), code_ev=None,
-#|             config=None, gold=None) -> dict:
+#|             config=None, gold=None, reviews=None) -> dict:
 #|    """판정 목록 → 보고서 모형(3-9 규칙군 대응표, 3-10 보고서). out: 판정(`pipeline` 출력 모양), members: 판정 이름 →
 #|    {guide, code} 규칙 ID, rules: 규칙 ID → 규칙(`id`·`kind`·`role`·`data`). 판정을 다시 하지 않는다(규모 시험도 이 함수)."""
 #|    cfg = config or {}
@@ -28566,6 +29261,7 @@ if __name__ == "__main__":
 #|        members[f"지침:{a}↔{b}"] = {"guide": [x for x in (a, b) if x in rules], "code": []}
 #|    out = list(out) + _contradictions(contradictions, rules)
 #|    recs = rc.make(out, members, rules, code_ev)
+#|    revs = rv.attach(recs, members, rules, reviews)          # 3-10 판정 지문, 이전 사람 확인 이월
 #|    rule_data = {k: r.data for k, r in rules.items() if isinstance(r.data, dict)}
 #|    fams = fm.make(recs, groups, rule_data)
 #|    by_fam = fm.members(recs, fams)
@@ -28576,7 +29272,8 @@ if __name__ == "__main__":
 #|                         "match_counted": cnt[C_MATCH], "by_warning": dict(warn),
 #|                         "by_proof": dict(Counter(r["proof"] for r in recs))},
 #|             "coverage": fm.totals(fams), "families": fams, "records_by_family": by_fam, "records": recs,
-#|             "notes": list(notes or ()), "limits": list(LIMITS) + list(cfg.get("limits") or ()), "alerts": []}
+#|             "notes": list(notes or ()), "limits": list(LIMITS) + list(cfg.get("limits") or ()), "alerts": [],
+#|             "reviews": revs}
 #|    if gold is not None:
 #|        model["score"] = sc.score(recs, gold)
 #|    return model
@@ -31259,6 +31956,832 @@ if __name__ == "__main__":
 #|__all__ = ["Bound", "Judge", "EAnd", "EOr", "ENot", "domain_expr", "JudgeConfig", "JudgeLimit", "Check", "Domain", "Verdict", "GuideBool", "Entry",
 #|           "CodeBool", "GuideValue", "ValueEntry", "CodeValue", "judge_bool", "judge_value", "all_of", "any_of",
 #|           "same_value", "t_and", "t_or", "t_not"]
+#@FILE rulekit/engine/work/__init__.py 74698282ef4802b30ab5e4924f9f8feb20d1c02dac33e941b869dd76ccc569dd
+#|"""엔진 작업 폴더(설계도 §11·§12, M8): 엔진 입력·코드 규칙 저장소·보고서·사람 확인·Qwen 요청과 답을 한 폴더에 둔다.
+#|
+#|- `layout`: 경로 표
+#|- `coderules`: 2단계 코드 규칙화를 작업 폴더의 사실 색인·연결 그래프에서 진입점 묶음으로 돌림(이어 하기)
+#|- `reviews`: 판정 지문과 사람 확인의 이월(3-10)
+#|- `report`: 3단계(stage3) 판정·보고서를 작업 폴더에 씀(기존 `compare run`·`report`가 엔진 입력이 있으면 이 길을 씀)
+#|- `qwen`: Qwen 호출 연결부(방식 1: Qwen Code 비대화 자식 프로세스, 방식 2: MCP next/put)
+#|"""
+#@FILE rulekit/engine/work/coderules.py 4723328a8ffff2b4dfce1226775842f67188bb113f864231273f9d5a077d697c
+#|"""2단계 코드 규칙화를 작업 폴더에서(설계도 §9.5~§9.8, §11.2 `code_rules_start`, M8).
+#|
+#|입력: 작업 폴더의 사실 색인(`code index`)과 연결 그래프(`code link`), 엔진 입력(`engine/input.json`)의 `code`
+#|(code-1 모양에서 소스 파일 없이: glossary·profile·db·limits). 소스 글자는 색인할 때 준 소스 최상위에서 읽는다.
+#|
+#|진입점 묶음(`limits.entry_batch`, 기본 `DEFAULT_BATCH`)마다 저장소(`engine/code/stream.sqlite`)에 넣고, 중단 뒤 같은
+#|명령을 다시 돌리면 끝난 묶음을 건너뛴다. 입력 지문(엔진 입력의 code 부분, 사실 색인·그래프 파일의 크기·수정 시각,
+#|상한 설정)이 바뀌면 이어 하지 않고 거절한다(`reset`으로 처음부터).
+#|"""
+#|from __future__ import annotations
+#|
+#|import sqlite3
+#|from pathlib import Path
+#|
+#|from ... import codeatoms, store
+#|from .. import codeside as C
+#|from ..codepath.stream import SqlStore, fingerprint
+#|from ..e2e import Glossary
+#|from . import layout
+#|
+#|DEFAULT_BATCH = 2000
+#|
+#|
+#|def reader(facts_db, roots):
+#|    """(시스템, 상대 경로) → 글자. 상대 경로는 색인이 붙인 이름(뿌리가 여럿이면 `이름/경로`)이고, 색인이 정한 인코딩으로
+#|    읽는다."""
+#|    rmap = dict(codeatoms.parse_roots(roots))
+#|    con = sqlite3.connect(str(facts_db))
+#|    enc = {(s, r): e for s, r, e in con.execute("SELECT system, rel, encoding FROM files")}
+#|    con.close()
+#|    single = list(rmap) == [""]
+#|    by_rel = {r: e for (_, r), e in enc.items()} if single else {}
+#|
+#|    def read(system, rel):
+#|        # 뿌리가 하나(이름 없음)면 연결 그래프는 시스템을 "main"으로 부른다: 상대 경로만으로 찾는다
+#|        e = by_rel.get(rel) if single else enc.get((system, rel))
+#|        if e is None:
+#|            return None
+#|        if single:
+#|            p = rmap[""] / rel
+#|        else:
+#|            lb, _, rest = rel.partition("/")
+#|            if lb not in rmap:
+#|                return None
+#|            p = rmap[lb] / rest
+#|        return p.read_bytes().decode(e) if p.exists() else None
+#|    return read
+#|
+#|
+#|def _code_input(work) -> dict:
+#|    data = layout.read_json(layout.path(work, "input"))
+#|    if not isinstance(data, dict) or not isinstance(data.get("code"), dict):
+#|        raise ValueError(f"엔진 입력에 code가 없음: {layout.path(work, 'input')}")
+#|    code = data["code"]
+#|    if code.get("format") != C.FORMAT:
+#|        raise ValueError(f"엔진 입력 code 형식은 {C.FORMAT}")
+#|    return code
+#|
+#|
+#|def _file_id(p: Path) -> list:
+#|    st = p.stat()
+#|    return [p.name, st.st_size, st.st_mtime_ns]
+#|
+#|
+#|def run(work, root, batch=None, reset=False, progress=None) -> dict:
+#|    code = _code_input(work)
+#|    facts, graph = store.path(work, "code_facts"), store.path(work, "code_link")
+#|    for p, step in ((facts, "code index"), (graph, "code link")):
+#|        if not p.exists():
+#|            raise ValueError(f"{p.name}가 없음: {step}를 먼저 실행")
+#|    roots = [root] if isinstance(root, (str, Path)) else list(root or ())
+#|    if not roots:
+#|        raise ValueError("root(색인할 때 준 소스 최상위)가 필요함")
+#|    profile = code.get("profile") or {}
+#|    plat = C._platform(profile, work)
+#|    limits = dict(code.get("limits") or {})
+#|    limits["entry_batch"] = int(batch or limits.get("entry_batch") or DEFAULT_BATCH)
+#|    fp = fingerprint({k: code.get(k) for k in ("glossary", "profile", "db", "limits")}, limits,
+#|                     _file_id(facts), _file_id(graph), sorted(str(x) for x in roots))
+#|    st = SqlStore(layout.path(work, "code_store"))
+#|    if reset:
+#|        st.reset()
+#|    from ... import linker as L
+#|    g = L.Graph(graph)
+#|    try:
+#|        cs = C.CodeSide(g, reader(facts, roots), Glossary(code["glossary"]), profile, plat, code.get("db"), limits)
+#|        before = st.done_count()
+#|        cs.export(st, fingerprint=fp, progress=progress)
+#|        meta = {"fingerprint": fp, "batch": limits["entry_batch"], "resumed_batches": before,
+#|                "stats": st.final_stats(), "counts": {
+#|                    "rules": st.con.execute("SELECT count(*) FROM rules").fetchone()[0],
+#|                    "paths": st.con.execute("SELECT count(*) FROM paths").fetchone()[0],
+#|                    "reads": st.con.execute("SELECT count(*) FROM groups").fetchone()[0]}}
+#|    finally:
+#|        g.close()
+#|        st.close()
+#|    layout.write_json(layout.path(work, "code_meta"), meta)
+#|    return {"ok": True, "store": str(layout.path(work, "code_store"))} | meta
+#|
+#|
+#|__all__ = ["run", "reader", "DEFAULT_BATCH"]
+#@FILE rulekit/engine/work/layout.py 2c47ad239d8af9f91357ce19108d68be1347c5b8a55cdc9080360573c3acbb77
+#|"""엔진 작업 폴더 경로(작업 폴더 아래 `engine/`). 기존 작업 폴더 경로(`rulekit.store.LAYOUT`)와 겹치지 않는다."""
+#|from __future__ import annotations
+#|
+#|import json
+#|import os
+#|from pathlib import Path
+#|
+#|LAYOUT = {
+#|    "input": "engine/input.json",                 # 3단계 입력(stage3-1): guide·code·align 등
+#|    "code_store": "engine/code/stream.sqlite",    # 코드 규칙 저장소(진입점 묶음, 이어 하기)
+#|    "code_meta": "engine/code/meta.json",         # 코드 규칙 수·통계·지문
+#|    "model": "engine/report/model.json",          # 보고서 모형
+#|    "verdicts": "engine/report/verdicts.jsonl",   # 판정 기록(지문 포함)
+#|    "html": "engine/report/index.html",
+#|    "reviews": "engine/reviews.jsonl",            # 사람 확인(판정 지문으로 이월)
+#|    "qwen": "engine/qwen",                         # Qwen 요청·답·임시 파일
+#|}
+#|
+#|
+#|def path(work, key: str) -> Path:
+#|    return Path(work) / LAYOUT[key]
+#|
+#|
+#|def read_json(p, default=None):
+#|    p = Path(p)
+#|    if not p.exists():
+#|        return default
+#|    return json.loads(p.read_text(encoding="utf-8-sig"))
+#|
+#|
+#|def write_json(p, obj) -> None:
+#|    p = Path(p)
+#|    p.parent.mkdir(parents=True, exist_ok=True)
+#|    tmp = p.with_name(p.name + ".tmp")
+#|    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1, default=_default), encoding="utf-8")
+#|    os.replace(tmp, p)
+#|
+#|
+#|def read_jsonl(p) -> list:
+#|    p = Path(p)
+#|    if not p.exists():
+#|        return []
+#|    return [json.loads(x) for x in p.read_text(encoding="utf-8-sig").splitlines() if x.strip()]
+#|
+#|
+#|def write_jsonl(p, rows) -> int:
+#|    p = Path(p)
+#|    p.parent.mkdir(parents=True, exist_ok=True)
+#|    tmp = p.with_name(p.name + ".tmp")
+#|    n = 0
+#|    with open(tmp, "w", encoding="utf-8") as f:
+#|        for r in rows:
+#|            f.write(json.dumps(r, ensure_ascii=False, default=_default) + "\n")
+#|            n += 1
+#|    os.replace(tmp, p)
+#|    return n
+#|
+#|
+#|def append_jsonl(p, row) -> None:
+#|    p = Path(p)
+#|    p.parent.mkdir(parents=True, exist_ok=True)
+#|    with open(p, "a", encoding="utf-8") as f:
+#|        f.write(json.dumps(row, ensure_ascii=False, default=_default) + "\n")
+#|
+#|
+#|def _default(o):
+#|    from ..ir import _json_default
+#|    return _json_default(o)
+#@FILE rulekit/engine/work/prompts.py d955b3fce56948813938fcbb32c790b3da174223b2ca6a198017e98c7d6f0db4
+#|"""Qwen에게 보내는 지시문(설계도 §11.1: 두 호출 방식이 같은 지시문·같은 입출력 스키마를 쓴다).
+#|
+#|지시문은 묶음 종류마다 하나다. 입력은 `[입력 시작]`·`[입력 끝]` 사이의 JSON 한 개이고, 답은 JSON 한 개다.
+#|지시문 글은 프로필 `qwen_prompts`({종류: 글})로 바꿀 수 있다. 바꾼 글에도 입력 자리 `{input}`이 있어야 한다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import json
+#|
+#|BEGIN, END = "[입력 시작]", "[입력 끝]"
+#|
+#|_COMMON = """너는 복지 지침 문장을 규칙 장부에 옮기는 판단만 한다. 도구를 쓰지 말고, 파일을 읽거나 쓰지 말고,
+#|아래 입력만 보고 답 JSON 한 개만 출력한다(설명·머리말 없이). 입력에 없는 조각(fid)을 만들지 않는다.
+#|용어는 입력의 terms에 있는 id만 쓴다. 맞는 용어가 없으면 그 조각의 답에 temp_terms로 임시 용어를 만든다.
+#|""".replace("\n", " ").strip()
+#|
+#|TEMPLATES = {
+#|    "screen": _COMMON + """
+#|
+#|[할 일] 표지(수량·비교어 등)가 없는 조각들이다. 각 조각을 다음 넷 중 하나로 분류한다:
+#|"규칙 있음"(지급·자격·금액 등 시스템이 따라야 할 규칙이 있음), "정의"(용어의 뜻을 정함), "참조"(다른 문서·절을 가리킴만 함),
+#|"안내"(절차 설명·제목 등 규칙 없음).
+#|
+#|[답 형식] {"select": [{"fid": "<조각 fid>", "class": "<넷 중 하나>"}]} — 입력의 모든 조각에 정확히 한 번씩.
+#|
+#|""" + BEGIN + "\n{input}\n" + END,
+#|    "fill-1": _COMMON + """
+#|
+#|[할 일] 각 조각의 규칙을 IR 규칙으로 옮긴다. 규칙 하나는 {kind, role, when, then, context, target} 모양이다
+#|(id·side·evidence는 쓰지 않는다). 숫자·비교어·기간은 글 그대로 옮긴다. 규칙이 없다고 판단하면 rules를 []로 하고,
+#|원자로 쓰지 않은 수량·비교어 표지는 closed에 사유와 함께 적는다.
+#|
+#|[답 형식] {"fill": [{"fid": "<조각 fid>", "rules": [...], "temp_terms": [...]?, "closed": [{"marker": "<표지 글>", "reason": "<사유>"}]?}],
+#|"links": [{"fid": "<조각 fid>", "rule": <이 조각 규칙 순번(1부터)>, "exception_of"|"overrides"|"extends"|"depends_on": {"fid": "<다른 조각>", "rule": <순번>}}]?}
+#|— 입력의 모든 조각에 fill 답이 정확히 한 번씩.
+#|
+#|""" + BEGIN + "\n{input}\n" + END,
+#|    "fill-2": _COMMON + """
+#|
+#|[할 일] 위험 표지(예외·단서·기간·대체)가 있는 조각을 다시 옮긴다(2회차). 먼저 각 규칙의 역할(role)과 대상(target)을 정하고,
+#|그다음 조건(when)과 효과(then)를 쓴다. 1회차 답은 보여 주지 않는다. 형식은 1회차와 같다.
+#|
+#|[답 형식] {"fill": [{"fid": "<조각 fid>", "rules": [...], "temp_terms": [...]?, "closed": [...]?}], "links": [...]?}
+#|— 입력의 모든 조각에 fill 답이 정확히 한 번씩.
+#|
+#|""" + BEGIN + "\n{input}\n" + END,
+#|    "tables": _COMMON + """
+#|
+#|[할 일] 값 표 하나다. 어느 열이 열쇠(가구원수·연도 등)이고 어느 열이 값(금액·비율)인지, 각 열이 어떤 용어인지 정한다.
+#|합계·주석 줄처럼 값이 아닌 줄은 skip_rows(0부터 센 줄 번호)에 적는다.
+#|
+#|[답 형식] {"keys": [{"term": "<용어 id>", "col": <열 번호(0부터)>}], "value": {"term": "<용어 id>", "col": <열 번호>}, "skip_rows": [...]?}
+#|
+#|""" + BEGIN + "\n{input}\n" + END,
+#|}
+#|KINDS = tuple(TEMPLATES)
+#|
+#|
+#|def render(kind: str, payload: dict, overrides: dict | None = None) -> str:
+#|    tpl = (overrides or {}).get(kind) or TEMPLATES[kind]
+#|    if "{input}" not in tpl:
+#|        raise ValueError(f"지시문 {kind}에 입력 자리 {{input}}가 없음")
+#|    return tpl.replace("{input}", json.dumps(payload, ensure_ascii=False, indent=1))
+#|
+#|
+#|def payload_of(text: str) -> dict:
+#|    """지시문에서 입력 JSON을 꺼낸다(대역 Qwen·시험용)."""
+#|    a, b = text.rindex(BEGIN) + len(BEGIN), text.rindex(END)
+#|    return json.loads(text[a:b])
+#|
+#|
+#|def answer_of(text: str):
+#|    """모델 출력에서 답 JSON 한 개를 꺼낸다: 전체 → 마지막 ```json 칸 → 첫 `{`부터 마지막 `}`까지."""
+#|    t = (text or "").strip()
+#|    try:
+#|        return json.loads(t)
+#|    except ValueError:
+#|        pass
+#|    k = t.rfind("```json")
+#|    if k >= 0:
+#|        rest = t[k + 7:]
+#|        e = rest.find("```")
+#|        try:
+#|            return json.loads(rest[:e] if e >= 0 else rest)
+#|        except ValueError:
+#|            pass
+#|    a, b = t.find("{"), t.rfind("}")
+#|    if 0 <= a < b:
+#|        return json.loads(t[a:b + 1])
+#|    raise ValueError("출력에 JSON이 없음")
+#|
+#|
+#|__all__ = ["TEMPLATES", "KINDS", "render", "payload_of", "answer_of", "BEGIN", "END"]
+#@FILE rulekit/engine/work/qwen.py 12be1c87c47a31bceb4e587be47a1350d59c87bb902eaef98cd8816680701310
+#|"""Qwen 연결부(설계도 §11.1, M8): 1단계 판단(선별·1회차·2회차·값 표)을 묶음 요청으로 내고 답을 받아 검사한다.
+#|
+#|두 방식이 같은 요청·지시문·답 스키마를 쓴다.
+#|- 방식 1(`run`): 설정의 명령(`config.qwen.command`, 예: Qwen Code 비대화 실행)을 요청마다 자식 프로세스로 부른다.
+#|  자식은 지시문 파일 하나를 받아 자기 출력 파일에 답만 쓴다. 답 검사와 저장은 이 부모 프로세스만 한다.
+#|  명령이 없거나 시작되지 않으면 방식 2로 넘긴다(`fallback: "mcp"`).
+#|- 방식 2(`next_batch`/`put`): Qwen Code 대화 안에서 MCP로 요청을 받아 답을 넘긴다.
+#|
+#|요청 ID는 묶음 종류와 조각 지문(또는 값 표 ID·격자)에서 나오므로, 지침이 바뀌지 않은 묶음의 답은 계획을 다시 세워도
+#|그대로 쓰인다. 입력(`engine/input.json`의 `guide.answers`)에 이미 있는 답은 묻지 않는다.
+#|
+#|파일(`engine/qwen/`): `requests.jsonl`(요청), `answers/<요청 ID>.json`(검사를 통과한 답), `runs.jsonl`(방식 1 실행 기록),
+#|`tmp/`(자식의 지시문·출력).
+#|"""
+#|from __future__ import annotations
+#|
+#|import concurrent.futures as cf
+#|import hashlib
+#|import json
+#|import os
+#|import signal
+#|import subprocess
+#|import sys
+#|import time
+#|from pathlib import Path
+#|
+#|from ..guidepath import plan as planmod
+#|from ..guidepath import tables
+#|from ..guidepath.base import C_DEF, C_RULE, CLASSES, FORMAT as GUIDE_FORMAT
+#|from ..guidepath.markers import MarkerSet
+#|from ..guidepath.oracle import Answers
+#|from ..guidepath.segment import fragments as segment
+#|from . import layout, prompts
+#|
+#|LINK_KEYS = ("exception_of", "overrides", "extends", "depends_on")
+#|DEFAULTS = {"timeout_s": 600, "parallel": 1, "retries": 1, "terms_max": 400, "inline_max": 30000}
+#|ROUND = {"fill-1": 1, "fill-2": 2}
+#|
+#|
+#|def _dir(work) -> Path:
+#|    return layout.path(work, "qwen")
+#|
+#|
+#|def _guide(work) -> dict:
+#|    data = layout.read_json(layout.path(work, "input"))
+#|    g = (data or {}).get("guide")
+#|    if not isinstance(g, dict) or g.get("format") != GUIDE_FORMAT:
+#|        raise ValueError(f"엔진 입력에 guide({GUIDE_FORMAT})가 없음: {layout.path(work, 'input')}")
+#|    return g
+#|
+#|
+#|def settings(work) -> dict:
+#|    data = layout.read_json(layout.path(work, "input")) or {}
+#|    return dict(DEFAULTS, **((data.get("config") or {}).get("qwen") or {}))
+#|
+#|
+#|def _h(*parts) -> str:
+#|    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+#|
+#|
+#|def _terms(glossary: list, texts: list, cap: int) -> tuple[list, bool]:
+#|    """지시문에 넣을 용어: 사전이 상한 이하면 전부, 넘으면 이름·뜻이 조각 글에 나오는 것만."""
+#|    keep = ("id", "name", "names", "synonyms", "domain", "codes", "meanings", "unit", "default_subject")
+#|    rows = [{k: e[k] for k in keep if e.get(k) not in (None, [], {})} for e in glossary]
+#|    if len(rows) <= cap:
+#|        return rows, False
+#|    blob = "\n".join(texts)
+#|
+#|    def hit(e):
+#|        words = [e.get("name")] + list(e.get("names") or ()) + list(e.get("synonyms") or ())
+#|        words += list((e.get("meanings") or {}).values())
+#|        return any(isinstance(w, str) and len(w) > 1 and w in blob for w in words)
+#|    return [e for e in rows if hit(e)][:cap], True
+#|
+#|
+#|def plan(work) -> dict:
+#|    """지금 지침 입력에서 요청 목록을 만든다(같은 내용이면 같은 ID). 이미 입력 답이 있는 조각·표는 빼고 쓴다."""
+#|    g = _guide(work)
+#|    profile = g.get("profile") or {}
+#|    ms = MarkerSet(profile.get("guide_markers"))
+#|    have = Answers(g.get("answers"))
+#|    tdone = {a.get("table") for a in have.tables}
+#|    glossary = g.get("glossary") or []
+#|    cap = int(settings(work)["terms_max"])
+#|    frags = [f for d in g.get("documents") or () for f in segment(d, ms)]
+#|    by_seq = {f.seq: f for f in frags}
+#|    batches_of = planmod.make(frags, profile)
+#|    # 선별에서 규칙 있음·정의로 분류된 조각(표지 없음)도 1회차로 채운다. 분류는 입력 답 또는 저장된 선별 답에서 온다.
+#|    screened = {}
+#|    for r in _requests(work):
+#|        s = _stored(work, r["id"]) if r["kind"] == "screen" else None
+#|        for a in (s or {}).get("answer", {}).get("select") or ():
+#|            screened[a["fid"]] = a["class"]
+#|    cfg = dict(planmod.DEFAULTS, **{k: v for k, v in profile.items() if k in ("batch", "batch_chars")})
+#|    ruled = [f for f in frags if f.status != "뺌" and f.table is None and not f.fill
+#|             and (have.select(f) or screened.get(f.id)) in (C_RULE, C_DEF)]
+#|    batches_of["fill-1"] = batches_of["fill-1"] + [[f.seq for f in b] for b in
+#|                                                   planmod._chunks(ruled, cfg["batch"], cfg["batch_chars"])]
+#|    reqs = []
+#|    for kind, batches in batches_of.items():
+#|        for b in batches:
+#|            fs = [by_seq[s] for s in b]
+#|            if kind == "screen":
+#|                fs = [f for f in fs if have.select(f) is None]
+#|            else:
+#|                fs = [f for f in fs if not any((k, ROUND[kind]) in have.fill_ for k in (("id", f.id), ("text", f.quote())))]
+#|            if not fs:
+#|                continue
+#|            items = [{"fid": f.id, "doc": f.doc, "page": f.page, "outline": list(f.outline), "text": f.quote(),
+#|                      "markers": [{"type": m.get("type"), "text": m.get("text")} for m in f.markers][:20]} for f in fs]
+#|            terms, cut = _terms(glossary, [i["text"] for i in items], cap)
+#|            payload = {"kind": kind, "fragments": items, "terms": terms}
+#|            if cut:
+#|                payload["terms_cut"] = True
+#|            reqs.append({"id": f"{kind}-{_h(kind, [f.id for f in fs])}", "kind": kind, "fids": [f.id for f in fs],
+#|                         "payload": payload})
+#|    for d in g.get("documents") or ():
+#|        for tid, (page, grid) in tables.table_ids(d).items():
+#|            if tid in tdone:
+#|                continue
+#|            terms, cut = _terms(glossary, [json.dumps(grid, ensure_ascii=False)], cap)
+#|            payload = {"kind": "tables", "table": tid, "page": page, "grid": grid, "terms": terms}
+#|            if cut:
+#|                payload["terms_cut"] = True
+#|            reqs.append({"id": f"tables-{_h(tid, grid)}", "kind": "tables", "table": tid, "payload": payload})
+#|    layout.write_jsonl(_dir(work) / "requests.jsonl", reqs)
+#|    return status(work)
+#|
+#|
+#|def _requests(work) -> list:
+#|    return layout.read_jsonl(_dir(work) / "requests.jsonl")
+#|
+#|
+#|def _answer_path(work, rid: str) -> Path:
+#|    if not rid or any(c in rid for c in "/\\:") or rid.startswith("."):
+#|        raise ValueError(f"요청 ID가 이상함: {rid!r}")
+#|    return _dir(work) / "answers" / f"{rid}.json"
+#|
+#|
+#|def check(req: dict, ans) -> list:
+#|    """답이 요청의 스키마에 맞는지(결정적 검사). 규칙 내용의 검증은 1단계 엔진(1-8)이 한다."""
+#|    if not isinstance(ans, dict):
+#|        return ["답이 JSON 객체가 아님"]
+#|    kind, bad = req["kind"], []
+#|    if kind == "tables":
+#|        keys, val = ans.get("keys"), ans.get("value")
+#|        if not isinstance(keys, list) or not keys:
+#|            bad.append("keys가 비었음")
+#|        for k in (keys if isinstance(keys, list) else []) + ([val] if val is not None else []):
+#|            if not isinstance(k, dict) or not isinstance(k.get("term"), str) or not isinstance(k.get("col"), int) \
+#|                    or isinstance(k.get("col"), bool) or k["col"] < 0:
+#|                bad.append(f"열 지정은 {{term, col(0 이상 정수)}}: {k}")
+#|        if not isinstance(val, dict):
+#|            bad.append("value가 없음")
+#|        sk = ans.get("skip_rows", [])
+#|        if not isinstance(sk, list) or any(not isinstance(x, int) or isinstance(x, bool) for x in sk):
+#|            bad.append("skip_rows는 정수 목록")
+#|        return bad
+#|    want = set(req["fids"])
+#|    if kind == "screen":
+#|        rows = ans.get("select")
+#|        if not isinstance(rows, list):
+#|            return ["select가 목록이 아님"]
+#|        seen = []
+#|        for a in rows:
+#|            if not isinstance(a, dict) or a.get("fid") not in want:
+#|                bad.append(f"요청에 없는 조각: {a}")
+#|                continue
+#|            if a.get("class") not in CLASSES:
+#|                bad.append(f"{a['fid']}: 분류 {a.get('class')!r}는 {'·'.join(CLASSES)} 중 하나가 아님")
+#|            seen.append(a["fid"])
+#|    else:
+#|        rows = ans.get("fill")
+#|        if not isinstance(rows, list):
+#|            return ["fill이 목록이 아님"]
+#|        seen, nrules = [], {}
+#|        for a in rows:
+#|            if not isinstance(a, dict) or a.get("fid") not in want:
+#|                bad.append(f"요청에 없는 조각: {a if not isinstance(a, dict) else a.get('fid')}")
+#|                continue
+#|            if a.get("round", ROUND[kind]) != ROUND[kind]:
+#|                bad.append(f"{a['fid']}: 회차가 {ROUND[kind]}이 아님")
+#|            rs = a.get("rules")
+#|            if not isinstance(rs, list) or any(not isinstance(r, dict) for r in rs):
+#|                bad.append(f"{a['fid']}: rules는 규칙 객체 목록")
+#|                rs = []
+#|            for f in ("temp_terms", "closed"):
+#|                if f in a and not (isinstance(a[f], list) and all(isinstance(x, dict) for x in a[f])):
+#|                    bad.append(f"{a['fid']}: {f}는 객체 목록")
+#|            nrules[a["fid"]] = len(rs)
+#|            seen.append(a["fid"])
+#|        for k in ans.get("links") or ():
+#|            if not isinstance(k, dict) or k.get("fid") not in want:
+#|                bad.append(f"연결의 조각이 요청에 없음: {k}")
+#|                continue
+#|            n = k.get("rule")
+#|            if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= nrules.get(k["fid"], 0):
+#|                bad.append(f"{k['fid']}: 연결 규칙 순번 {n!r}가 그 조각 규칙 수 밖")
+#|            if sum(1 for x in LINK_KEYS if x in k) != 1:
+#|                bad.append(f"{k['fid']}: 연결 종류는 {'·'.join(LINK_KEYS)} 중 하나")
+#|    dup = sorted({x for x in seen if seen.count(x) > 1})
+#|    if dup:
+#|        bad.append(f"같은 조각의 답이 둘: {dup}")
+#|    miss = sorted(want - set(seen))
+#|    if miss:
+#|        bad.append(f"답이 없는 조각: {miss}")
+#|    return bad
+#|
+#|
+#|def _store(work, req, ans, method) -> None:
+#|    layout.write_json(_answer_path(work, req["id"]), {"id": req["id"], "kind": req["kind"], "method": method,
+#|                                                    "at": time.strftime("%Y-%m-%d %H:%M:%S"), "answer": ans})
+#|
+#|
+#|def _stored(work, rid):
+#|    p = _answer_path(work, rid)
+#|    return layout.read_json(p) if p.exists() else None
+#|
+#|
+#|def prompt_of(work, req: dict) -> str:
+#|    g = _guide(work)
+#|    return prompts.render(req["kind"], req["payload"], (g.get("profile") or {}).get("qwen_prompts"))
+#|
+#|
+#|def next_batch(work, limit=1) -> dict:
+#|    """답이 없는 요청(방식 2). 지시문 전체를 돌려준다: 그대로 판단하고 답 JSON을 `put`으로 넘긴다."""
+#|    reqs = [r for r in _requests(work) if _stored(work, r["id"]) is None]
+#|    out = [{"id": r["id"], "kind": r["kind"], "prompt": prompt_of(work, r)} for r in reqs[:max(1, int(limit))]]
+#|    return {"ok": True, "pending": len(reqs), "items": out,
+#|            "note": "각 prompt를 판단하고 답 JSON만 put(id, answer)으로 넘긴다" if out else "남은 요청 없음"}
+#|
+#|
+#|def put(work, rid: str, answer, method="mcp") -> dict:
+#|    """답 한 개를 검사해 저장한다(방식 1·2 공통). answer는 JSON 객체 또는 모델 출력 글."""
+#|    req = {r["id"]: r for r in _requests(work)}.get(rid)
+#|    if req is None:
+#|        return {"ok": False, "error": f"지금 요청 목록에 없는 ID: {rid}(plan을 다시 세웠으면 next로 새 ID를 받음)"}
+#|    if isinstance(answer, str):
+#|        try:
+#|            answer = prompts.answer_of(answer)
+#|        except ValueError as e:
+#|            return {"ok": False, "id": rid, "problems": [str(e)]}
+#|    bad = check(req, answer)
+#|    if bad:
+#|        return {"ok": False, "id": rid, "problems": bad, "note": "답을 고쳐 다시 put(저장하지 않음)"}
+#|    _store(work, req, answer, method)
+#|    out = {"ok": True, "id": rid, "stored": True}
+#|    if req["kind"] == "screen" and any(a["class"] in (C_RULE, C_DEF) for a in answer["select"]):
+#|        out["planned"] = plan(work)["pending"]          # 규칙 있음·정의로 분류된 조각의 1회차 요청이 새로 생김
+#|    return out
+#|
+#|
+#|def merged(work, guide: dict | None = None) -> dict:
+#|    """입력 답 + 저장된 답(지금 요청 목록에 있는 것만) → `oracle.Answers` 형식."""
+#|    g = guide if guide is not None else _guide(work)
+#|    base = g.get("answers") or {}
+#|    out = {k: list(base.get(k) or ()) for k in ("select", "fill", "links", "tables")}
+#|    for req in _requests(work):
+#|        s = _stored(work, req["id"])
+#|        if s is None:
+#|            continue
+#|        a = s["answer"]
+#|        if req["kind"] == "screen":
+#|            out["select"] += [{"fid": x["fid"], "class": x["class"]} for x in a["select"]]
+#|        elif req["kind"] == "tables":
+#|            out["tables"].append(dict({k: a[k] for k in ("keys", "value", "skip_rows") if k in a}, table=req["table"]))
+#|        else:
+#|            rnd = ROUND[req["kind"]]
+#|            out["fill"] += [dict({k: v for k, v in x.items() if k != "round"}, round=rnd) for x in a["fill"]]
+#|            out["links"] += [dict({k: v for k, v in x.items() if k != "round"}, round=rnd) for x in a.get("links") or ()]
+#|    return out
+#|
+#|
+#|def status(work) -> dict:
+#|    reqs = _requests(work)
+#|    by = {}
+#|    for r in reqs:
+#|        k = by.setdefault(r["kind"], {"requests": 0, "answered": 0})
+#|        k["requests"] += 1
+#|        k["answered"] += _stored(work, r["id"]) is not None
+#|    return {"ok": True, "requests": len(reqs), "pending": sum(v["requests"] - v["answered"] for v in by.values()),
+#|            "by_kind": by, "settings": {k: v for k, v in settings(work).items() if k != "prompts"}}
+#|
+#|
+#|# ------------------------------------------------------------------ 방식 1: 자식 프로세스
+#|
+#|def _kill_tree(p: subprocess.Popen) -> None:
+#|    if os.name == "nt":
+#|        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+#|    else:
+#|        try:
+#|            os.killpg(p.pid, signal.SIGKILL)
+#|        except (ProcessLookupError, PermissionError):
+#|            pass
+#|    try:
+#|        p.wait(timeout=10)
+#|    except subprocess.TimeoutExpired:
+#|        p.kill()
+#|
+#|
+#|def _argv(cmd: list, prompt_file: Path, out_file: Path, text: str, inline_max: int) -> tuple[list, bool]:
+#|    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
+#|        raise ValueError("config.qwen.command는 문자열 목록(실행 파일과 인자)")
+#|    if any("{prompt}" in x for x in cmd) and len(text) > inline_max:
+#|        raise ValueError(f"지시문이 {inline_max}자를 넘어 명령줄에 넣을 수 없음: {{prompt_file}}을 쓰는 명령으로")
+#|    argv = [x.replace("{prompt_file}", str(prompt_file)).replace("{out_file}", str(out_file)).replace("{prompt}", text)
+#|            for x in cmd]
+#|    return argv, any("{out_file}" in x for x in cmd)
+#|
+#|
+#|# 부모(작업 프로세스)가 죽으면 자식도 끝나게 한다(고아 방지, §18 M8). Windows: 작업 개체(닫히면 안의 프로세스를 끝냄),
+#|# Linux: 부모 사망 신호. 둘 다 안 되는 곳(macOS 등)은 제한 시간과 `_kill_tree`만 쓴다.
+#|_JOB = None
+#|
+#|
+#|def _win_job():
+#|    global _JOB
+#|    if _JOB is None:
+#|        import ctypes
+#|        from ctypes import wintypes
+#|
+#|        class Basic(ctypes.Structure):
+#|            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+#|                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+#|                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+#|                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+#|                        ("SchedulingClass", wintypes.DWORD)]
+#|
+#|        class IO(ctypes.Structure):
+#|            _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+#|
+#|        class Ext(ctypes.Structure):
+#|            _fields_ = [("Basic", Basic), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
+#|                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+#|                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+#|        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+#|        k32.CreateJobObjectW.restype = wintypes.HANDLE
+#|        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+#|        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+#|        h = k32.CreateJobObjectW(None, None)
+#|        info = Ext()
+#|        info.Basic.LimitFlags = 0x2000                       # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+#|        if not h or not k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+#|            _JOB = False
+#|        else:
+#|            _JOB = (k32, h)
+#|    return _JOB
+#|
+#|
+#|def _bind(p: subprocess.Popen) -> bool:
+#|    if os.name != "nt":
+#|        return sys.platform.startswith("linux")
+#|    try:
+#|        j = _win_job()
+#|        return bool(j) and bool(j[0].AssignProcessToJobObject(j[1], int(p._handle)))
+#|    except (OSError, AttributeError, ValueError):
+#|        return False
+#|
+#|
+#|def _pdeathsig():
+#|    if not sys.platform.startswith("linux"):
+#|        return None
+#|    try:
+#|        import ctypes
+#|        prctl = ctypes.CDLL(None, use_errno=True).prctl        # 포크 전에 찾아 둔다(자식에서는 부르기만)
+#|    except (OSError, AttributeError):
+#|        return None
+#|    return lambda: prctl(1, int(signal.SIGKILL))               # PR_SET_PDEATHSIG
+#|
+#|
+#|def _child(argv, writes_out, out_file: Path, err_file: Path, timeout: float, cwd: Path):
+#|    """자식 하나를 돌린다. 출력은 자식 자기 파일에만 간다. (상태, 출력 글, 오류 글, 초)."""
+#|    t = time.perf_counter()
+#|    kw = {"start_new_session": True, "preexec_fn": _pdeathsig()} if os.name != "nt" else {
+#|        "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+#|    with open(err_file, "wb") as ef, open(os.devnull if writes_out else out_file, "wb") as of:
+#|        try:
+#|            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=of, stderr=ef, cwd=str(cwd), **kw)
+#|        except OSError as e:
+#|            return "start_failed", "", f"{type(e).__name__}: {e}", 0.0
+#|        _bind(p)
+#|        try:
+#|            code = p.wait(timeout=timeout)
+#|        except subprocess.TimeoutExpired:
+#|            _kill_tree(p)
+#|            return "timeout", "", f"{timeout}초 넘음(자식과 그 하위 프로세스를 멈춤)", time.perf_counter() - t
+#|    out = out_file.read_text(encoding="utf-8", errors="replace") if out_file.exists() else ""
+#|    err = err_file.read_text(encoding="utf-8", errors="replace")[-2000:]
+#|    return ("ok" if code == 0 else f"exit {code}"), out, err, time.perf_counter() - t
+#|
+#|
+#|def run(work, limit=None, progress=None) -> dict:
+#|    """방식 1: 답이 없는 요청마다 설정의 명령을 자식으로 부른다. 검사를 통과한 답만 저장한다."""
+#|    cfg = settings(work)
+#|    cmd = cfg.get("command")
+#|    if cfg.get("method", "child") != "child" or not cmd:
+#|        return {"ok": False, "fallback": "mcp", "note": "방식 1 명령(config.qwen.command)이 없음: 방식 2(qwen next/put)로"}
+#|    d = _dir(work)
+#|    tmp = d / "tmp"
+#|    tmp.mkdir(parents=True, exist_ok=True)
+#|    limit_tries = int(cfg["retries"]) + 1
+#|
+#|    def tries():
+#|        n = {}
+#|        for r in layout.read_jsonl(d / "runs.jsonl"):
+#|            if r.get("status") != "ok" or r.get("problems"):
+#|                n[r["id"]] = n.get(r["id"], 0) + 1
+#|        return n
+#|
+#|    asked = stored = start_failed = 0
+#|    failures = []
+#|    while True:          # 선별 답이 1회차 요청을 새로 만들고, 실패한 요청은 상한까지 다시 묻는다
+#|        t = tries()
+#|        todo = [r for r in _requests(work) if _stored(work, r["id"]) is None and t.get(r["id"], 0) < limit_tries]
+#|        if limit:
+#|            todo = todo[:max(0, int(limit) - asked)]
+#|        if not todo:
+#|            break
+#|        jobs = []
+#|        for r in todo:
+#|            text = prompt_of(work, r)
+#|            pf, of, ef = tmp / f"{r['id']}.prompt.txt", tmp / f"{r['id']}.out.txt", tmp / f"{r['id']}.err.txt"
+#|            pf.write_text(text, encoding="utf-8")
+#|            if of.exists():
+#|                of.unlink()
+#|            argv, writes = _argv(cmd, pf, of, text, int(cfg["inline_max"]))
+#|            jobs.append((r, argv, writes, of, ef))
+#|        asked += len(jobs)
+#|        with cf.ThreadPoolExecutor(max_workers=max(1, int(cfg["parallel"]))) as ex:
+#|            futs = {ex.submit(_child, argv, writes, of, ef, float(cfg["timeout_s"]), tmp): r
+#|                    for r, argv, writes, of, ef in jobs}
+#|            for fu in cf.as_completed(futs):
+#|                r = futs[fu]
+#|                st, out, err, secs = fu.result()
+#|                rec = {"id": r["id"], "status": st, "seconds": round(secs, 1), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+#|                if st == "ok":
+#|                    res = put(work, r["id"], out, method="child")
+#|                    if res["ok"]:
+#|                        stored += 1
+#|                    else:
+#|                        rec["problems"] = res["problems"][:20]
+#|                else:
+#|                    rec["error"] = err[-500:]
+#|                    start_failed += st == "start_failed"
+#|                if st != "ok" or rec.get("problems"):
+#|                    failures.append(rec)
+#|                layout.append_jsonl(d / "runs.jsonl", rec)       # 기록은 부모만 쓴다
+#|                if progress:
+#|                    progress("qwen", stored, asked)
+#|        if start_failed and start_failed == asked:
+#|            break
+#|    t = tries()
+#|    left = sorted(r["id"] for r in _requests(work) if _stored(work, r["id"]) is None and t.get(r["id"], 0) >= limit_tries)
+#|    out = {"ok": not left and start_failed == 0, "asked": asked, "stored": stored, "failed_tries": len(failures),
+#|           "gave_up": left[:50], "failures": failures[-20:], "status": status(work)}
+#|    if asked and start_failed == asked:
+#|        out |= {"fallback": "mcp", "note": "명령을 시작하지 못함: 방식 2(qwen next/put)로"}
+#|    elif left:
+#|        out["note"] = f"{limit_tries}번 물어도 검사를 통과하지 못한 요청은 방식 2(qwen next/put)나 사람 확인으로 남는다"
+#|    return out
+#|
+#|
+#|def python_command(script: str, *args: str) -> list:
+#|    """시험·대역용: 지금 파이썬으로 스크립트를 부르는 명령 목록."""
+#|    return [sys.executable, "-X", "utf8", script, *args]
+#|
+#|
+#|__all__ = ["plan", "next_batch", "put", "merged", "status", "run", "check", "prompt_of", "settings"]
+#@FILE rulekit/engine/work/report.py 54df3d22a0707aa2d0e0b221b1d6aac82711fa753887d041a8f970b32bcfb1a8
+#|"""3단계 판정·보고서를 작업 폴더에서(설계도 §10.2, §11.3 `audit_compare_start`·`audit_report_start`, M8).
+#|
+#|입력: `engine/input.json`(stage3-1). 그 `code`에 `"from_work": true`가 있으면 코드 규칙은 작업 폴더의 저장소
+#|(`coderules`가 끝까지 돈 것)에서 읽는다. 이전 사람 확인(`engine/reviews.jsonl`)은 판정 지문으로 이월한다(3-10).
+#|
+#|출력: `engine/report/model.json`(보고서 모형), `engine/report/verdicts.jsonl`(판정 기록, 지문 포함),
+#|`engine/report/index.html`(HTML 한 개).
+#|"""
+#|from __future__ import annotations
+#|
+#|import copy
+#|import time
+#|
+#|from .. import stage3
+#|from ..stage3 import review as rv
+#|from . import layout
+#|
+#|_ORDER = {c: i for i, c in enumerate(stage3.CATEGORIES)}
+#|
+#|
+#|def has_input(work) -> bool:
+#|    return layout.path(work, "input").exists()
+#|
+#|
+#|def _input(work) -> dict:
+#|    data = layout.read_json(layout.path(work, "input"))
+#|    if not isinstance(data, dict):
+#|        raise ValueError(f"엔진 입력이 없음: {layout.path(work, 'input')}")
+#|    data = copy.deepcopy(data)
+#|    data.setdefault("format", stage3.FORMAT)
+#|    code = data.get("code")
+#|    if isinstance(code, dict) and code.pop("from_work", False):
+#|        code["store"] = str(layout.path(work, "code_store"))
+#|    data["reviews"] = layout.read_jsonl(layout.path(work, "reviews"))
+#|    return data
+#|
+#|
+#|def run(work) -> dict:
+#|    t = time.perf_counter()
+#|    data = _input(work)
+#|    model = stage3.build(data)
+#|    text = stage3.render(model, (data.get("config") or {}).get("max_bytes"))
+#|    bad = stage3.check_html(model, text)
+#|    layout.write_json(layout.path(work, "model"), model)
+#|    layout.write_jsonl(layout.path(work, "verdicts"), model["records"])
+#|    p = layout.path(work, "html")
+#|    p.parent.mkdir(parents=True, exist_ok=True)
+#|    p.write_text(text, encoding="utf-8")
+#|    return {"ok": not bad, "engine": True, "summary": model["summary"], "reviews": {
+#|                k: (len(v) if isinstance(v, list) else v) for k, v in model["reviews"].items()},
+#|            "html": str(p), "html_check": bad or "통과", "seconds": round(time.perf_counter() - t, 1)}
+#|
+#|
+#|def review_next(work, limit=20) -> dict:
+#|    """확인 대기 판정(이월된 확인이 없는 것): 구분 순서(불일치 먼저)대로. 읽기만 한다(Qwen도 부를 수 있음)."""
+#|    recs = layout.read_jsonl(layout.path(work, "verdicts"))
+#|    if not recs:
+#|        return {"ok": False, "error": "판정 기록이 없음: 보고서(engine report)를 먼저 만듦"}
+#|    wait = [r for r in recs if "review" not in r]
+#|    wait.sort(key=lambda r: (_ORDER.get(r["category"], len(_ORDER)), r["function"]))
+#|    out = []
+#|    for r in wait[:int(limit)]:
+#|        d = {k: r[k] for k in ("fp", "function", "verdict", "category", "label") if k in r}
+#|        if r.get("review_stale"):
+#|            d["review_stale"] = r["review_stale"]
+#|        d["guide"] = [{k: g.get(k) for k in ("rule", "doc", "page", "quote") if g.get(k)} for g in r.get("guide") or ()]
+#|        d["code"] = [{k: c.get(k) for k in ("rule", "entry", "context") if c.get(k)} for c in r.get("code") or ()]
+#|        out.append(d)
+#|    return {"ok": True, "waiting": len(wait), "items": out}
+#|
+#|
+#|def review_put(work, fp: str, decision: str, by: str, note: str = "") -> dict:
+#|    """사람 확인 한 건을 기록한다(사람 전용: 명령줄이 콘솔 확인을 거친 뒤에만 부른다, MCP에는 없음)."""
+#|    recs = {r["fp"]: r for r in layout.read_jsonl(layout.path(work, "verdicts"))}
+#|    if fp not in recs:
+#|        return {"ok": False, "error": "이 지문의 판정이 지금 판정 기록에 없음(보고서를 다시 만든 뒤 확인)"}
+#|    row = rv.entry(recs[fp], decision, by, time.strftime("%Y-%m-%d %H:%M:%S"), note)
+#|    layout.append_jsonl(layout.path(work, "reviews"), row)
+#|    return {"ok": True, "recorded": row, "note": "다음 보고서부터 같은 지문의 판정에 이어 붙음"}
+#|
+#|
+#|__all__ = ["run", "has_input", "review_next", "review_put"]
 #@FILE rulekit/facts.py 2b15a44da6b8556e525d3708e26ecece6f2128b8c2929d85c6e3b5d0db5e4351
 #|"""사실 색인 facts-1(설계도 §9.3, M2).
 #|
@@ -32248,24 +33771,47 @@ if __name__ == "__main__":
 #|        else:
 #|            changed.append(f["id"])
 #|    return {"reused": reused, "changed": changed}
-#@FILE rulekit/jobs.py 22d5482fc8fd31aef1c425af2b34bf9642ba773622c6aa7d456232d3a836cec8
-#|"""Long steps run in the background: start returns at once, status is read separately.
+#@FILE rulekit/jobs.py 7cdd85f7f7b2f6b7f9c24a009fbb53ca1b8e4f5f76a511f5319969d2982ee730
+#|"""Long steps run in the background: start returns at once, status is read separately (design §11.2).
 #|
 #|Qwen Code on Windows cuts a foreground shell command at 2 minutes and an MCP call at 10 minutes; a scan of
 #|100,000 files can take longer. `job start` launches the same command detached and returns a job ID;
-#|`job status <id> --wait 100` waits at most 100 seconds and reports running/done/failed.
+#|`job status <id> --wait 100` waits at most 100 seconds and reports the state.
+#|
+#|Job ledger (folder `jobs/` in the work folder):
+#|- `<id>.json` status (args, key, state, result), `<id>.pid` process ID, `<id>.log` output,
+#|  `<id>.beat` heartbeat (time and progress, rewritten every few seconds by the running job).
+#|- `<key>.lock` the one running process of a command; the key is a fingerprint of the command's arguments.
+#|
+#|States: running / done / failed / interrupted ("중단됨(이어서 가능)": the process is gone without a result).
+#|A running job whose heartbeat is older than the stale limit is reported with `stale` (hang suspected).
+#|Steps that keep checkpoints (code rules export) resume from them when the same command is started again.
+#|
+#|Duplicates: `start` returns the live job of the same command instead of starting a second process. If two
+#|processes still start (two callers at once), the later one finds the lock held by a live job and stops itself
+#|before doing any work.
 #|"""
 #|from __future__ import annotations
 #|
+#|import hashlib
 #|import json
 #|import os
 #|import subprocess
 #|import sys
+#|import threading
 #|import time
 #|import uuid
+#|import warnings
 #|from pathlib import Path
 #|
 #|from . import store
+#|
+#|BEAT_S = float(os.environ.get("RULEKIT_JOB_BEAT", "5"))       # heartbeat interval
+#|STALE_S = float(os.environ.get("RULEKIT_JOB_STALE", "60"))    # a heartbeat older than this is stale
+#|WAIT_MAX = 100.0                                              # status waits at most this long (2-minute limit)
+#|INTERRUPTED_NOTE = "중단됨(이어서 가능): 같은 명령으로 다시 시작하면 저장된 지점부터 이어 합니다"
+#|
+#|_current: dict = {}
 #|
 #|
 #|def _dir(work) -> Path:
@@ -32274,10 +33820,17 @@ if __name__ == "__main__":
 #|    return p
 #|
 #|
+#|def key_of(args: list[str]) -> str:
+#|    return hashlib.sha256(json.dumps(list(args), ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+#|
+#|
 #|def start(work, args: list[str]) -> dict:
+#|    key = key_of(args)
+#|    for live in _live_with_key(work, key):
+#|        return dict(live, duplicate=True, note="같은 명령이 이미 실행 중입니다: 이 작업 ID로 상태를 보세요")
 #|    jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
 #|    d = _dir(work)
-#|    status = {"id": jid, "args": args, "state": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+#|    status = {"id": jid, "args": args, "key": key, "state": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S")}
 #|    store.write_json(d / f"{jid}.json", status)
 #|    log = open(d / f"{jid}.log", "w", encoding="utf-8")
 #|    cmd = [sys.executable, "-X", "utf8", "-m", "rulekit", "--work", str(work), "_runjob", jid, "--", *args]
@@ -32291,11 +33844,95 @@ if __name__ == "__main__":
 #|    env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent) + os.pathsep + env.get("PYTHONPATH", "")
 #|    env["PYTHONIOENCODING"] = "utf-8"
 #|    proc = subprocess.Popen(cmd, env=env, **kw)
+#|    log.close()
 #|    status["pid"] = proc.pid
+#|    with warnings.catch_warnings():             # the job outlives this handle on purpose (detached)
+#|        warnings.simplefilter("ignore", ResourceWarning)
+#|        del proc
 #|    # the pid goes to its own file: a fast job may already have written 'done' to the status file, and
 #|    # rewriting that file here would turn it back to 'running' (review: jobs.py race)
-#|    (d / f"{jid}.pid").write_text(str(proc.pid), encoding="utf-8")
+#|    (d / f"{jid}.pid").write_text(str(status["pid"]), encoding="utf-8")
 #|    return status
+#|
+#|
+#|def _live_with_key(work, key):
+#|    for p in sorted(_dir(work).glob("*.json")):
+#|        st = store.read_json(p) or {}
+#|        if st.get("key") == key and st.get("state") == "running":
+#|            cur = status(work, st["id"])
+#|            if cur["state"] == "running":
+#|                yield cur
+#|
+#|
+#|# ---------------------------------------------------------------- inside the job process
+#|
+#|def claim(work, jid: str) -> dict | None:
+#|    """Take the command's lock and start the heartbeat. Returns None when taken; when a live job already holds
+#|    the lock, returns that job's status (the caller stops). A lock left by a finished or dead job is taken over."""
+#|    d = _dir(work)
+#|    st = store.read_json(d / f"{jid}.json") or {}
+#|    key = st.get("key") or key_of(st.get("args") or [jid])
+#|    lock = d / f"{key}.lock"
+#|    for _ in range(5):
+#|        try:
+#|            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+#|        except FileExistsError:
+#|            try:
+#|                owner = json.loads(lock.read_text(encoding="utf-8") or "{}")
+#|            except (OSError, ValueError):
+#|                owner = {}
+#|            if owner.get("id") and owner["id"] != jid:
+#|                o = status(work, owner["id"])
+#|                if o["state"] == "running":
+#|                    return o
+#|            try:
+#|                lock.unlink()
+#|            except FileNotFoundError:
+#|                pass
+#|            continue
+#|        with os.fdopen(fd, "w", encoding="utf-8") as f:
+#|            f.write(json.dumps({"id": jid, "pid": os.getpid()}))
+#|        _current.update(work=work, id=jid, lock=lock, progress={})
+#|        _beat()
+#|        threading.Thread(target=_beater, daemon=True).start()
+#|        return None
+#|    raise RuntimeError("작업 잠금을 얻지 못함")
+#|
+#|
+#|def _beat() -> None:
+#|    cur = dict(_current)
+#|    if not cur:
+#|        return
+#|    p = _dir(cur["work"]) / f"{cur['id']}.beat"
+#|    tmp = p.with_name(p.name + ".tmp")
+#|    tmp.write_text(json.dumps({"at": time.time(), "progress": cur.get("progress") or {}}, ensure_ascii=False),
+#|                   encoding="utf-8")
+#|    os.replace(tmp, p)
+#|
+#|
+#|def _beater() -> None:
+#|    while _current:
+#|        time.sleep(BEAT_S)
+#|        try:
+#|            _beat()
+#|        except OSError:
+#|            pass
+#|
+#|
+#|def progress(phase: str, done, total=None) -> None:
+#|    """Steps report progress here; it goes into the heartbeat file (no effect outside a job)."""
+#|    if _current:
+#|        _current["progress"] = {"phase": phase, "done": done, "total": total}
+#|
+#|
+#|def release() -> None:
+#|    lock = _current.get("lock")
+#|    _current.clear()
+#|    if lock is not None:
+#|        try:
+#|            lock.unlink()
+#|        except FileNotFoundError:
+#|            pass
 #|
 #|
 #|def finish(work, jid: str, ok: bool, result) -> None:
@@ -32305,9 +33942,11 @@ if __name__ == "__main__":
 #|    store.write_json(p, st)
 #|
 #|
+#|# ---------------------------------------------------------------- status
+#|
 #|def status(work, jid: str, wait: float = 0) -> dict:
 #|    p = _dir(work) / f"{jid}.json"
-#|    deadline = time.time() + wait
+#|    deadline = time.time() + max(0.0, min(float(wait or 0), WAIT_MAX))
 #|    while True:
 #|        st = store.read_json(p)
 #|        if st is None:
@@ -32320,14 +33959,29 @@ if __name__ == "__main__":
 #|                pass
 #|        if st["state"] != "running" or time.time() >= deadline:
 #|            break
+#|        if st.get("pid") and not _alive(st["pid"]):
+#|            again = store.read_json(p) or st       # it may have finished just now
+#|            again.setdefault("pid", st["pid"])
+#|            st = again
+#|            break
 #|        time.sleep(1)
 #|    log = _dir(work) / f"{jid}.log"
 #|    if log.exists():
 #|        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
 #|        st["log_tail"] = lines[-15:]
-#|    if st["state"] == "running" and st.get("pid") and not _alive(st["pid"]):
-#|        st["state"] = "stopped"
-#|        st["note"] = "프로세스가 결과를 남기지 않고 끝났습니다(강제 종료 가능성). 같은 명령으로 다시 시작하세요"
+#|    beat = _dir(work) / f"{jid}.beat"
+#|    if beat.exists():
+#|        try:
+#|            b = json.loads(beat.read_text(encoding="utf-8"))
+#|            st["progress"], st["beat_age_s"] = b.get("progress") or {}, round(time.time() - b["at"], 1)
+#|        except (OSError, ValueError, KeyError):
+#|            pass
+#|    if st["state"] == "running":
+#|        if st.get("pid") and not _alive(st["pid"]):
+#|            st["state"], st["note"] = "interrupted", INTERRUPTED_NOTE
+#|        elif st.get("beat_age_s") is not None and st["beat_age_s"] > STALE_S:
+#|            st["stale"] = True
+#|            st["note"] = f"심장 박동이 {st['beat_age_s']:.0f}초 없음: 멈춤 의심(프로세스는 살아 있음, 직접 끝낸 뒤 다시 시작)"
 #|    return st
 #|
 #|
@@ -33489,7 +35143,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["LINK_VERSION", "link", "run_case", "Linker", "Graph", "LinkError"]
-#@FILE rulekit/mcp_server.py fdffdfa429f1aaa58d8f43d0fcc2021daed0ca3c81c7bf8d64d0dd55270de16a
+#@FILE rulekit/mcp_server.py f0f7de04eb11b5f1bb253d2b950c97ec4df7288f6e27c697fabc52af1a8bcb20
 #|"""MCP server over stdio (newline-delimited JSON-RPC 2.0), standard library only.
 #|
 #|Register in Qwen Code settings.json:
@@ -33529,6 +35183,13 @@ if __name__ == "__main__":
 #|        from .cli import _load_rows
 #|        return _load_rows(args["tree_file"])
 #|    return None
+#|
+#|
+#|def _text(args):
+#|    if not args.get("file"):
+#|        raise ValueError("answer 또는 file이 필요합니다")
+#|    from pathlib import Path
+#|    return Path(args["file"]).read_text(encoding="utf-8-sig")
 #|
 #|
 #|def _rows(args, key):
@@ -33661,11 +35322,61 @@ if __name__ == "__main__":
 #|          "(allow_incomplete:true면 미완료 표시를 달고 대조).", {"allow_incomplete": B}, [],
 #|          lambda w, a: api.compare_run(w, a.get("allow_incomplete", False))),
 #|    _tool("report_build", "판정 보고서 HTML.", {}, [], lambda w, a: api.report_build(w)),
+#|    _tool("engine_code_rules", "판정 엔진 2단계: 코드 규칙을 진입점 묶음마다 저장소에 쌓는다(오래 걸림: background:true로 시작하고 "
+#|          "job_status로 본다). 끊기면 같은 인자로 다시 시작하면 끝난 묶음은 건너뛴다. roots는 code_index 때와 같게.",
+#|          {"roots": SL, "batch": I, "reset": B}, ["roots"],
+#|          lambda w, a: api.engine_code_rules(w, a["roots"], a.get("batch"), a.get("reset", False))),
+#|    _tool("engine_report", "판정 엔진 3단계: engine/input.json으로 판정하고 보고서 HTML 한 개를 만든다. 이전 사람 확인은 판정 지문으로 "
+#|          "이어 붙는다(지문이 바뀐 판정은 '다시 확인'으로 표시).", {}, [], lambda w, a: api.engine_report(w)),
+#|    _tool("engine_status", "판정 엔진 작업 폴더 상황(코드 규칙 수, Qwen 요청, 판정 요약, 사람 확인 수).", {}, [],
+#|          lambda w, a: api.engine_status(w)),
+#|    _tool("engine_review_next", "사람 확인을 기다리는 판정(불일치 먼저). 읽기만 한다. 확정은 사람이 명령줄에서 한다.", {"limit": I}, [],
+#|          lambda w, a: api.engine_review_next(w, a.get("limit", 20))),
+#|    _tool("engine_qwen_plan", "1단계 판단 요청 목록을 만든다(선별·1회차·2회차·값 표). 같은 내용이면 같은 ID라 받은 답은 그대로 쓰인다.",
+#|          {}, [], lambda w, a: api.engine_qwen_plan(w)),
+#|    _tool("engine_qwen_status", "1단계 판단 요청과 받은 답의 수.", {}, [], lambda w, a: api.engine_qwen_status(w)),
+#|    _tool("engine_qwen_next", "답이 없는 판단 요청과 지시문(방식 2). 지시문대로 판단해 답 JSON만 engine_qwen_put으로 넘긴다.",
+#|          {"limit": I}, [], lambda w, a: api.engine_qwen_next(w, a.get("limit", 1))),
+#|    _tool("engine_qwen_put", "판단 답을 넘긴다(방식 2). answer는 답 JSON 객체, 또는 그 JSON을 쓴 파일 경로 file. 스키마 검사에 걸리면 "
+#|          "저장하지 않고 problems를 돌려준다.", {"id": S, "answer": {"type": "object"}, "file": S}, ["id"],
+#|          lambda w, a: api.engine_qwen_put(w, a["id"], a["answer"] if a.get("answer") is not None else _text(a))),
+#|    _tool("engine_qwen_run", "방식 1: 설정 명령(config.qwen.command)을 요청마다 자식 프로세스로 부른다(background:true로). 명령이 없거나 "
+#|          "시작되지 않으면 fallback: mcp(방식 2)를 돌려준다.", {"limit": I}, [],
+#|          lambda w, a: api.engine_qwen_run(w, a.get("limit"))),
 #|    _tool("status", "전체 진행 상황.", {}, [], lambda w, a: api.status(w)),
 #|    _tool("job_status", "background로 시작한 작업의 상태. wait초(100 이하)까지 기다린다.", {"id": S, "wait": {"type": "number"}},
 #|          ["id"], lambda w, a: api.job_status(w, a["id"], a.get("wait", 0))),
 #|]
 #|BY_NAME = {t["name"]: t for t in TOOLS}
+#|
+#|# 설계도 §11.3의 서버 다섯(분야별). 한 프로세스가 `mcp --server 이름`으로 그 분야 도구만 낸다(이름 없으면 전부).
+#|SERVERS = {
+#|    "rk-guide": ("guideline_", "engine_qwen_"),
+#|    "rk-code": ("code_", "engine_code_", "boundary_"),
+#|    "rk-terms": ("terms_", "codes_"),
+#|    "rk-db": ("db_", "sql_check"),
+#|    "rk-audit": ("rules_", "compare_", "report_", "engine_report", "engine_review_", "engine_status"),
+#|}
+#|COMMON = ("status", "job_status", "mcp_tools_put", "mcp_tools_get")
+#|# 오래 걸리는 도구: background를 주지 않아도 작업으로 시작한다(§11.2: 도구는 수 초 안에 끝난다)
+#|JOB_ONLY = ("engine_code_rules", "engine_qwen_run")
+#|
+#|
+#|def server_of(name: str) -> str | None:
+#|    if name in COMMON:
+#|        return None
+#|    hit = [k for k, pre in SERVERS.items() if any(name.startswith(p) for p in pre)]
+#|    if len(hit) != 1:
+#|        raise KeyError(f"도구 {name}의 서버가 {len(hit)}개")
+#|    return hit[0]
+#|
+#|
+#|def tools_for(server: str | None) -> list:
+#|    if server is None:
+#|        return TOOLS
+#|    if server not in SERVERS:
+#|        raise ValueError(f"서버 이름은 {', '.join(SERVERS)} 중 하나")
+#|    return [t for t in TOOLS if server_of(t["name"]) in (None, server)]
 #|
 #|# command-line form of each tool for background runs
 #|_CLI = {
@@ -33689,6 +35400,10 @@ if __name__ == "__main__":
 #|    + sum((["--table", x] for x in a.get("tables") or []), []) + (["--all-terms"] if a.get("all_terms") else [])
 #|    + (["--all-code"] if a.get("all_code") else []) + (["--rule-terms"] if a.get("rule_terms") else []),
 #|    "rules_check": lambda a: ["rules", "check"],
+#|    "engine_code_rules": lambda a: ["engine", "code-rules"] + sum((["--root", x] for x in a.get("roots") or []), [])
+#|    + (["--batch", str(a["batch"])] if a.get("batch") else []) + (["--reset"] if a.get("reset") else []),
+#|    "engine_report": lambda a: ["engine", "report"],
+#|    "engine_qwen_run": lambda a: ["engine", "qwen", "run"] + (["--limit", str(a["limit"])] if a.get("limit") else []),
 #|    "report_build": lambda a: ["report"],
 #|    "status": lambda a: ["status"],
 #|    "guideline_coverage": lambda a: ["guideline", "coverage"],
@@ -33696,19 +35411,19 @@ if __name__ == "__main__":
 #|}
 #|
 #|
-#|def call(work, name, args) -> dict:
+#|def call(work, name, args, server=None) -> dict:
 #|    t = BY_NAME.get(name)
-#|    if t is None:
+#|    if t is None or (server is not None and t not in tools_for(server)):
 #|        raise KeyError(f"없는 도구: {name}")
 #|    args = dict(args or {})
-#|    if args.pop("background", False):
+#|    if args.pop("background", False) or name in JOB_ONLY:
 #|        if name not in _CLI:
 #|            raise ValueError(f"{name}은 background로 실행할 수 없습니다(바로 끝나는 도구)")
 #|        return api.job_start(work, _CLI[name](args))
 #|    return t["_fn"](work, args)
 #|
 #|
-#|def handle(work, msg) -> dict | None:
+#|def handle(work, msg, server=None) -> dict | None:
 #|    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
 #|    if mid is None:  # notification
 #|        return None
@@ -33716,15 +35431,15 @@ if __name__ == "__main__":
 #|        if method == "initialize":
 #|            res = {"protocolVersion": params.get("protocolVersion", PROTOCOL),
 #|                   "capabilities": {"tools": {"listChanged": False}},
-#|                   "serverInfo": {"name": "rulekit", "version": "1.0.0"},
+#|                   "serverInfo": {"name": server or "rulekit", "version": "1.0.0"},
 #|                   "instructions": "지침·코드 규칙 장부 도구. 판단은 모델이, 다시 확인할 수 있는 사실 검사와 기록은 이 도구가 한다."}
 #|        elif method == "ping":
 #|            res = {}
 #|        elif method == "tools/list":
-#|            res = {"tools": [{k: v for k, v in t.items() if k != "_fn"} for t in TOOLS]}
+#|            res = {"tools": [{k: v for k, v in t.items() if k != "_fn"} for t in tools_for(server)]}
 #|        elif method == "tools/call":
 #|            try:
-#|                out = call(work, params.get("name"), params.get("arguments"))
+#|                out = call(work, params.get("name"), params.get("arguments"), server)
 #|                res = {"content": [{"type": "text", "text": store.dumps(out)}], "isError": False}
 #|            except Exception as e:  # tool errors go back to the model as results
 #|                res = {"content": [{"type": "text", "text": store.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"})}],
@@ -33736,7 +35451,8 @@ if __name__ == "__main__":
 #|        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(e), "data": traceback.format_exc()[-1500:]}}
 #|
 #|
-#|def serve(work, stdin=None, stdout=None) -> None:
+#|def serve(work, stdin=None, stdout=None, server=None) -> None:
+#|    tools_for(server)                   # 이름이 틀리면 시작하지 않는다
 #|    stdin = stdin or sys.stdin
 #|    stdout = stdout or sys.stdout
 #|    if hasattr(stdin, "reconfigure"):
@@ -33755,7 +35471,7 @@ if __name__ == "__main__":
 #|            continue
 #|        batch = msg if isinstance(msg, list) else [msg]
 #|        for m in batch:
-#|            out = handle(work, m)
+#|            out = handle(work, m, server)
 #|            if out is not None:
 #|                stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
 #|                stdout.flush()
@@ -36086,7 +37802,7 @@ if __name__ == "__main__":
 #|            obj[name] = value
 #|        else:
 #|            obj = obj[name]
-#@FILE skills/rule-audit/SKILL.md b8af1f0a5379dcc000bbdcefbb7f72865270d0eff56f4128264419d201499829
+#@FILE skills/rule-audit/SKILL.md 35e5e37a495b0f713d54cf09e264b18c8405c8df8b613013fda3c768021701ed
 #|---
 #|name: rule-audit
 #|description: 복지 사업안내(지침) PDF와 업무 시스템 소스를 같은 용어·같은 형식의 규칙으로 만들고 대조해 미구현·오구현 후보를 찾는다. 지침 규칙 도출(1단계), 소스 규칙 도출(2단계), 대조·보고(3단계), 용어 통일, 연계 시스템 몫 제외, 기준값 오라클 조회 때 사용한다.
@@ -36101,7 +37817,7 @@ if __name__ == "__main__":
 #|
 #|## 0. 도구 부르는 법
 #|
-#|MCP 서버 `rulekit`이 등록되어 있으면 그 도구(`terms_resolve`, `rules_put` 등)를 쓴다. 없으면 명령줄을 쓴다.
+#|MCP 서버 `rulekit`이 등록되어 있으면 그 도구(`terms_resolve`, `rules_put` 등)를 쓴다. 없으면 명령줄을 쓴다. 분야별 서버(`rk-guide`·`rk-code`·`rk-terms`·`rk-db`·`rk-audit`)로 나눠 등록되어 있으면 도구 이름은 같고 서버만 다르다.
 #|명령은 cmd 문법으로 한 줄씩 실행한다. 출력은 JSON 하나다.
 #|
 #|```
@@ -36263,6 +37979,21 @@ if __name__ == "__main__":
 #|   - 적용 제외(연계 시스템: …)·(수작업): 분모에서 빠지고 보고서에 따로 나온다.
 #|   - 지침 근거 없음 후보(코드→지침): 코드에만 있는 조건.
 #|5. 보고할 때 "후보"라고 쓴다. 확정은 사람이 한다. 가상 예제나 일부 범위의 결과를 전체 정확도로 표현하지 않는다.
+#|
+#|## 4.1 판정 엔진 경로 (작업 폴더에 `engine/input.json`이 있을 때)
+#|
+#|`engine/input.json`이 있으면 `RK compare run`과 `RK report`는 판정 엔진으로 간다. 현황은 `RK engine status`(MCP `engine_status`).
+#|
+#|1. 코드 규칙: `RK engine code-rules --root <소스>`(MCP `engine_code_rules`). 항상 뒤에서 작업으로 돌고 작업 ID를 준다. `RK job status <id> --wait 100`을 되풀이한다.
+#|   - `state`가 `interrupted`(중단됨, 이어서 가능)면 같은 명령을 다시 내린다. 끝난 진입점 묶음은 건너뛰고 이어 한다.
+#|   - 같은 명령이 이미 돌고 있으면 새로 시작하지 않고 그 작업 ID를 돌려준다(`duplicate: true`).
+#|   - 소스나 설정이 바뀌어 저장소와 맞지 않으면 거절한다. 그때만 `--reset`.
+#|2. 지침 판단(1단계 조각이 규칙인지, 규칙의 내용, 표): `RK engine qwen plan`으로 요청을 만든다. 같은 내용의 요청은 같은 ID이고, 이미 받은 답은 다시 묻지 않는다.
+#|   - 방식 2(이 세션이 판단): `RK engine qwen next --limit 5` → 각 요청의 `prompt`를 읽고 그 안의 답 형식(JSON 하나)대로 답을 작업 폴더 안 파일에 쓴다 → `RK engine qwen put --id <요청 ID> --from <파일>`. `ok: false`면 `problems`를 보고 답을 고쳐 다시 넣는다. 조각을 빼거나 지어내지 않는다.
+#|   - 방식 1(도구가 Qwen을 자식으로 부름): 설정 `config.qwen.command`가 있을 때 `RK engine qwen run`(MCP `engine_qwen_run`, 뒤에서 작업). 결과에 `fallback: "mcp"`가 있으면 방식 2로 남은 요청을 처리한다. 방식 1이 돌고 있는 동안 같은 요청을 방식 2로 넣지 않는다.
+#|   - `RK engine qwen status`에서 `pending`이 0이 될 때까지 되풀이한다. 규칙으로 분류된 조각이 생기면 다음 차례 요청이 자동으로 더해진다.
+#|3. 판정과 보고서: `RK engine report`(MCP `engine_report`). 보고서는 `engine/report/index.html` 한 개다.
+#|4. 판정 확인은 **사람만** 한다. `RK engine review next`로 확인할 판정을 볼 수는 있지만, `review put`은 사람이 콘솔에서 직접 입력해야 기록된다(파이프·파일 입력은 거절). 이 스킬은 `review put`을 실행하지 않는다. 같은 판정이면 다음 실행에도 확인이 이어지고, 판정 근거가 바뀌면 그 확인은 '다시 확인 필요'로 표시된다.
 #|
 #|## 5. 하지 않는 일
 #|
@@ -151835,6 +153566,69 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    print("다시 쓴 사례:", write())
+#@FILE tests/fixtures/fake_qwen.py b9617e279b28ecc4de2f825bcb612a9ebd69a61d081afcc3bfbb26b2158be6e0
+#|"""대역 Qwen(시험용): 지시문 파일을 읽고 정답표에서 답을 찾아 JSON 한 개를 출력한다.
+#|
+#|사용: fake_qwen.py <지시문 파일> <정답표 JSON(oracle 답 형식, fragment 글 열쇠)> [모드]
+#|모드: ok(기본) | prose(설명 글 속 ```json 칸으로) | bad(분류를 틀리게) | sleep(오래 멈춤) | spawn(손자를 남기고 멈춤)
+#|"""
+#|import json
+#|import os
+#|import subprocess
+#|import sys
+#|import time
+#|
+#|sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+#|from rulekit.engine.work.prompts import payload_of  # noqa: E402
+#|
+#|
+#|def norm(t):
+#|    return " ".join((t or "").split())
+#|
+#|
+#|def main():
+#|    prompt = open(sys.argv[1], encoding="utf-8").read()
+#|    table = json.load(open(sys.argv[2], encoding="utf-8"))
+#|    mode = sys.argv[3] if len(sys.argv) > 3 else "ok"
+#|    if mode == "sleep":
+#|        time.sleep(60)
+#|    if mode == "spawn":
+#|        with open(sys.argv[4], "w") as f:
+#|            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+#|            f.write(str(child.pid))
+#|        time.sleep(60)
+#|    p = payload_of(prompt)
+#|    kind = p["kind"]
+#|    if kind == "tables":
+#|        a = next(x for x in table.get("tables") or () if x["table"] == p["table"])
+#|        ans = {k: v for k, v in a.items() if k != "table"}
+#|    elif kind == "screen":
+#|        by = {norm(x["fragment"]): x["class"] for x in table.get("select") or ()}
+#|        ans = {"select": [{"fid": f["fid"], "class": by[f["text"]] if mode != "bad" else "모름"}
+#|                          for f in p["fragments"] if f["text"] in by]}
+#|    else:
+#|        rnd = 1 if kind == "fill-1" else 2
+#|        fill, links = [], []
+#|        for f in p["fragments"]:
+#|            a = next((x for x in table.get("fill") or () if norm(x.get("fragment")) == f["text"] and x.get("round", 1) == rnd),
+#|                     None)
+#|            if a is None:                # 정답표에 그 회차 답이 없으면 답하지 않는다(그 조각은 열린 채로 남음)
+#|                continue
+#|            fill.append(dict({k: v for k, v in a.items() if k not in ("fragment", "round", "fid")}, fid=f["fid"]))
+#|            for k in table.get("links") or ():
+#|                if norm(k.get("fragment")) == f["text"] and k.get("round", rnd) == rnd:
+#|                    links.append(dict({x: v for x, v in k.items() if x not in ("fragment", "round")}, fid=f["fid"]))
+#|        ans = {"fill": fill}
+#|        if links:
+#|            ans["links"] = links
+#|    text = json.dumps(ans, ensure_ascii=False)
+#|    if mode == "prose":
+#|        text = "다음과 같이 판단했습니다.\n```json\n" + text + "\n```\n끝."
+#|    sys.stdout.write(text)
+#|
+#|
+#|if __name__ == "__main__":
+#|    main()
 #@FILE tests/fixtures/income/mappers/IncomeMapper.xml 8503a34fe42fd05d1322e65fbb45edbb1c7cc69c274c9ef6e2344e4efc1fa1b3
 #|<mapper namespace="Income">
 #|  <select id="findInputs">
@@ -153692,6 +155486,171 @@ if __name__ == "__main__":
 #|            self.assertTrue(api.source_config()["gitlab_mcp"]["read_only"])
 #|        finally:
 #|            shutil.rmtree(tmp, ignore_errors=True)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_code_stream.py 75042ae54e313e0aad4a99c3ede10006fb42e47a698a31a8ff47b98525377568
+#|"""M8: 진입점 묶음 내보내기(코드 규칙 저장소)와 이어 하기.
+#|
+#|- 한 번에 메모리로 만든 결과(build)와 묶음마다 sqlite 저장소에 쌓은 결과가 규칙·경로·읽기·장부·근거·통계·접점까지 같다.
+#|- 중간에 끊긴 뒤 같은 저장소로 다시 돌리면 끝난 묶음을 건너뛰고 같은 결과를 낸다.
+#|- 저장소의 묶음은 허용한 자료형만 되살린다(임의 객체 거절). 입력 지문이 다르면 이어 하지 않는다.
+#|- 작업 폴더 명령(engine code-rules)이 같은 결과를 내고, 두 번째 실행은 모든 묶음을 건너뛴다.
+#|"""
+#|import json
+#|import pickle
+#|import shutil
+#|import sqlite3
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import facts as F, linker as L, platform as P, store
+#|from rulekit.engine import codeside as C
+#|from rulekit.engine.codepath import stream
+#|from rulekit.engine.codepath.base import CodeError
+#|from rulekit.engine.e2e import Glossary
+#|from rulekit.engine.work import coderules as EC, layout as EL
+#|from tests.scale import measure_paths as M, synth
+#|
+#|UNITS = 6
+#|
+#|
+#|def _make(work: Path):
+#|    roots = {name: work / "src" / name for name in ("online", "batch")}
+#|    for i, (name, root) in enumerate(roots.items()):
+#|        synth.generate(root, UNITS, seed=i, traps=True, system=name)
+#|    F.build([f"{k}={v}" for k, v in roots.items()], work / "facts.sqlite", profile=P.load(), workers=1)
+#|    L.link(work / "facts.sqlite", work / "graph.sqlite", P.load())
+#|    return [f"{k}={v}" for k, v in roots.items()]
+#|
+#|
+#|def _side(work, g, batch=0):
+#|    prof, db = M.model(work / "facts.sqlite", 7)
+#|    return C.CodeSide(g, EC.reader(work / "facts.sqlite", [f"{k}={work / 'src' / k}" for k in ("online", "batch")]),
+#|                      Glossary(M.GLOSSARY), prof, C._platform(prof), db, {"entry_batch": batch} if batch else None)
+#|
+#|
+#|def _j(xs):
+#|    return [json.loads(json.dumps(x, ensure_ascii=False, default=str)) for x in xs]
+#|
+#|
+#|def _of_store(st):
+#|    return {"rules": _j(st.iter_rules()), "paths": _j(st.iter_paths()), "reads": _j(st.iter_reads()),
+#|            "ledger": _j(st.iter_ledger()), "evidence": _j(st.iter_evidence()), "stats": st.final_stats(),
+#|            "points": sorted(map(str, st.points()))}
+#|
+#|
+#|class StreamTest(unittest.TestCase):
+#|    @classmethod
+#|    def setUpClass(cls):
+#|        cls.tmp = Path(tempfile.mkdtemp())
+#|        cls.work = cls.tmp / "w"
+#|        cls.roots = _make(cls.work)
+#|        cls.g = L.Graph(cls.work / "graph.sqlite")
+#|        cs = _side(cls.work, cls.g)
+#|        rules, paths, reads = cs.build()
+#|        cls.ref = {"rules": _j(rules), "paths": _j(paths), "reads": _j(reads), "ledger": _j(cs.ledger),
+#|                   "evidence": _j(cs.evidence.items()), "stats": dict(cs.stats),
+#|                   "points": sorted(map(str, cs.points))}
+#|
+#|    @classmethod
+#|    def tearDownClass(cls):
+#|        cls.g.close()
+#|        shutil.rmtree(cls.tmp, ignore_errors=True)
+#|
+#|    def _sql(self, name, batch, stop_after=0, fp="fp"):
+#|        st = stream.SqlStore(self.tmp / name)
+#|        cs = _side(self.work, self.g, batch)
+#|
+#|        def prog(phase, k, n):
+#|            if stop_after and phase == "walk" and k == stop_after:
+#|                raise KeyboardInterrupt("멈춤 모의")
+#|        try:
+#|            cs.export(st, fingerprint=fp, progress=prog)
+#|            return _of_store(st), st.done_count()
+#|        finally:
+#|            st.close()
+#|
+#|    def test_reference_is_not_empty(self):
+#|        self.assertGreater(len(self.ref["rules"]), 10)
+#|        self.assertGreater(len(self.ref["paths"]), 5)
+#|
+#|    def test_one_batch_and_many_batches_equal_build(self):
+#|        for batch in (0, 3):
+#|            out, _ = self._sql(f"s{batch}.sqlite", batch)
+#|            for k in self.ref:
+#|                self.assertEqual(out[k], self.ref[k], f"batch={batch} {k}")
+#|
+#|    def test_interrupted_export_resumes_to_the_same_result(self):
+#|        with self.assertRaises(KeyboardInterrupt):
+#|            self._sql("r.sqlite", 2, stop_after=3)
+#|        st = stream.SqlStore(self.tmp / "r.sqlite")
+#|        try:
+#|            self.assertEqual(st.done_count(), 3)
+#|            self.assertFalse(st.finished())
+#|        finally:
+#|            st.close()
+#|        out, done = self._sql("r.sqlite", 2)
+#|        for k in self.ref:
+#|            self.assertEqual(out[k], self.ref[k], k)
+#|
+#|    def test_other_fingerprint_or_batch_is_refused(self):
+#|        with self.assertRaises(KeyboardInterrupt):
+#|            self._sql("f.sqlite", 2, stop_after=1)
+#|        with self.assertRaises(CodeError):
+#|            self._sql("f.sqlite", 2, fp="other")
+#|        with self.assertRaises(CodeError):
+#|            self._sql("f.sqlite", 3)
+#|
+#|    def test_store_refuses_foreign_objects(self):
+#|        import os
+#|        for bad in (pickle.dumps(os.system, protocol=5), pickle.dumps(shutil.rmtree, protocol=5),
+#|                    pickle.dumps(sqlite3.Row, protocol=5)):
+#|            with self.assertRaises(CodeError):
+#|                stream.loads(bad)
+#|        self.assertEqual(stream.loads(stream.dumps({"a": (1, frozenset({2}))})), {"a": (1, frozenset({2}))})
+#|
+#|
+#|class WorkFolderTest(unittest.TestCase):
+#|    """engine code-rules: 작업 폴더의 색인·그래프·엔진 입력으로, 이어 하기와 입력 지문."""
+#|
+#|    def setUp(self):
+#|        self.tmp = Path(tempfile.mkdtemp())
+#|        self.work = self.tmp / "w"
+#|        self.roots = _make(self.work)
+#|        for src, key in (("facts.sqlite", "code_facts"), ("graph.sqlite", "code_link")):
+#|            dst = store.path(self.work, key)
+#|            dst.parent.mkdir(parents=True, exist_ok=True)
+#|            shutil.copyfile(self.work / src, dst)
+#|        prof, db = M.model(self.work / "facts.sqlite", 7)
+#|        EL.write_json(EL.path(self.work, "input"), {"code": {"format": C.FORMAT, "glossary": M.GLOSSARY,
+#|                                                             "profile": prof, "db": db, "limits": {}}})
+#|
+#|    def tearDown(self):
+#|        shutil.rmtree(self.tmp, ignore_errors=True)
+#|
+#|    def test_run_twice_resumes_everything_and_reads_back(self):
+#|        a = EC.run(self.work, self.roots, batch=4)
+#|        self.assertTrue(a["ok"])
+#|        self.assertEqual(a["resumed_batches"], 0)
+#|        b = EC.run(self.work, self.roots, batch=4)
+#|        self.assertGreater(b["resumed_batches"], 0)
+#|        self.assertEqual(a["counts"], b["counts"])
+#|        rules, paths, reads, meta = C.from_store(EL.path(self.work, "code_store"))
+#|        self.assertEqual(len(rules), a["counts"]["rules"])
+#|        self.assertEqual(len(paths), a["counts"]["paths"])
+#|        # 묶음 크기가 다르면 저장소를 다시 쓰라고 거절, reset이면 처음부터
+#|        with self.assertRaises(CodeError):
+#|            EC.run(self.work, self.roots, batch=5)
+#|        c = EC.run(self.work, self.roots, batch=5, reset=True)
+#|        self.assertEqual(c["counts"], a["counts"])
+#|
+#|    def test_missing_index_or_input_is_reported(self):
+#|        store.path(self.work, "code_link").unlink()
+#|        with self.assertRaises(ValueError):
+#|            EC.run(self.work, self.roots)
 #|
 #|
 #|if __name__ == "__main__":
@@ -156154,6 +158113,223 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
+#@FILE tests/test_engine_jobs.py 78c4b499042ae97d1c852ad47dae85b621c63f36d0c3e40d13192eef714fa91c
+#|"""M8 완료 기준(설계도 §18): 2분 제한 모의, 고아 프로세스 시험, 작업 장부(심장 박동·중복 정지·중단 뒤 이어 하기).
+#|
+#|Qwen Code는 전경 명령을 2분에 끊는다. 오래 걸리는 명령은 job start가 곧바로 작업 ID를 돌려주고, job status는
+#|100초 넘게 기다리지 않는다. 작업 프로세스가 죽으면 상태는 '중단됨(이어서 가능)'이고, 같은 명령을 다시 시작하면
+#|코드 규칙 저장소의 끝난 묶음부터 이어 한다.
+#|"""
+#|import json
+#|import os
+#|import shutil
+#|import signal
+#|import subprocess
+#|import sys
+#|import tempfile
+#|import time
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import jobs, store
+#|from rulekit.engine import codeside as C
+#|from rulekit.engine.work import layout as EL, qwen as EQ
+#|from tests.scale import measure_paths as M
+#|from tests.test_code_stream import _make
+#|
+#|REPO = Path(__file__).resolve().parent.parent
+#|FAKE = str(REPO / "tests" / "fixtures" / "fake_qwen.py")
+#|
+#|
+#|def _kill(pid):
+#|    if os.name == "nt":
+#|        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)   # 그 프로세스만(/T 없음)
+#|    else:
+#|        os.kill(pid, signal.SIGKILL)
+#|
+#|
+#|def _alive(pid):
+#|    return jobs._alive(pid)
+#|
+#|
+#|class JobBase(unittest.TestCase):
+#|    def setUp(self):
+#|        self.tmp = Path(tempfile.mkdtemp())
+#|        self.work = self.tmp / "w"
+#|        self.work.mkdir()
+#|        self._env = {k: os.environ.get(k) for k in ("RULEKIT_JOB_BEAT", "RULEKIT_JOB_STALE")}
+#|        os.environ["RULEKIT_JOB_BEAT"] = "0.2"
+#|
+#|    def tearDown(self):
+#|        for k, v in self._env.items():
+#|            if v is None:
+#|                os.environ.pop(k, None)
+#|            else:
+#|                os.environ[k] = v
+#|        shutil.rmtree(self.tmp, ignore_errors=True)
+#|
+#|    def wait_done(self, jid, limit=120):
+#|        end = time.time() + limit
+#|        while time.time() < end:
+#|            st = jobs.status(self.work, jid, wait=5)
+#|            if st["state"] != "running":
+#|                return st
+#|        self.fail(f"작업이 {limit}초 안에 끝나지 않음: {jid}")
+#|
+#|
+#|class CodeRulesJobTest(JobBase):
+#|    def setUp(self):
+#|        super().setUp()
+#|        self.roots = _make(self.work)
+#|        for src, key in (("facts.sqlite", "code_facts"), ("graph.sqlite", "code_link")):
+#|            dst = store.path(self.work, key)
+#|            dst.parent.mkdir(parents=True, exist_ok=True)
+#|            shutil.copyfile(self.work / src, dst)
+#|        prof, db = M.model(self.work / "facts.sqlite", 7)
+#|        EL.write_json(EL.path(self.work, "input"), {"code": {"format": C.FORMAT, "glossary": M.GLOSSARY,
+#|                                                             "profile": prof, "db": db, "limits": {}}})
+#|        self.args = ["engine", "code-rules", *sum((["--root", r] for r in self.roots), []), "--batch", "1"]
+#|
+#|    def test_start_returns_at_once_and_status_wait_is_bounded(self):
+#|        t = time.perf_counter()
+#|        st = jobs.start(self.work, self.args)
+#|        self.assertLess(time.perf_counter() - t, 5)
+#|        self.assertEqual(st["state"], "running")
+#|        again = jobs.start(self.work, self.args)                 # 같은 명령: 새 프로세스 없이 같은 작업
+#|        self.assertTrue(again.get("duplicate"))
+#|        self.assertEqual(again["id"], st["id"])
+#|        t = time.perf_counter()
+#|        jobs.status(self.work, st["id"], wait=0.5)
+#|        self.assertLess(time.perf_counter() - t, 5)
+#|        t = time.perf_counter()
+#|        old, jobs.WAIT_MAX = jobs.WAIT_MAX, 1.0                  # 상한(기본 100초)을 넘는 wait는 상한까지만
+#|        try:
+#|            jobs.status(self.work, st["id"], wait=1000)
+#|        finally:
+#|            jobs.WAIT_MAX = old
+#|        self.assertLess(time.perf_counter() - t, 10)
+#|        done = self.wait_done(st["id"])
+#|        self.assertEqual(done["state"], "done", done.get("log_tail"))
+#|        self.assertTrue(done["result"]["ok"])
+#|        self.assertIn("progress", done)
+#|
+#|    def test_killed_job_is_interrupted_and_resumes(self):
+#|        st = jobs.start(self.work, self.args)
+#|        db = EL.path(self.work, "code_store")
+#|        end = time.time() + 120
+#|        killed = False
+#|        while time.time() < end:                                # 묶음이 몇 개 끝나면 작업 프로세스를 죽인다
+#|            if db.exists():
+#|                try:
+#|                    import sqlite3
+#|                    con = sqlite3.connect(str(db), timeout=1)
+#|                    n = con.execute("SELECT count(*) FROM batches").fetchone()[0]
+#|                    con.close()
+#|                except sqlite3.Error:
+#|                    n = 0
+#|                if n >= 3:
+#|                    _kill(st["pid"])
+#|                    killed = True
+#|                    break
+#|            time.sleep(0.02)
+#|        self.assertTrue(killed, "묶음이 저장되기 전에 끝났거나 시작하지 못함")
+#|        end = time.time() + 30
+#|        while time.time() < end and _alive(st["pid"]):
+#|            time.sleep(0.1)
+#|        cur = jobs.status(self.work, st["id"])
+#|        self.assertEqual(cur["state"], "interrupted")
+#|        self.assertIn("이어서 가능", cur["note"])
+#|        st2 = jobs.start(self.work, self.args)                  # 죽은 작업은 중복이 아니다: 새로 시작해 이어 한다
+#|        self.assertNotEqual(st2["id"], st["id"])
+#|        done = self.wait_done(st2["id"])
+#|        self.assertEqual(done["state"], "done", done.get("log_tail"))
+#|        self.assertGreaterEqual(done["result"]["resumed_batches"], 3)
+#|        ref = jobs.start(self.work, self.args[:-2] + ["--batch", "1000", "--reset"])
+#|        full = self.wait_done(ref["id"])
+#|        self.assertEqual(full["result"]["counts"], done["result"]["counts"])
+#|
+#|    def test_second_process_of_the_same_command_stops(self):
+#|        st = jobs.start(self.work, self.args)
+#|        jid = "second"
+#|        store.write_json(jobs._dir(self.work) / f"{jid}.json", {"id": jid, "args": self.args,
+#|                                                                 "key": jobs.key_of(self.args), "state": "running"})
+#|        end = time.time() + 30
+#|        while time.time() < end and not (jobs._dir(self.work) / f"{jobs.key_of(self.args)}.lock").exists():
+#|            time.sleep(0.02)
+#|        r = subprocess.run([sys.executable, "-X", "utf8", "-m", "rulekit", "--work", str(self.work), "_runjob", jid,
+#|                            "--", *self.args], cwd=str(REPO), capture_output=True, text=True, encoding="utf-8")
+#|        first = jobs.status(self.work, st["id"])
+#|        if first["state"] == "running":                        # 첫 작업이 아직 돌면 나중 것이 멈춰야 한다
+#|            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+#|            self.assertEqual(jobs.status(self.work, jid)["result"]["duplicate_of"], st["id"])
+#|        self.wait_done(st["id"])
+#|
+#|
+#|@unittest.skipUnless(os.name == "nt" or sys.platform.startswith("linux"), "부모 사망 연동은 Windows·Linux만")
+#|class QwenOrphanTest(JobBase):
+#|    """방식 1의 자식(Qwen 실행)은 작업 프로세스가 죽으면 함께 끝난다. 제한 시간을 넘긴 자식은 멈춘다."""
+#|
+#|    def _input(self, mode, timeout=600, pidfile=None):
+#|        g = {"format": "guide-1", "documents": [{"id": "D1", "kind": "사업안내", "priority": 1, "effective": "2026-01-01",
+#|                                                 "pages": [{"page": 1, "text": "1. 지급 대상\n가. 65세 이상인 노인을 지급 대상으로 한다."}]}],
+#|             "glossary": [{"id": "T:AGE", "domain": "int"}], "profile": {}, "confirmations": []}
+#|        table = self.tmp / "table.json"
+#|        table.write_text(json.dumps({"select": [{"fragment": "1. 지급 대상", "class": "안내"}]}), encoding="utf-8")
+#|        cmd = EQ.python_command(FAKE, "{prompt_file}", str(table), mode, *([str(pidfile)] if pidfile else []))
+#|        EL.write_json(EL.path(self.work, "input"), {"guide": g, "config": {"qwen": {
+#|            "command": cmd, "timeout_s": timeout, "retries": 0}}})
+#|        EQ.plan(self.work)
+#|
+#|    def test_child_dies_with_the_job(self):
+#|        pidfile = self.tmp / "grandchild.pid"
+#|        self._input("spawn", pidfile=pidfile)
+#|        st = jobs.start(self.work, ["engine", "qwen", "run"])
+#|        tmp = EL.path(self.work, "qwen") / "tmp"
+#|        end = time.time() + 60
+#|        while time.time() < end and not (pidfile.exists() and pidfile.read_text().strip()):
+#|            time.sleep(0.05)
+#|        self.assertTrue(pidfile.exists(), "대역 자식이 시작하지 않음")
+#|        prompts = list(tmp.glob("*.prompt.txt"))
+#|        self.assertTrue(prompts)
+#|        child = self._child_pid(prompts)
+#|        _kill(st["pid"])
+#|        end = time.time() + 20
+#|        while time.time() < end and child and _alive(child):
+#|            time.sleep(0.1)
+#|        self.assertFalse(child and _alive(child), "작업 프로세스가 죽은 뒤에도 Qwen 자식이 남음")
+#|        gc = int(pidfile.read_text().strip())
+#|        if _alive(gc):                                          # 손자는 Windows 작업 개체만 함께 끝낸다
+#|            if os.name == "nt":
+#|                self.fail("손자 프로세스가 남음")
+#|            os.kill(gc, signal.SIGKILL)
+#|
+#|    def _child_pid(self, prompts):
+#|        """자식 pid: 지시문 파일 이름이 명령줄에 든 프로세스(Linux /proc, Windows는 작업 개체 시험으로 대신)."""
+#|        if os.name == "nt":
+#|            return None
+#|        name = prompts[0].name
+#|        for d in Path("/proc").iterdir():
+#|            if d.name.isdigit():
+#|                try:
+#|                    if name in (d / "cmdline").read_bytes().decode("utf-8", "replace"):
+#|                        return int(d.name)
+#|                except OSError:
+#|                    continue
+#|        return None
+#|
+#|    def test_timeout_stops_the_child_and_gives_up_to_method_2(self):
+#|        self._input("sleep", timeout=1)
+#|        t = time.perf_counter()
+#|        res = EQ.run(self.work)
+#|        self.assertLess(time.perf_counter() - t, 30)
+#|        self.assertFalse(res["ok"])
+#|        self.assertEqual(res["failures"][0]["status"], "timeout")
+#|        self.assertEqual(len(res["gave_up"]), res["asked"])
+#|        self.assertEqual(EQ.next_batch(self.work)["pending"], res["asked"])     # 방식 2로 남음
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
 #@FILE tests/test_engine_metrics.py f513a5e1fed5d9aa5cd9aefad2b8e14c95e485ad79d1530e9fa5edd9686ca1b9
 #|"""측정 틀(§18 M0-c) 시험."""
 #|import unittest
@@ -157503,6 +159679,327 @@ if __name__ == "__main__":
 #|        self.assertFalse(vd.same_value(100, 101, 0.5))
 #|        self.assertIsNone(vd.same_value({"f": "a*b"}, {"f": "b*a"}))       # 산식 비교는 §10.2 3-6
 #|        self.assertTrue(vd.same_value("Y", "Y"))
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_engine_work.py f7e981cb30e14f251009f75d358c3169dfee9566a0ba40063a74ad09e1caf609
+#|"""M8: 엔진 작업 폴더(engine/) — Qwen 연결부(방식 1·2), 판정·보고서 교체, 사람 확인 이월, 명령줄·MCP.
+#|
+#|- Qwen 연결: 코퍼스의 모든 지침 입력(guide-1)에서 답을 지우고, 대역 Qwen(정답표)으로 방식 1(자식 프로세스)과
+#|  방식 2(next/put)로 다시 물어 얻은 결과가 원래 답의 결과와 조각 장부·규칙까지 같다.
+#|- 답 검사: 요청에 없는 조각·빠진 조각·분류 밖·회차 다름·연결 순번 밖은 저장하지 않는다.
+#|- 판정: 엔진 입력이 있는 작업 폴더의 compare run·report는 엔진 판정이다. 코드 규칙은 작업 폴더 저장소에서 읽는다.
+#|- 사람 확인: 지문이 같으면 이어 붙고, 판정이나 근거 규칙이 바뀌면 '다시 확인'으로, 사라진 판정의 확인은 따로 센다.
+#|- 사람 전용: 판정 확인 기록은 콘솔 확인 숫자를 거치고(파이프 입력 거절), MCP 서버 어디에도 없다.
+#|"""
+#|import copy
+#|import json
+#|import shutil
+#|import subprocess
+#|import sys
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import api, mcp_server as MS, platform as PL
+#|from rulekit.engine import guidepath as gp
+#|from rulekit.engine import stage3
+#|from rulekit.engine.work import coderules as EC, layout as EL, prompts, qwen as EQ
+#|
+#|REPO = Path(__file__).resolve().parent.parent
+#|CASES = REPO / "tests" / "corpus" / "cases"
+#|FAKE = str(REPO / "tests" / "fixtures" / "fake_qwen.py")
+#|
+#|
+#|def _guides():
+#|    for p in sorted(CASES.glob("*.json")):
+#|        out = []
+#|
+#|        def walk(o):
+#|            if isinstance(o, dict):
+#|                if o.get("format") == "guide-1":
+#|                    out.append(o)
+#|                    return
+#|                for v in o.values():
+#|                    walk(v)
+#|            elif isinstance(o, list):
+#|                for v in o:
+#|                    walk(v)
+#|        walk(json.loads(p.read_text(encoding="utf-8")))
+#|        for i, g in enumerate(out):
+#|            yield f"{p.stem}#{i}", g
+#|
+#|
+#|def _same(a, b):
+#|    def j(x):
+#|        return json.dumps(x, ensure_ascii=False, sort_keys=True, default=str)
+#|    return j(a["rules"]) == j(b["rules"]) and [f.to_json() for f in a["fragments"]] == [f.to_json() for f in b["fragments"]]
+#|
+#|
+#|class Tmp(unittest.TestCase):
+#|    def setUp(self):
+#|        self.tmp = Path(tempfile.mkdtemp())
+#|
+#|    def tearDown(self):
+#|        shutil.rmtree(self.tmp, ignore_errors=True)
+#|
+#|    def work_with(self, guide, table, cfg=None):
+#|        w = self.tmp / f"w{len(list(self.tmp.iterdir()))}"
+#|        w.mkdir()
+#|        tp = w / "table.json"
+#|        tp.write_text(json.dumps(table, ensure_ascii=False), encoding="utf-8")
+#|        EL.write_json(EL.path(w, "input"), {"guide": guide, "config": {"qwen": cfg or {}}})
+#|        return w, str(tp)
+#|
+#|
+#|class QwenRoundTripTest(Tmp):
+#|    def _roundtrip(self, method):
+#|        n = 0
+#|        for name, g in _guides():
+#|            ref = gp.build(copy.deepcopy(g))
+#|            g2 = copy.deepcopy(g)
+#|            table = g2.pop("answers", None) or {}
+#|            w, tp = self.work_with(g2, table)
+#|            if method == 1:
+#|                cfg = {"command": EQ.python_command(FAKE, "{prompt_file}", tp), "parallel": 2, "retries": 0}
+#|                EL.write_json(EL.path(w, "input"), {"guide": g2, "config": {"qwen": cfg}})
+#|            EQ.plan(w)
+#|            if method == 1:
+#|                EQ.run(w)
+#|            else:
+#|                for _ in range(200):
+#|                    nb = EQ.next_batch(w, 1)
+#|                    if not nb["items"]:
+#|                        break
+#|                    it = nb["items"][0]
+#|                    pf = w / "p.txt"
+#|                    pf.write_text(it["prompt"], encoding="utf-8")
+#|                    out = subprocess.run([sys.executable, "-X", "utf8", FAKE, str(pf), tp], capture_output=True,
+#|                                         text=True, encoding="utf-8").stdout
+#|                    if not EQ.put(w, it["id"], out)["ok"]:
+#|                        break           # 정답표에 그 회차 답이 없는 조각(사례가 일부러 비워 둠): 열린 채로 남는다
+#|            g3 = copy.deepcopy(g2)
+#|            g3["answers"] = EQ.merged(w, g2)
+#|            self.assertTrue(_same(ref, gp.build(g3)), f"방식 {method}: {name}")
+#|            n += 1
+#|        self.assertGreaterEqual(n, 20)
+#|
+#|    def test_method_2_next_put_reproduces_every_corpus_guide(self):
+#|        self._roundtrip(2)
+#|
+#|    def test_method_1_child_process_reproduces_every_corpus_guide(self):
+#|        self._roundtrip(1)
+#|
+#|    def test_no_command_falls_back_to_method_2_and_bad_command_too(self):
+#|        name, g = next(_guides())
+#|        g2 = copy.deepcopy(g)
+#|        g2.pop("answers", None)
+#|        w, _ = self.work_with(g2, {})
+#|        EQ.plan(w)
+#|        self.assertEqual(EQ.run(w)["fallback"], "mcp")
+#|        EL.write_json(EL.path(w, "input"), {"guide": g2, "config": {"qwen": {
+#|            "command": [str(self.tmp / "없는-실행-파일.exe"), "{prompt_file}"]}}})
+#|        res = EQ.run(w)
+#|        self.assertEqual(res["fallback"], "mcp")
+#|        self.assertGreater(EQ.next_batch(w)["pending"], 0)
+#|
+#|
+#|class QwenCheckTest(Tmp):
+#|    def setUp(self):
+#|        super().setUp()
+#|        g = {"format": "guide-1", "glossary": [{"id": "T:AGE", "domain": "int"}], "profile": {}, "confirmations": [],
+#|             "documents": [{"id": "D1", "kind": "사업안내", "priority": 1, "effective": "2026-01-01", "pages": [
+#|                 {"page": 1, "text": "1. 지급 대상\n가. 65세 이상인 노인을 지급 대상으로 한다.\n나. 다만, 시설 입소자는 제외한다."}]}]}
+#|        self.g = g
+#|        self.w, _ = self.work_with(g, {})
+#|        EQ.plan(self.w)
+#|        self.reqs = {r["kind"]: r for r in EQ._requests(self.w)}
+#|
+#|    def test_screen_answers_are_checked(self):
+#|        r = self.reqs["screen"]
+#|        fid = r["fids"][0]
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"select": [{"fid": fid, "class": "모름"}]})["ok"])
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"select": []})["ok"])
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"select": [{"fid": "다른", "class": "안내"}]})["ok"])
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"select": [{"fid": fid, "class": "안내"}] * 2})["ok"])
+#|        self.assertFalse(EQ.put(self.w, "없는-ID", {"select": []})["ok"])
+#|        self.assertTrue(EQ.put(self.w, r["id"], "설명\n```json\n" + json.dumps(
+#|            {"select": [{"fid": fid, "class": "안내"}]}) + "\n```")["ok"])
+#|
+#|    def test_fill_answers_are_checked(self):
+#|        r = self.reqs["fill-1"]
+#|        rule = {"kind": "ELIGIBILITY", "role": "GRANT", "when": True, "then": []}
+#|        fills = [{"fid": f, "rules": [rule]} for f in r["fids"]]
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"fill": fills[:-1]})["ok"])
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"fill": [dict(x, round=2) for x in fills]})["ok"])
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"fill": [dict(fills[0], rules="규칙")] + fills[1:]})["ok"])
+#|        bad_link = {"fid": r["fids"][0], "rule": 5, "exception_of": {"fid": r["fids"][0], "rule": 1}}
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"fill": fills, "links": [bad_link]})["ok"])
+#|        two_kinds = dict(bad_link, rule=1, overrides={"fid": r["fids"][0], "rule": 1})
+#|        self.assertFalse(EQ.put(self.w, r["id"], {"fill": fills, "links": [two_kinds]})["ok"])
+#|        self.assertTrue(EQ.put(self.w, r["id"], {"fill": fills, "links": [dict(bad_link, rule=1)]})["ok"])
+#|        self.assertEqual(EQ.status(self.w)["by_kind"]["fill-1"]["answered"], 1)
+#|
+#|    def test_screen_rule_class_adds_a_fill_request(self):
+#|        r = self.reqs["screen"]
+#|        before = {x["id"] for x in EQ._requests(self.w)}
+#|        res = EQ.put(self.w, r["id"], {"select": [{"fid": f, "class": "규칙 있음"} for f in r["fids"]]})
+#|        self.assertIn("planned", res)
+#|        new = [x for x in EQ._requests(self.w) if x["id"] not in before]
+#|        self.assertEqual([x["kind"] for x in new], ["fill-1"])
+#|        self.assertEqual(new[0]["fids"], r["fids"])
+#|
+#|    def test_changed_text_makes_new_requests_and_drops_old_answers(self):
+#|        r = self.reqs["screen"]
+#|        EQ.put(self.w, r["id"], {"select": [{"fid": f, "class": "안내"} for f in r["fids"]]})
+#|        self.assertEqual(len(EQ.merged(self.w)["select"]), 1)
+#|        g = copy.deepcopy(self.g)
+#|        g["documents"][0]["pages"][0]["text"] = g["documents"][0]["pages"][0]["text"].replace("1. 지급 대상", "1. 지원 대상")
+#|        EL.write_json(EL.path(self.w, "input"), {"guide": g})
+#|        EQ.plan(self.w)
+#|        self.assertEqual(EQ.merged(self.w)["select"], [])
+#|        self.assertNotIn(r["id"], {x["id"] for x in EQ._requests(self.w)})
+#|
+#|    def test_prompt_round_trip_and_answer_extraction(self):
+#|        r = self.reqs["fill-1"]
+#|        text = EQ.prompt_of(self.w, r)
+#|        self.assertEqual(prompts.payload_of(text), r["payload"])
+#|        self.assertEqual(prompts.answer_of('앞말 {"a": 1} 뒷말'), {"a": 1})
+#|        with self.assertRaises(ValueError):
+#|            prompts.answer_of("답 없음")
+#|        with self.assertRaises(ValueError):
+#|            prompts.render("screen", {}, {"screen": "입력 자리가 없는 지시문"})
+#|
+#|
+#|def _case(n):
+#|    return json.loads((CASES / f"{n:03d}.json").read_text(encoding="utf-8"))
+#|
+#|
+#|def _first(layer):
+#|    x = layer["input"]
+#|    return copy.deepcopy(x[0] if isinstance(x, list) else x)
+#|
+#|
+#|class ReportReviewTest(Tmp):
+#|    """사례 1(지침 글 + 합성 소스): 작업 폴더의 색인·그래프·코드 규칙 저장소로 판정하고 사람 확인을 이어 붙인다."""
+#|
+#|    def setUp(self):
+#|        super().setUp()
+#|        c = _case(1)
+#|        self.g = _first(c["layers"]["guideline"])
+#|        self.g.pop("code", None)
+#|        self.code = _first(c["layers"]["code"])
+#|        self.want = c["layers"]["ir"]["expect"]
+#|        self.want = self.want[0] if isinstance(self.want, list) else self.want
+#|        self.w = self.tmp / "w"
+#|        src = self.w / "src"
+#|        for rel, text in self.code["code"]["files"].items():
+#|            p = src / rel
+#|            p.parent.mkdir(parents=True, exist_ok=True)
+#|            p.write_bytes(text.encode("utf-8"))
+#|        prof = self.w / "profiles"                          # 사례 프로필의 플랫폼 열쇠는 작업 폴더 프로필로(색인·연결이 씀)
+#|        prof.mkdir()
+#|        for k, v in self.code.get("profile", {}).items():
+#|            if k in PL.load() and isinstance(v, dict):
+#|                (prof / f"{k}.json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
+#|        self.assertTrue(api.code_index(self.w, [str(src)], workers=1)["ok"])
+#|        api.code_link(self.w)
+#|        cin = {k: v for k, v in self.code.items() if k not in ("code",)}
+#|        cin["from_work"] = True
+#|        self.input = {"format": stage3.FORMAT, "guide": self.g, "code": cin}
+#|        EL.write_json(EL.path(self.w, "input"), self.input)
+#|        self.assertTrue(EC.run(self.w, [str(src)])["ok"])
+#|
+#|    def test_engine_replaces_compare_and_report_and_matches_inline_code(self):
+#|        res = api.compare_run(self.w)
+#|        self.assertTrue(res["engine"] and res["ok"], res)
+#|        rep = api.report_build(self.w)
+#|        self.assertTrue(Path(rep["report"]).exists())
+#|        recs = {r["function"]: r for r in EL.read_jsonl(EL.path(self.w, "verdicts"))}
+#|        self.assertEqual(recs[self.want["function"]]["verdict"], self.want["verdict"])
+#|        inline = stage3.build({"format": stage3.FORMAT, "guide": copy.deepcopy(self.g), "code": copy.deepcopy(self.code)})
+#|        self.assertEqual(sorted((r["function"], r["verdict"]) for r in inline["records"]),
+#|                         sorted((r["function"], r["verdict"]) for r in recs.values()))
+#|        st = api.status(self.w)["engine"]
+#|        self.assertGreater(st["code"]["counts"]["rules"], 0)
+#|        self.assertEqual(st["report"]["summary"], res["summary"])
+#|
+#|    def test_reviews_carry_over_go_stale_and_orphan(self):
+#|        api.engine_report(self.w)
+#|        nxt = api.engine_review_next(self.w, 50)
+#|        self.assertGreater(nxt["waiting"], 0)
+#|        item = next(x for x in nxt["items"] if x["function"] == self.want["function"])
+#|        with self.assertRaises(Exception):
+#|            api.engine_review_put(self.w, item["fp"], "모름", "검토자")
+#|        self.assertFalse(api.engine_review_put(self.w, "v1:없는지문", "확인", "검토자")["ok"])
+#|        self.assertTrue(api.engine_review_put(self.w, item["fp"], "확인", "검토자", "원문과 대조함")["ok"])
+#|        res = api.engine_report(self.w)
+#|        self.assertEqual(res["reviews"]["carried"], 1)
+#|        rec = {r["function"]: r for r in EL.read_jsonl(EL.path(self.w, "verdicts"))}[self.want["function"]]
+#|        self.assertEqual(rec["review"]["decision"], "확인")
+#|        self.assertNotIn(self.want["function"], [x["function"] for x in api.engine_review_next(self.w, 50)["items"]])
+#|        # 지침의 경계를 바꾸면 판정 지문이 바뀐다: 이전 확인은 '다시 확인'으로
+#|        g2 = json.loads(json.dumps(self.g, ensure_ascii=False).replace('"op": ">="', '"op": ">"'))
+#|        EL.write_json(EL.path(self.w, "input"), dict(self.input, guide=g2))
+#|        res = api.engine_report(self.w)
+#|        recs = EL.read_jsonl(EL.path(self.w, "verdicts"))
+#|        stale = [r for r in recs if r.get("review_stale")]
+#|        self.assertEqual(res["reviews"]["carried"], 0)
+#|        if stale:
+#|            self.assertEqual(stale[0]["review_stale"]["decision"], "확인")
+#|            self.assertIn(stale[0]["function"], [x["function"] for x in api.engine_review_next(self.w, 50)["items"]])
+#|        else:                                                  # 함수 이름까지 바뀌면 사라진 판정의 확인으로 센다
+#|            self.assertEqual(res["reviews"]["orphaned"], 1)
+#|
+#|    def test_review_put_is_for_a_person_at_the_console(self):
+#|        api.engine_report(self.w)
+#|        fp = api.engine_review_next(self.w, 1)["items"][0]["fp"]
+#|        r = subprocess.run([sys.executable, "-X", "utf8", "-m", "rulekit", "--work", str(self.w), "engine", "review", "put",
+#|                            "--fp", fp, "--decision", "확인", "--by", "모델"], cwd=str(REPO), input="1234\n",
+#|                           capture_output=True, text=True, encoding="utf-8")
+#|        out = json.loads(r.stdout)
+#|        self.assertFalse(out["ok"])
+#|        self.assertIn("사람이 콘솔", out["error"])
+#|        self.assertEqual(EL.read_jsonl(EL.path(self.w, "reviews")), [])
+#|
+#|
+#|class McpTest(Tmp):
+#|    """MCP 연기 시험: 분야 서버마다 실제 프로세스를 띄워 초기화·도구 목록·호출을 한다."""
+#|
+#|    def _talk(self, server, msgs):
+#|        args = [sys.executable, "-X", "utf8", "-m", "rulekit", "--work", str(self.tmp), "mcp"]
+#|        if server:
+#|            args += ["--server", server]
+#|        text = "\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n"
+#|        r = subprocess.run(args, cwd=str(REPO), input=text, capture_output=True, text=True, encoding="utf-8", timeout=60)
+#|        return [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+#|
+#|    def test_every_server_starts_lists_and_calls(self):
+#|        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
+#|        seen = set()
+#|        for server in list(MS.SERVERS) + [None]:
+#|            out = self._talk(server, [init, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+#|                                      {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+#|                                       "params": {"name": "status", "arguments": {}}}])
+#|            self.assertEqual(out[0]["result"]["serverInfo"]["name"], server or "rulekit")
+#|            names = {t["name"] for t in out[1]["result"]["tools"]}
+#|            self.assertFalse(out[2]["result"]["isError"])
+#|            self.assertNotIn("engine_review_put", names)           # 사람 전용(§11.2)
+#|            self.assertNotIn("guideline_confirm_page", names)
+#|            seen |= names
+#|        self.assertEqual(seen, set(MS.BY_NAME))
+#|
+#|    def test_tool_of_another_server_is_unknown_and_long_tools_start_jobs(self):
+#|        out = self._talk("rk-audit", [{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+#|                                       "params": {"name": "engine_qwen_next", "arguments": {}}}])
+#|        self.assertTrue(out[0]["result"]["isError"])
+#|        for name in MS.JOB_ONLY:
+#|            self.assertIn(name, MS._CLI)
+#|        partition = {}
+#|        for t in MS.TOOLS:
+#|            partition.setdefault(MS.server_of(t["name"]), []).append(t["name"])
+#|        self.assertEqual(set(partition) - {None}, set(MS.SERVERS))
 #|
 #|
 #|if __name__ == "__main__":

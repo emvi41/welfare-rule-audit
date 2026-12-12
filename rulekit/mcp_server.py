@@ -39,6 +39,13 @@ def _tree(args):
     return None
 
 
+def _text(args):
+    if not args.get("file"):
+        raise ValueError("answer 또는 file이 필요합니다")
+    from pathlib import Path
+    return Path(args["file"]).read_text(encoding="utf-8-sig")
+
+
 def _rows(args, key):
     if args.get(key) is not None:
         return args[key]
@@ -169,11 +176,61 @@ TOOLS = [
           "(allow_incomplete:true면 미완료 표시를 달고 대조).", {"allow_incomplete": B}, [],
           lambda w, a: api.compare_run(w, a.get("allow_incomplete", False))),
     _tool("report_build", "판정 보고서 HTML.", {}, [], lambda w, a: api.report_build(w)),
+    _tool("engine_code_rules", "판정 엔진 2단계: 코드 규칙을 진입점 묶음마다 저장소에 쌓는다(오래 걸림: background:true로 시작하고 "
+          "job_status로 본다). 끊기면 같은 인자로 다시 시작하면 끝난 묶음은 건너뛴다. roots는 code_index 때와 같게.",
+          {"roots": SL, "batch": I, "reset": B}, ["roots"],
+          lambda w, a: api.engine_code_rules(w, a["roots"], a.get("batch"), a.get("reset", False))),
+    _tool("engine_report", "판정 엔진 3단계: engine/input.json으로 판정하고 보고서 HTML 한 개를 만든다. 이전 사람 확인은 판정 지문으로 "
+          "이어 붙는다(지문이 바뀐 판정은 '다시 확인'으로 표시).", {}, [], lambda w, a: api.engine_report(w)),
+    _tool("engine_status", "판정 엔진 작업 폴더 상황(코드 규칙 수, Qwen 요청, 판정 요약, 사람 확인 수).", {}, [],
+          lambda w, a: api.engine_status(w)),
+    _tool("engine_review_next", "사람 확인을 기다리는 판정(불일치 먼저). 읽기만 한다. 확정은 사람이 명령줄에서 한다.", {"limit": I}, [],
+          lambda w, a: api.engine_review_next(w, a.get("limit", 20))),
+    _tool("engine_qwen_plan", "1단계 판단 요청 목록을 만든다(선별·1회차·2회차·값 표). 같은 내용이면 같은 ID라 받은 답은 그대로 쓰인다.",
+          {}, [], lambda w, a: api.engine_qwen_plan(w)),
+    _tool("engine_qwen_status", "1단계 판단 요청과 받은 답의 수.", {}, [], lambda w, a: api.engine_qwen_status(w)),
+    _tool("engine_qwen_next", "답이 없는 판단 요청과 지시문(방식 2). 지시문대로 판단해 답 JSON만 engine_qwen_put으로 넘긴다.",
+          {"limit": I}, [], lambda w, a: api.engine_qwen_next(w, a.get("limit", 1))),
+    _tool("engine_qwen_put", "판단 답을 넘긴다(방식 2). answer는 답 JSON 객체, 또는 그 JSON을 쓴 파일 경로 file. 스키마 검사에 걸리면 "
+          "저장하지 않고 problems를 돌려준다.", {"id": S, "answer": {"type": "object"}, "file": S}, ["id"],
+          lambda w, a: api.engine_qwen_put(w, a["id"], a["answer"] if a.get("answer") is not None else _text(a))),
+    _tool("engine_qwen_run", "방식 1: 설정 명령(config.qwen.command)을 요청마다 자식 프로세스로 부른다(background:true로). 명령이 없거나 "
+          "시작되지 않으면 fallback: mcp(방식 2)를 돌려준다.", {"limit": I}, [],
+          lambda w, a: api.engine_qwen_run(w, a.get("limit"))),
     _tool("status", "전체 진행 상황.", {}, [], lambda w, a: api.status(w)),
     _tool("job_status", "background로 시작한 작업의 상태. wait초(100 이하)까지 기다린다.", {"id": S, "wait": {"type": "number"}},
           ["id"], lambda w, a: api.job_status(w, a["id"], a.get("wait", 0))),
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
+
+# 설계도 §11.3의 서버 다섯(분야별). 한 프로세스가 `mcp --server 이름`으로 그 분야 도구만 낸다(이름 없으면 전부).
+SERVERS = {
+    "rk-guide": ("guideline_", "engine_qwen_"),
+    "rk-code": ("code_", "engine_code_", "boundary_"),
+    "rk-terms": ("terms_", "codes_"),
+    "rk-db": ("db_", "sql_check"),
+    "rk-audit": ("rules_", "compare_", "report_", "engine_report", "engine_review_", "engine_status"),
+}
+COMMON = ("status", "job_status", "mcp_tools_put", "mcp_tools_get")
+# 오래 걸리는 도구: background를 주지 않아도 작업으로 시작한다(§11.2: 도구는 수 초 안에 끝난다)
+JOB_ONLY = ("engine_code_rules", "engine_qwen_run")
+
+
+def server_of(name: str) -> str | None:
+    if name in COMMON:
+        return None
+    hit = [k for k, pre in SERVERS.items() if any(name.startswith(p) for p in pre)]
+    if len(hit) != 1:
+        raise KeyError(f"도구 {name}의 서버가 {len(hit)}개")
+    return hit[0]
+
+
+def tools_for(server: str | None) -> list:
+    if server is None:
+        return TOOLS
+    if server not in SERVERS:
+        raise ValueError(f"서버 이름은 {', '.join(SERVERS)} 중 하나")
+    return [t for t in TOOLS if server_of(t["name"]) in (None, server)]
 
 # command-line form of each tool for background runs
 _CLI = {
@@ -197,6 +254,10 @@ _CLI = {
     + sum((["--table", x] for x in a.get("tables") or []), []) + (["--all-terms"] if a.get("all_terms") else [])
     + (["--all-code"] if a.get("all_code") else []) + (["--rule-terms"] if a.get("rule_terms") else []),
     "rules_check": lambda a: ["rules", "check"],
+    "engine_code_rules": lambda a: ["engine", "code-rules"] + sum((["--root", x] for x in a.get("roots") or []), [])
+    + (["--batch", str(a["batch"])] if a.get("batch") else []) + (["--reset"] if a.get("reset") else []),
+    "engine_report": lambda a: ["engine", "report"],
+    "engine_qwen_run": lambda a: ["engine", "qwen", "run"] + (["--limit", str(a["limit"])] if a.get("limit") else []),
     "report_build": lambda a: ["report"],
     "status": lambda a: ["status"],
     "guideline_coverage": lambda a: ["guideline", "coverage"],
@@ -204,19 +265,19 @@ _CLI = {
 }
 
 
-def call(work, name, args) -> dict:
+def call(work, name, args, server=None) -> dict:
     t = BY_NAME.get(name)
-    if t is None:
+    if t is None or (server is not None and t not in tools_for(server)):
         raise KeyError(f"없는 도구: {name}")
     args = dict(args or {})
-    if args.pop("background", False):
+    if args.pop("background", False) or name in JOB_ONLY:
         if name not in _CLI:
             raise ValueError(f"{name}은 background로 실행할 수 없습니다(바로 끝나는 도구)")
         return api.job_start(work, _CLI[name](args))
     return t["_fn"](work, args)
 
 
-def handle(work, msg) -> dict | None:
+def handle(work, msg, server=None) -> dict | None:
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
     if mid is None:  # notification
         return None
@@ -224,15 +285,15 @@ def handle(work, msg) -> dict | None:
         if method == "initialize":
             res = {"protocolVersion": params.get("protocolVersion", PROTOCOL),
                    "capabilities": {"tools": {"listChanged": False}},
-                   "serverInfo": {"name": "rulekit", "version": "1.0.0"},
+                   "serverInfo": {"name": server or "rulekit", "version": "1.0.0"},
                    "instructions": "지침·코드 규칙 장부 도구. 판단은 모델이, 다시 확인할 수 있는 사실 검사와 기록은 이 도구가 한다."}
         elif method == "ping":
             res = {}
         elif method == "tools/list":
-            res = {"tools": [{k: v for k, v in t.items() if k != "_fn"} for t in TOOLS]}
+            res = {"tools": [{k: v for k, v in t.items() if k != "_fn"} for t in tools_for(server)]}
         elif method == "tools/call":
             try:
-                out = call(work, params.get("name"), params.get("arguments"))
+                out = call(work, params.get("name"), params.get("arguments"), server)
                 res = {"content": [{"type": "text", "text": store.dumps(out)}], "isError": False}
             except Exception as e:  # tool errors go back to the model as results
                 res = {"content": [{"type": "text", "text": store.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"})}],
@@ -244,7 +305,8 @@ def handle(work, msg) -> dict | None:
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(e), "data": traceback.format_exc()[-1500:]}}
 
 
-def serve(work, stdin=None, stdout=None) -> None:
+def serve(work, stdin=None, stdout=None, server=None) -> None:
+    tools_for(server)                   # 이름이 틀리면 시작하지 않는다
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     if hasattr(stdin, "reconfigure"):
@@ -263,7 +325,7 @@ def serve(work, stdin=None, stdout=None) -> None:
             continue
         batch = msg if isinstance(msg, list) else [msg]
         for m in batch:
-            out = handle(work, m)
+            out = handle(work, m, server)
             if out is not None:
                 stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
                 stdout.flush()

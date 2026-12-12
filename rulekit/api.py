@@ -668,13 +668,67 @@ def mcp_tools_get(work):
     return {"servers": RO.SERVERS, "roles": RO.ROLES, "recorded": store.read_json(store.path(work, "mcp_tools")) or {}}
 
 
-# ----- stage 3
+# ----- stage 3. 엔진 입력(engine/input.json)이 있는 작업 폴더는 엔진 판정(stage3)으로, 없으면 기존 대조(D68)
+def _engine_report():
+    from .engine.work import report as ER
+    return ER
+
+
 def compare_run(work, allow_incomplete=False):
+    if _engine_report().has_input(work):
+        return _engine_report().run(work)
     return CMP.run(work, allow_incomplete=bool(allow_incomplete))
 
 
 def report_build(work):
+    if _engine_report().has_input(work):
+        res = _engine_report().run(work)
+        return dict(res, report=res["html"])
     return {"report": report.build(work)}
+
+
+# ----- engine work folder (M8, 설계도 §11.2·§11.3): 오래 걸리는 것은 job으로, 끊겨도 같은 명령으로 이어 한다
+def engine_code_rules(work, roots, batch=None, reset=False):
+    from .engine.work import coderules as EC
+    return EC.run(work, _list(roots), batch, bool(reset), progress=jobs.progress)
+
+
+def engine_report(work):
+    return _engine_report().run(work)
+
+
+def engine_review_next(work, limit=20):
+    return _engine_report().review_next(work, limit)
+
+
+def engine_review_put(work, fp, decision, by, note=""):
+    """사람 전용(판정 확인): 명령줄이 콘솔 확인 숫자를 받은 뒤에만 부른다. MCP 도구는 없다."""
+    return _engine_report().review_put(work, fp, decision, by, note)
+
+
+def _qwen():
+    from .engine.work import qwen as EQ
+    return EQ
+
+
+def engine_qwen_plan(work):
+    return _qwen().plan(work)
+
+
+def engine_qwen_status(work):
+    return _qwen().status(work)
+
+
+def engine_qwen_next(work, limit=1):
+    return _qwen().next_batch(work, limit)
+
+
+def engine_qwen_put(work, id, answer):
+    return _qwen().put(work, id, answer)
+
+
+def engine_qwen_run(work, limit=None):
+    return _qwen().run(work, limit, progress=jobs.progress)
 
 
 def status(work):
@@ -696,6 +750,23 @@ def status(work):
                               "words": len(d.words)}
     if out["compare"]:
         out["summary"] = store.read_json(store.path(work, "summary"))
+    if _engine_report().has_input(work):
+        out["engine"] = engine_status(work)
+    return out
+
+
+def engine_status(work):
+    from .engine.work import layout as EL
+    meta = EL.read_json(EL.path(work, "code_meta")) or {}
+    model = EL.read_json(EL.path(work, "model")) or {}
+    out = {"input": True, "code": {k: meta[k] for k in ("counts", "batch", "resumed_batches") if k in meta} or None,
+           "report": {"summary": model.get("summary"), "reviews": {
+               k: (len(v) if isinstance(v, list) else v) for k, v in (model.get("reviews") or {}).items()}}
+           if model else None}
+    try:
+        out["qwen"] = {k: v for k, v in _qwen().status(work).items() if k in ("requests", "pending", "by_kind")}
+    except ValueError:
+        out["qwen"] = None                       # 지침 입력이 없음(코드·정렬만으로 판정하는 작업 폴더)
     return out
 
 
@@ -738,5 +809,6 @@ def _locked(fn):
 
 for _name in ("terms_import", "terms_add", "terms_alias", "terms_promote", "terms_check", "guideline_ingest",
               "guideline_confirm_page", "guideline_assign", "code_db_source_put", "code_source_put", "code_scope",
-              "code_mark", "rules_put", "db_snapshot_put", "mcp_tools_put", "compare_run", "report_build"):
+              "code_mark", "rules_put", "db_snapshot_put", "mcp_tools_put", "compare_run", "report_build", "engine_report",
+              "engine_review_put", "engine_qwen_plan", "engine_qwen_put"):
     globals()[_name] = _locked(globals()[_name])

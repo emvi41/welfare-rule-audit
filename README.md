@@ -20,15 +20,16 @@
 | `rulekit/rules.py` | 두 단계 공통 규칙 형식과 검사(코드 규칙은 인용한 원자의 비교·값과 대조), 값 표의 산식 행(8인 이상 가구 등) 계산 |
 | `rulekit/compare.py` | 3단계 대조: 용어 ID로 짝짓기, 정확한 분수, 단위 환산, 경계 ±1 시험, 기준 테이블 값(스냅샷), 공통코드 뜻 비교, 값 목록 집합 비교 |
 | `rulekit/report.py` | 외부 파일 없는 한 파일 HTML 보고서: 판정 분포·깔때기·쪽 띠·열지도·업무 영역 그림, 규칙별 근거 펼침 |
-| `rulekit/jobs.py` | 2분 제한을 넘는 명령을 뒤에서 실행 |
-| `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 30개) |
+| `rulekit/jobs.py` | 2분 제한을 넘는 명령을 뒤에서 실행: 같은 명령이면 같은 작업 ID, 맥박(heartbeat)으로 살아 있는지 확인, 죽은 작업은 '중단됨(이어서 가능)', 같은 명령이 둘이면 뒤의 것이 멈춤, `--wait`는 100초까지 |
+| `rulekit/mcp_server.py` | MCP 서버(stdio, 도구 44개). `mcp --server rk-guide\|rk-code\|rk-terms\|rk-db\|rk-audit`로 분야별 5개(각 8~16개)로 나눠 띄운다. 사람만 하는 도구(쪽 확인, 판정 확인)는 어느 서버에도 없다 |
 | `skills/rule-audit/SKILL.md` | Qwen Code 스킬: 단계별 도구 호출법 |
 | `make_bundle.py` | 텍스트 한 파일 반입본(`dist/rulekit-bundle.txt`) 만들기 |
 | `tests/` | 가상 예제(생계급여 소득 요건)와 검토 회귀 시험, 코퍼스 133종(`tests/corpus/`, 단계 전 사례는 엄격한 예상 실패) |
 | `docs/review-39f41d8.md`, `docs/review-1a42ca3.md` | 독립 검토 항목별 반영·반박 기록 |
 | `docs/design.md` | 설계(현재 판) |
 | `docs/p0-procedure.md` | 사내 PC 수작업 사전 시험(P0) 순서와 기록 서식 |
-| `rulekit/engine/` | 판정 엔진(구현 중): IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개), 측정 틀(`metrics.py`) |
+| `rulekit/engine/` | 판정 엔진: IR·결정 함수·판정(`pipeline.py`), 코드 쪽 규칙화(`codeside.py`·`codepath/`, 진입점 묶음마다 sqlite 저장소로 내보내고 끊기면 이어 함), 용어·효과 정렬(`align/`), 지침 쪽 규칙화(`guidepath/`), 대조 결과 정리·보고서(`stage3/`, 규칙군 대응표·정밀도·재현율·HTML 한 개, 사람 확인 이어받기), 측정 틀(`metrics.py`) |
+| `rulekit/engine/work/` | 엔진 작업 폴더(`<작업폴더>/engine/`): 코드 규칙 저장소(`coderules.py`), 판정·보고서·사람 확인(`report.py`), Qwen 판단 요청·답 검사(`qwen.py`, 방식 1 자식 프로세스·방식 2 MCP), 지시문(`prompts.py`) |
 
 ## 2. 설치
 
@@ -67,6 +68,7 @@ python -X utf8 make_bundle.py
      "timeout": 600000
    }
    ```
+   도구가 많아 한 서버로 부담되면 분야별 서버로 나눠 등록한다. 위 항목 대신 이름만 바꾼 다섯 항목을 더하고, 각 `args` 끝에 `"--server", "rk-guide"`(지침·Qwen 판단), `"rk-code"`(코드), `"rk-terms"`(용어·공통코드), `"rk-db"`(기준 테이블), `"rk-audit"`(규칙·대조·보고·판정 현황)를 붙인다. `status`·`job_status`는 모든 서버에 있다.
 
 6. 쪽 확인을 Qwen이 실행하지 않게(사람이 직접 추가, 선택): `guideline confirm-page`는 콘솔에서 사람이 보이는 숫자를 입력해야 기록되지만, 한 겹 더 막으려면 작업 공간 `.qwen\settings.json`의 `permissions.deny`에 다음을 더한다. Qwen Code 0.21.4에서 이 형식이 그대로 먹는지는 확인하지 않았다[미확인]. 더한 뒤 Qwen에게 그 명령을 시켜 거절되는지 한 번 본다.
    ```json
@@ -96,6 +98,8 @@ rulekit은 다른 MCP를 직접 부르지 않는다. Qwen Code가 아래 서버�
 | 3 | 2단계 소스: 원자 장부(뒤에서) → 범위 → 원자 받기 → 규칙 넣기 → 닫힘 확인 | `RK job start -- code scan --root online=C:\SSISFrameStudio\workspace\ssis-ubu-online --root batch=C:\SSISFrameStudio\workspace\ssis-ubu-batch` · `RK code scope --all-terms` · `RK code next --limit 20` · `RK rules put --from c_rules.json` · `RK code coverage` |
 | 4 | 기준 테이블 값: 오라클 MCP(SELECT만) 결과를 스냅샷으로 | `RK db put --from snapshot.json` |
 | 5 | 3단계 대조와 보고서 | `RK job start -- compare run` · `RK report` |
+| 5' | 엔진 경로(작업 폴더에 `engine/input.json`이 있으면 `compare run`·`report`가 엔진으로 간다) | `RK engine code-rules --root <소스>`(뒤에서 작업, 끊기면 같은 명령으로 이어 함) · `RK engine qwen plan` → `RK engine qwen next`/`put` 또는 `RK engine qwen run` · `RK engine report` · `RK engine status` |
+| 6 | 판정 확인(사람만, 콘솔에서) | `RK engine review next` · `RK engine review put --fp <지문> --decision 확인\|기각\|보류 --by <이름>` |
 | - | 뒤에서 돌린 명령 확인(2분 제한 회피) | `RK job status <id> --wait 100` |
 
 - 소스 최상위가 하나면 `--root D:\src`, 따로 배포되는 시스템이 여럿이면 `--root 이름=경로`를 되풀이한다. 시스템마다 따로 잇기 때문에 두 시스템에 같은 이름의 클래스·SQL ID가 있으면 `java:CommonDao.select@online`처럼 뒤에 시스템 이름이 붙는다. DB 원문(`code db-source`)은 두 시스템이 함께 쓴다.
@@ -106,7 +110,7 @@ rulekit은 다른 MCP를 직접 부르지 않는다. Qwen Code가 아래 서버�
 
 | 검증 | 명령 | 기대 결과 |
 |---|---|---|
-| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `Ran 128 tests ... OK` |
+| 단위·통합 시험 | `python -X utf8 -m unittest discover -s tests` | `OK`(예상 실패는 단계 전 코퍼스 사례) |
 | 반입본·설치 폴더 대조 | `py -3.14 dist\rulekit-bundle.txt check <설치 폴더>` | `ok: <설치 폴더>`, 종료 코드 0 |
 | 실행기 동작 | `RK status` (빈 작업 폴더) | 모든 장부 항목이 `false`인 JSON, 종료 코드 0 |
 | MCP 왕복 | 시험의 `InterfaceTest`가 initialize·tools/list·tools/call을 확인 | 위 시험에 포함 |

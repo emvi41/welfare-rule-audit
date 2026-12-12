@@ -7,6 +7,7 @@
   만들어 지침 규칙과 한 묶음으로 잇고, `align`이 함께 오면 그 묶음을 정렬한 뒤 판정한다(1·2단계 → 3단계).
   `code`가 IR 조각({rules, terms?, pairs?, config?})이면 지침 층의 `bundle`로 잇는다.
 선택: `groups`(1단계 규칙군, `guide`로 오면 그 결과를 씀), `contradictions`(지침 모순 후보 규칙 ID 쌍),
+`reviews`(이전 실행의 사람 확인 기록, 판정 지문으로 이월 — `review`),
 `gold`(정답표 [{function, verdict}] → 판정 유형별 정밀도·재현율), `config`: {title, subtitle, max_bytes}.
 
 `build`는 보고서 모형, `render`는 HTML, `run`은 코퍼스 보고서층 결과(판정 줄 + 보고서 줄)를 낸다.
@@ -21,6 +22,7 @@ from ..ir import IRError
 from . import families as fm
 from . import html as hm
 from . import records as rc
+from . import review as rv
 from . import score as sc
 from .base import C_MATCH, CATEGORIES, FORMAT, MODEL, Stage3Error
 
@@ -100,11 +102,11 @@ def build(data: dict) -> dict:
     if finish is not None:
         out = finish(out)
     return assemble(out, members, {r.id: r for r in p.b.rules}, groups=groups, contradictions=contra, notes=notes,
-                    code_ev=code_ev, config=data.get("config"), gold=data.get("gold"))
+                    code_ev=code_ev, config=data.get("config"), gold=data.get("gold"), reviews=data.get("reviews"))
 
 
 def assemble(out: list, members: dict, rules: dict, *, groups=None, contradictions=None, notes=(), code_ev=None,
-             config=None, gold=None) -> dict:
+             config=None, gold=None, reviews=None) -> dict:
     """판정 목록 → 보고서 모형(3-9 규칙군 대응표, 3-10 보고서). out: 판정(`pipeline` 출력 모양), members: 판정 이름 →
     {guide, code} 규칙 ID, rules: 규칙 ID → 규칙(`id`·`kind`·`role`·`data`). 판정을 다시 하지 않는다(규모 시험도 이 함수)."""
     cfg = config or {}
@@ -113,6 +115,7 @@ def assemble(out: list, members: dict, rules: dict, *, groups=None, contradictio
         members[f"지침:{a}↔{b}"] = {"guide": [x for x in (a, b) if x in rules], "code": []}
     out = list(out) + _contradictions(contradictions, rules)
     recs = rc.make(out, members, rules, code_ev)
+    revs = rv.attach(recs, members, rules, reviews)          # 3-10 판정 지문, 이전 사람 확인 이월
     rule_data = {k: r.data for k, r in rules.items() if isinstance(r.data, dict)}
     fams = fm.make(recs, groups, rule_data)
     by_fam = fm.members(recs, fams)
@@ -123,7 +126,8 @@ def assemble(out: list, members: dict, rules: dict, *, groups=None, contradictio
                          "match_counted": cnt[C_MATCH], "by_warning": dict(warn),
                          "by_proof": dict(Counter(r["proof"] for r in recs))},
              "coverage": fm.totals(fams), "families": fams, "records_by_family": by_fam, "records": recs,
-             "notes": list(notes or ()), "limits": list(LIMITS) + list(cfg.get("limits") or ()), "alerts": []}
+             "notes": list(notes or ()), "limits": list(LIMITS) + list(cfg.get("limits") or ()), "alerts": [],
+             "reviews": revs}
     if gold is not None:
         model["score"] = sc.score(recs, gold)
     return model

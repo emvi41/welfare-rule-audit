@@ -73,9 +73,10 @@ class CodeSide(SourceMixin, PathsMixin, MyBatisMixin, ValuesMixin, RowCheckMixin
                       "truncated": 0, "loop_approx": 0, "reads_unmodeled": 0, "context_unknown": 0}
 
 
-def _platform(case_profile: dict) -> dict:
+def _platform(case_profile: dict, work=None) -> dict:
+    """플랫폼 설정(작업 폴더가 있으면 그 profiles/*.json까지, 색인·연결과 같게) 위에 입력 프로필의 같은 열쇠를 덮는다."""
     from .. import platform as P
-    prof = P.load()
+    prof = P.load(work)
     for k, v in (case_profile or {}).items():
         if k in prof and isinstance(v, dict):
             prof[k] = dict(prof[k]) | v
@@ -83,14 +84,17 @@ def _platform(case_profile: dict) -> dict:
 
 
 def build(data: dict) -> tuple[dict, dict]:
-    """code-1 입력 → (IR 묶음, 측정·장부). 지침 쪽은 IR 규칙 그대로(지침 층은 M6)."""
-    from .. import facts as F, linker as L
+    """code-1 입력 → (IR 묶음, 측정·장부). 지침 쪽은 IR 규칙 그대로(지침 층은 M6).
+    `code` 대신 `store`(작업 폴더의 코드 규칙 저장소 경로, `export`가 끝난 것)를 주면 저장한 산출물로 묶음을 만든다."""
     if data.get("format") != FORMAT:
         raise CodeError(f"형식이 {FORMAT}이 아님")
     gloss = Glossary(data["glossary"])
+    if data.get("store"):
+        return bundle_of(data, gloss, *from_store(data["store"]))
     profile = data.get("profile") or {}
     plat = _platform(profile)
     roots = data["code"]["roots"] if "roots" in data["code"] else {"": data["code"]["files"]}
+    from .. import facts as F, linker as L
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         args, files = [], {}
@@ -110,6 +114,28 @@ def build(data: dict) -> tuple[dict, dict]:
             crules, paths, reads = cs.build()
         finally:
             g.close()
+    meta = {"code": cs.stats, "ledger": cs.ledger, "points": cs.points, "evidence": cs.evidence}
+    return bundle_of(data, gloss, crules, paths, reads, meta)
+
+
+def from_store(path) -> tuple:
+    """작업 폴더 저장소(`SqlStore`, 나 단계까지 끝난 것) → (규칙, 경로, 읽기, 측정·장부)."""
+    from .codepath.stream import SqlStore
+    st = SqlStore(path)
+    try:
+        if not st.finished():
+            raise CodeError(f"코드 규칙 저장소가 끝나지 않음: {path}(코드 규칙 작업을 먼저 끝까지 돌림)")
+        out = (list(st.iter_rules()), list(st.iter_paths()), list(st.iter_reads()),
+               {"code": st.final_stats(), "ledger": list(st.iter_ledger()), "points": st.points(),
+                "evidence": dict(st.iter_evidence())})
+    finally:
+        st.close()
+    return out
+
+
+def bundle_of(data: dict, gloss: Glossary, crules, paths, reads, meta) -> tuple[dict, dict]:
+    """코드 규칙·경로·읽기 + 지침 규칙·정렬 → IR 묶음(`ir-case-1`)과 측정·장부."""
+    profile = data.get("profile") or {}
     grules = [dict(r, side="guide", id=r.get("id") or f"guide.{i}") for i, r in enumerate(data.get("guide") or (), 1)]
     pairs = []
     for a in data.get("alignment") or ():
@@ -124,7 +150,7 @@ def build(data: dict) -> tuple[dict, dict]:
         pairs.append({"guide": a["guide"], "code": dict(a["code"], paths=ps)})
     for p in paths:
         p.pop("effect", None)
-    bundle = {"format": "ir-case-1", "terms": gloss.ir_terms(), "rules": grules + crules, "paths": paths,
+    bundle = {"format": "ir-case-1", "terms": gloss.ir_terms(), "rules": grules + list(crules), "paths": paths,
               "reads": reads, "pairs": pairs}
     for k in ("align", "config", "checks"):
         if data.get(k) is not None:
@@ -137,8 +163,8 @@ def build(data: dict) -> tuple[dict, dict]:
         cfg["single_rels"] = sorted(set(cfg.get("single_rels") or ()) | set(singles))
     points = [{"term": f"C:{col}", "column": col, "table": table,
                "context": {k: v for k, v in (("program", prg), ("stage", stage)) if v is not None}}
-              for prg, stage, table, col in sorted(cs.points, key=lambda x: tuple(str(v) for v in x))]
-    return bundle, {"code": cs.stats, "ledger": cs.ledger, "points": points, "evidence": cs.evidence}
+              for prg, stage, table, col in sorted(meta["points"], key=lambda x: tuple(str(v) for v in x))]
+    return bundle, {"code": meta["code"], "ledger": meta["ledger"], "points": points, "evidence": meta["evidence"]}
 
 
 def run(data):

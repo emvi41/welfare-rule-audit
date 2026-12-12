@@ -12,7 +12,7 @@ description: 복지 사업안내(지침) PDF와 업무 시스템 소스를 같�
 
 ## 0. 도구 부르는 법
 
-MCP 서버 `rulekit`이 등록되어 있으면 그 도구(`terms_resolve`, `rules_put` 등)를 쓴다. 없으면 명령줄을 쓴다.
+MCP 서버 `rulekit`이 등록되어 있으면 그 도구(`terms_resolve`, `rules_put` 등)를 쓴다. 없으면 명령줄을 쓴다. 분야별 서버(`rk-guide`·`rk-code`·`rk-terms`·`rk-db`·`rk-audit`)로 나눠 등록되어 있으면 도구 이름은 같고 서버만 다르다.
 명령은 cmd 문법으로 한 줄씩 실행한다. 출력은 JSON 하나다.
 
 ```
@@ -174,6 +174,21 @@ py -3.14 C:\SSISFrameStudio\workspace\welfare-rule-audit\rk.py --work C:\SSISFra
    - 적용 제외(연계 시스템: …)·(수작업): 분모에서 빠지고 보고서에 따로 나온다.
    - 지침 근거 없음 후보(코드→지침): 코드에만 있는 조건.
 5. 보고할 때 "후보"라고 쓴다. 확정은 사람이 한다. 가상 예제나 일부 범위의 결과를 전체 정확도로 표현하지 않는다.
+
+## 4.1 판정 엔진 경로 (작업 폴더에 `engine/input.json`이 있을 때)
+
+`engine/input.json`이 있으면 `RK compare run`과 `RK report`는 판정 엔진으로 간다. 현황은 `RK engine status`(MCP `engine_status`).
+
+1. 코드 규칙: `RK engine code-rules --root <소스>`(MCP `engine_code_rules`). 항상 뒤에서 작업으로 돌고 작업 ID를 준다. `RK job status <id> --wait 100`을 되풀이한다.
+   - `state`가 `interrupted`(중단됨, 이어서 가능)면 같은 명령을 다시 내린다. 끝난 진입점 묶음은 건너뛰고 이어 한다.
+   - 같은 명령이 이미 돌고 있으면 새로 시작하지 않고 그 작업 ID를 돌려준다(`duplicate: true`).
+   - 소스나 설정이 바뀌어 저장소와 맞지 않으면 거절한다. 그때만 `--reset`.
+2. 지침 판단(1단계 조각이 규칙인지, 규칙의 내용, 표): `RK engine qwen plan`으로 요청을 만든다. 같은 내용의 요청은 같은 ID이고, 이미 받은 답은 다시 묻지 않는다.
+   - 방식 2(이 세션이 판단): `RK engine qwen next --limit 5` → 각 요청의 `prompt`를 읽고 그 안의 답 형식(JSON 하나)대로 답을 작업 폴더 안 파일에 쓴다 → `RK engine qwen put --id <요청 ID> --from <파일>`. `ok: false`면 `problems`를 보고 답을 고쳐 다시 넣는다. 조각을 빼거나 지어내지 않는다.
+   - 방식 1(도구가 Qwen을 자식으로 부름): 설정 `config.qwen.command`가 있을 때 `RK engine qwen run`(MCP `engine_qwen_run`, 뒤에서 작업). 결과에 `fallback: "mcp"`가 있으면 방식 2로 남은 요청을 처리한다. 방식 1이 돌고 있는 동안 같은 요청을 방식 2로 넣지 않는다.
+   - `RK engine qwen status`에서 `pending`이 0이 될 때까지 되풀이한다. 규칙으로 분류된 조각이 생기면 다음 차례 요청이 자동으로 더해진다.
+3. 판정과 보고서: `RK engine report`(MCP `engine_report`). 보고서는 `engine/report/index.html` 한 개다.
+4. 판정 확인은 **사람만** 한다. `RK engine review next`로 확인할 판정을 볼 수는 있지만, `review put`은 사람이 콘솔에서 직접 입력해야 기록된다(파이프·파일 입력은 거절). 이 스킬은 `review put`을 실행하지 않는다. 같은 판정이면 다음 실행에도 확인이 이어지고, 판정 근거가 바뀌면 그 확인은 '다시 확인 필요'로 표시된다.
 
 ## 5. 하지 않는 일
 
