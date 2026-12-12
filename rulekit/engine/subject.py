@@ -621,14 +621,31 @@ def realize(box: bx.Box, space: bx.Space, *, rel_codes=None, single_rels=(), ext
 
     # 가구원 수 상한: 본인 + 증인(최댓값·최솟값·has 참·존재 참) + 인원 하한
     need = 1
+    # 관계 인원(조건 없음) 차원이 있는 관계는 그 관계 가구원을 인원 쪽에서 한 번에 센다. 그 관계의 존재 증인과 조건 인원
+    # (조건을 만족하는 그 관계 가구원은 그 관계 가구원의 일부)은 따로 더하지 않고, 인원의 아래 끝으로 올린다:
+    # 존재가 참이면 1, 조건 인원이 k 이상이어야 하면 k. 인원 집합의 틈({0} ∪ [2, ∞) 등)을 0으로 세면 가구원을 덜 넣어
+    # 실현 불가로 잘못 낸다(§13.5 변이 시험 110이 찾음).
+    def _cnt_ok(d, s):
+        return d[0] == "cnt" and isinstance(s, bx.NumSet) and bool(s.ivs)
+    floor: dict = {}
+    for d, s in box.dims:
+        if d[0] == "exists" and not s.contains(False):
+            floor[d[1]] = max(floor.get(d[1], 0), 1)
+        elif _cnt_ok(d, s) and d[1] is not None and d[2] is not None:
+            floor[d[1]] = max(floor.get(d[1], 0), _least_count(s, 0))
+    counted = {d[1] for d, s in box.dims if _cnt_ok(d, s) and d[1] is not None and d[2] is None}
     for d, s in box.dims:
         if d[0] in ("max", "min"):
             need += 1
         elif d[0] in ("has", "exists") and not s.contains(False):
-            need += 1
-        elif d[0] == "cnt" and isinstance(s, bx.NumSet) and s.ivs:
+            if not (d[0] == "exists" and d[1] in counted):
+                need += 1
+        elif _cnt_ok(d, s):
+            if d[1] in counted and d[2] is not None:
+                continue                  # 그 관계 인원 쪽에서 셈
             # 가능한 가장 작은 인원: 전체 인원(관계·조건 없음)은 본인 때문에 1 이상
-            need += _least_count(s, 1 if d[1] is None and d[3] is None else 0)
+            base = 1 if d[1] is None and d[3] is None else (floor.get(d[1], 0) if d[2] is None else 0)
+            need += _least_count(s, base)
     need += more_members
     n_hi = min(need, limits.max_members)
     if need > limits.max_members:

@@ -173,6 +173,8 @@ def _read(i, g, rules) -> dict:
         d["current"] = g["current"]
     if g.get("of_path"):
         d["of_path"] = g["of_path"]
+    if g.get("table"):
+        d["table"] = g["table"]
     if g["mode"] != "row":
         d["mode"], d["members"] = g["mode"], False
     return d

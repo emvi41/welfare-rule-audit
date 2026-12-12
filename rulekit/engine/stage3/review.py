@@ -17,9 +17,11 @@ DECISIONS = ("확인", "기각", "보류")
 _VERDICT_KEYS = ("function", "verdict", "subtypes", "proof", "counterexamples", "entries", "excluded")
 
 
-def _content(rule) -> dict:
-    data = rule.data if hasattr(rule, "data") else rule
-    return {k: v for k, v in (data or {}).items() if k != "id"}
+def _content_json(rule) -> str:
+    """규칙 내용(ID 뺀 원래 사전)의 표준 JSON. IR 규칙은 읽을 때 둔 것(`Rule.content_json`), 사전은 그 자리에서."""
+    if hasattr(rule, "content_json"):
+        return rule.content_json
+    return canon_json({k: v for k, v in (rule or {}).items() if k != "id"})
 
 
 def fingerprint(rec: dict, members: dict, rules: dict) -> str:
@@ -27,7 +29,7 @@ def fingerprint(rec: dict, members: dict, rules: dict) -> str:
     m = members.get(rec["function"]) or {}
     body = {k: rec.get(k) for k in _VERDICT_KEYS if rec.get(k) not in (None, [], {})}
     for side in ("guide", "code"):
-        body[side] = sorted(canon_json(_content(rules[x])) for x in m.get(side) or () if x in rules)
+        body[side] = sorted(_content_json(rules[x]) for x in m.get(side) or () if x in rules)
     return "v1:" + hashlib.sha256(canon_json(body).encode("utf-8")).hexdigest()[:32]
 
 

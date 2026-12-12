@@ -122,20 +122,42 @@ def _unify_effects(d: dict):
     return dict(d, rules=rules, pairs=pairs), unified
 
 
-def load(d: dict) -> Bundle:
+def _taken(lists):
+    """첫 목록의 i번째를 내주고, 나란한(같은 길이) 목록들의 i번째 자리를 모두 비운다(`load(consume=True)`)."""
+    head = lists[0]
+    for i in range(len(head)):
+        x = head[i]
+        for lst in lists:
+            lst[i] = None
+        yield x
+
+
+def load(d: dict, consume: bool = False) -> Bundle:
+    """IR 묶음(사전) → `Bundle`. 규칙은 원래 조건 사전을 두지 않고 읽는다(`Rule.from_dict(lean=True)`).
+    `consume`: 이 묶음을 다른 데서 쓰지 않을 때(3단계가 만든 묶음) 규칙·경로·읽기를 IR로 바꾸는 대로 묶음 목록의
+    자리를 비운다. 사전과 IR이 한꺼번에 메모리에 있지 않게 한다(전체 규모 메모리, §20.30). 결과는 같다."""
     if not isinstance(d, dict):
         raise PipelineError("묶음은 객체여야 함")
+    d0 = d
     d, unified = _unify_effects(d)
+
+    def rows(key):
+        lst = d.get(key) or []
+        if not consume:
+            return iter(lst)
+        other = d0.get(key)                       # 효과 통합(`_unify_effects`)이 새 목록을 만들었으면 원래 목록도
+        same = other is not lst and isinstance(other, list) and len(other) == len(lst)
+        return _taken([lst, other] if same else [lst])
     terms = {}
     for t in d.get("terms") or []:
         td = TermDef.from_dict(t)
         terms[td.id] = td
-    rules = [Rule.from_dict(r) for r in d.get("rules") or []]
+    rules = [Rule.from_dict(r, lean=True) for r in rows("rules")]   # 원래 조건 사전은 두지 않음(§20.30)
     ids = [r.id for r in rules]
     if len(set(ids)) != len(ids):
         raise PipelineError("규칙 ID가 겹침")
     paths, path_ctx = [], {}
-    for p in d.get("paths") or []:
+    for p in rows("paths"):
         p = dict(p)
         ctx = p.pop("context", None)
         sp = StatePath.from_dict(p)
@@ -143,7 +165,7 @@ def load(d: dict) -> Bundle:
         if ctx:
             path_ctx[sp.id] = _ctx_id(ctx)
     reads = []
-    for r in d.get("reads") or []:
+    for r in rows("reads"):
         pred = cond_from_json(r["pred"], f"read {r.get('id')}.pred")
         if not isinstance(pred, Pred):
             raise PipelineError(f"read {r.get('id')}: pred는 술어여야 함")
@@ -154,12 +176,22 @@ def load(d: dict) -> Bundle:
             value = _v(value)
         cur = cond_from_json(r["current"], f"read {r['id']}.current") if r.get("current") is not None else None
         sr = su.StateRead(r["id"], r["column"], r["op"], value, r.get("term", pred.term), r.get("mode", "row"),
-                          r.get("rel"), r.get("keys"), cur, r.get("row_subject", "self"), bool(r.get("members", True)))
+                          r.get("rel"), r.get("keys"), cur, r.get("row_subject", "self"), bool(r.get("members", True)),
+                          r.get("table"))
         reads.append(Read(sr, pred, tuple(r["rules"]) if r.get("rules") is not None else None, r.get("of_path")))
     pairs = [Pair((p["guide"]["term"], p["guide"].get("value")), (p["code"]["term"], p["code"].get("value")),
                   tuple(p["code"].get("paths") or ())) for p in d.get("pairs") or []]
     return Bundle(terms, rules, paths, path_ctx, reads, pairs, d.get("align") or {}, d.get("config") or {},
                   tuple(d.get("checks") or ("judge",)), tuple(unified))
+
+
+def _uniq_subs(subs) -> list:
+    seen, out = set(), []
+    for s in subs:
+        if id(s) not in seen:
+            seen.add(id(s))
+            out.append(s)
+    return out
 
 
 def _ctx_id(ctx) -> str:
@@ -209,6 +241,20 @@ class Pipeline:
         self.pair_by_code = {(p.code[0], _val_json(p.code[1])): p for p in b.pairs}
         self.pair_by_guide = {(p.guide[0], _val_json(p.guide[1])): p for p in b.pairs}
         self._subs: dict = {}
+        # 상태(열·테이블) → 그 상태의 경로(번들 순서). 읽기마다 전체 경로를 훑지 않는다(§20.30)
+        self._paths_by_col: dict = {}
+        self._paths_by_state: dict = {}
+        for i, p in enumerate(b.paths):
+            self._paths_by_col.setdefault(p.column, []).append(p)
+            self._paths_by_state.setdefault((p.column, p.table), []).append((i, p))
+        self._paths_for: dict = {}
+        self._reads_by_rule: dict | None = None
+        self._ctx_cache: dict = {}
+        self._reads_any: list = []
+        self._pairs_of_path: dict = {}              # 경로 → 그 경로를 효과로 가진 짝(번들 순서)
+        for pr in b.pairs:
+            for pid in dict.fromkeys(pr.paths):
+                self._pairs_of_path.setdefault(pid, []).append(pr)
         self._gbool: dict = {}
         self._opened: list = []
         self._members: dict | None = None
@@ -246,18 +292,43 @@ class Pipeline:
         return out
 
     def reads_of(self, rule: Rule) -> list:
-        out = []
-        for rd in self.b.reads:
-            if rd.rules is not None:
-                if rule.id in rd.rules:
-                    out.append(rd)
-            elif any(isinstance(x, Pred) and x == rd.pred for x in walk(rule.when)):
-                out.append(rd)
-        return out
+        """그 규칙이 조건에서 읽는 상태 읽기(번들 순서). 규칙 번호 색인과 규칙 번호 없는 읽기만 훑는다(§20.30)."""
+        if self._reads_by_rule is None:
+            self._reads_by_rule, self._reads_any = {}, []
+            for i, rd in enumerate(self.b.reads):
+                if rd.rules is None:
+                    self._reads_any.append((i, rd))
+                else:
+                    for rid in dict.fromkeys(rd.rules):
+                        self._reads_by_rule.setdefault(rid, []).append((i, rd))
+        got = list(self._reads_by_rule.get(rule.id, ()))
+        if self._reads_any:
+            preds = [x for x in walk(rule.when) if isinstance(x, Pred)]
+            got += [(i, rd) for i, rd in self._reads_any if any(x == rd.pred for x in preds)]
+            got.sort(key=lambda x: x[0])
+        return [rd for _, rd in got]
+
+    def state_paths(self, sr) -> list:
+        """읽기가 겨루는 경로(번들 순서): 테이블을 모르면 그 열 이름의 모든 경로, 알면 그 테이블과 테이블 모르는 경로."""
+        if sr.table is None:
+            return self._paths_by_col.get(sr.column, [])
+        k = (sr.column, sr.table)
+        if k not in self._paths_for:
+            both = self._paths_by_state.get(k, []) + self._paths_by_state.get((sr.column, None), [])
+            self._paths_for[k] = [p for _, p in sorted(both, key=lambda x: x[0])]
+        return self._paths_for[k]
+
+    def _sub_ctxs(self, s: su.Substitution) -> frozenset:
+        """치환의 쓰기·이탈 경로가 속한 맥락(치환마다 한 번)."""
+        got = self._ctx_cache.get(id(s))
+        if got is None or got[0] is not s:
+            ps = list(s.write_paths) + [r.path for r in s.roles if r.role.startswith("exit_")]
+            got = self._ctx_cache[id(s)] = (s, frozenset(self.b.path_ctx[p] for p in ps if p in self.b.path_ctx))
+        return got[1]
 
     def sub(self, rd: Read) -> su.Substitution:
         if rd.sr.id not in self._subs:
-            paths = [p for p in self.b.paths if p.id != rd.of_path]
+            paths = [p for p in self.state_paths(rd.sr) if p.id != rd.of_path]
             self._subs[rd.sr.id] = su.substitute_deep(rd.sr, paths, self.b.terms, self.scfg, depth=self.depth)
         return self._subs[rd.sr.id]
 
@@ -343,10 +414,8 @@ class Pipeline:
                 level = dc.choose_level(subs, aligned=pair is not None, all_read=all_read,
                                         paired_paths=frozenset(pair.paths if pair else ()),
                                         guide_expandable=(not guide_reads) or gtarget_key is not None)
-            for s in subs:
-                for p in list(s.write_paths) + [r.path for r in s.roles if r.role.startswith("exit_")]:
-                    if p in self.b.path_ctx:
-                        ctxs.add(self.b.path_ctx[p])
+            for s in _uniq_subs(subs):
+                ctxs |= self._sub_ctxs(s)
             if level.level == "unresolved":
                 unresolved.extend(level.reasons)
                 continue
@@ -367,14 +436,13 @@ class Pipeline:
                 t, c2 = self.guide_bool(gtarget_key, judge)
                 ctxs |= c2
                 stops = []
-                for s in subs:
+                for s in _uniq_subs(subs):              # 같은 치환을 여러 규칙이 읽어도 한 번만(순서는 처음 나온 순)
                     for role in s.roles:
                         if role.role in ("exit_transition", "exit_order"):
-                            for pr in self.b.pairs:
-                                if role.path in pr.paths:
-                                    k3 = self.guide_key(pr.guide[0], pr.guide[1], prg)
-                                    if k3 is not None and k3 not in [x[0] for x in stops]:
-                                        stops.append((k3, self.guide_bool(k3, judge)))
+                            for pr in self._pairs_of_path.get(role.path, ()):
+                                k3 = self.guide_key(pr.guide[0], pr.guide[1], prg)
+                                if k3 is not None and k3 not in [x[0] for x in stops]:
+                                    stops.append((k3, self.guide_bool(k3, judge)))
                 b = self.target(t, gtarget_key, judge)
                 for k3, (st, c3) in stops:
                     ctxs |= c3

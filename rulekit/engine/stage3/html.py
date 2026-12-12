@@ -100,13 +100,59 @@ def _pct(r) -> str:
     return "—" if r is None else f"{r * 100:.1f}%"
 
 
+def _pieces(records: list):
+    """기록 목록의 JSON(정렬 열쇠, 빈칸 없음)을 기록 하나씩 낸다. 이어 붙이면 목록 전체를 한 번에 인코딩한 것과 같다."""
+    yield b"["
+    for i, r in enumerate(records):
+        if i:
+            yield b","
+        yield json.dumps(r, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    yield b"]"
+
+
 def chunk(records: list) -> str:
-    raw = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
+    """규칙군 덩어리: JSON → zlib(9) → base64. 기록 하나씩 흘려 압축한다(메모리는 기록 하나 크기, §20.30)."""
+    z = zlib.compressobj(9)
+    out = [z.compress(b) for b in _pieces(records)]
+    out.append(z.flush())
+    return base64.b64encode(b"".join(out)).decode("ascii")
 
 
 def unchunk(text: str) -> list:
     return json.loads(zlib.decompress(base64.b64decode(text)).decode("utf-8"))
+
+
+def _inflated(raw: bytes, step: int = 1 << 16, cap: int = 1 << 20):
+    d = zlib.decompressobj()
+    for k in range(0, len(raw), step):
+        buf = raw[k:k + step]
+        while buf:
+            yield d.decompress(buf, cap)
+            buf = d.unconsumed_tail
+    yield d.flush()
+    if not d.eof or d.unused_data:
+        raise zlib.error("덩어리 끝이 맞지 않음")
+
+
+def same_text(text: str, records: list) -> bool:
+    """덩어리를 푼 JSON 글자가 기록 목록의 JSON(`chunk`와 같은 인코딩)과 바이트로 같은지, 둘 다 흘려 대조한다.
+    같으면 푼 내용도 같다. 다르면 거짓(인코딩만 다른 같은 내용일 수 있으니 부르는 쪽이 풀어서 다시 본다)."""
+    try:
+        got = _inflated(base64.b64decode(text, validate=True))
+        have = memoryview(b"")
+        for piece in _pieces(records):
+            want = memoryview(piece)
+            while len(want):
+                if not len(have):
+                    have = memoryview(next(got))
+                    continue
+                n = min(len(have), len(want))
+                if have[:n] != want[:n]:
+                    return False
+                have, want = have[n:], want[n:]
+        return not len(have) and not any(len(x) for x in got)
+    except (ValueError, zlib.error, StopIteration):
+        return False
 
 
 def _summary(m: dict) -> str:
@@ -187,4 +233,4 @@ def render(model: dict, alerts=()) -> str:
             f'{_score(model)}{_reviews(model)}{_notes(model)}{_limits(model)}</main>{data}<script>{_JS % PAGE_ROWS}</script></body></html>')
 
 
-__all__ = ["render", "chunk", "unchunk", "PAGE_ROWS"]
+__all__ = ["render", "chunk", "unchunk", "same_text", "PAGE_ROWS"]

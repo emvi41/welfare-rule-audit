@@ -57,7 +57,7 @@ def _bundle(data: dict):
             cin["guide"] = [dict(r) for r in res["rules"]]
             if data.get("align") is not None:
                 cin.pop("alignment", None)
-            b, meas = codeside.build(cin)
+            b, meas = codeside.build(cin, ledger=False)       # 장부는 판정·보고서에 쓰지 않는다(전체 규모 메모리)
             have = {t["id"] for t in b["terms"]}
             b["terms"] = sorted(b["terms"] + [t for t in res["terms"] if t["id"] not in have], key=lambda t: t["id"])
             if res["confirmed_groups"]:
@@ -77,9 +77,11 @@ def _bundle(data: dict):
 
 
 def _aligned(ain: dict):
+    """정렬 층. 다시 쓴 묶음은 기록에서 떼어 돌려준다(판정이 읽은 뒤 놓을 수 있게). 뒤처리는 판정한 파이프라인을 받는다."""
     from .. import align
     rec = align.build(ain)
-    return rec["bundle"], (lambda got: align.finish(rec, got))
+    bundle = rec.pop("bundle")
+    return bundle, (lambda got, pipe: align.finish(rec, got, pipe))
 
 
 def _contradictions(pairs, rules: dict) -> list:
@@ -94,13 +96,15 @@ def build(data: dict) -> dict:
         raise Stage3Error(f"형식은 {FORMAT}")
     try:
         bundle, finish, groups, contra, notes, code_ev = _bundle(data)
-        p = pl.Pipeline(pl.load(bundle))
+        # 이 단계가 만든 묶음은 IR로 바꾸는 대로 비운다(사용자가 준 `bundle`은 그대로). 전체 규모 메모리, §20.30
+        p = pl.Pipeline(pl.load(bundle, consume=bundle is not data.get("bundle")))
+        del bundle
         out = p.run()
         members = dict(p.members())
     except IRError as e:
         raise Stage3Error(f"판정 묶음: {e}") from None
     if finish is not None:
-        out = finish(out)
+        out = finish(out, p)
     return assemble(out, members, {r.id: r for r in p.b.rules}, groups=groups, contradictions=contra, notes=notes,
                     code_ev=code_ev, config=data.get("config"), gold=data.get("gold"), reviews=data.get("reviews"))
 
@@ -154,7 +158,8 @@ def check_html(model: dict, text: str) -> list:
         if f["id"] not in blobs:
             bad.append(f"덩어리 없음: {f['id']}")
             continue
-        if hm.unchunk(blobs[f["id"]]) != model["records_by_family"][f["id"]]:
+        recs = model["records_by_family"][f["id"]]
+        if not hm.same_text(blobs[f["id"]], recs) and hm.unchunk(blobs[f["id"]]) != recs:   # 글자가 다를 때만 풀어 봄
             bad.append(f"덩어리 내용 다름: {f['id']}")
     for c, n in model["summary"]["by_category"].items():
         if f"<td>{hm._e(c)}</td><td class=\"n\">{n}</td>" not in text:

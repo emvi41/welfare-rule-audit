@@ -246,6 +246,8 @@ class AssembleMixin:
             d["inserts"] = True
         d["effect"] = {"term": tid, "values": d["values"]}
         d["sites"] = [r["stmt"]]
+        if r.get("table"):
+            d["table"] = self._state_table(r["table"])
         r["path"] = pid
         return d
 
@@ -259,27 +261,49 @@ class AssembleMixin:
                             "effect": {"term": tid, "values": None}})
         return out
 
+    def _state_table(self, table):
+        """상태 식별 테이블: 프로필 `state_tables`(뷰·동의어 → 본 테이블), 없으면 그 테이블(대문자)."""
+        t = str(table).upper()
+        alias = {str(k).upper(): str(v).upper() for k, v in (self.profile.get("state_tables") or {}).items()}
+        return alias.get(t, t)
+
+    @staticmethod
+    def _part_preds(r) -> set:
+        """쓰기 문장 자신의 WHERE 조각에 나온 술어(정규 JSON)."""
+        return {canon_json(cond_to_json(q)) for _, c in r.get("parts") or () for q in _walk_preds(c)}
+
     def _read_groups(self, st, r, ids, rules, state) -> None:
-        """상태 술어를 조건에 둔 규칙 → 읽기 묶음(같은 술어·키·현재 행·자기 경로끼리, 저장소의 묶음 표)."""
+        """상태 술어를 조건에 둔 규칙 → 읽기 묶음(같은 술어·키·현재 행·자기 경로·상태 테이블끼리, 저장소의 묶음 표)."""
+        own = None
         for rid, rule in zip(ids, rules):
             for p in _walk_preds(cond_from_json(rule["when"])):
                 if p.term not in state:
                     continue
-                meta = (r.get("read_meta") or {}).get(canon_json(cond_to_json(p)))
+                pj = canon_json(cond_to_json(p))
+                meta = (r.get("read_meta") or {}).get(pj)
                 if meta is not None:                     # 다른 테이블의 EXISTS 읽기(§9.6)
                     of_path, keys, cur, mode, table = None, meta["keys"] or None, None, meta["mode"], meta["table"]
+                    known = table
                 else:
                     of_path = r.get("path") if p.term == r["term"] else None
                     keys = r["keys"] or None
                     cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
                     mode, table = "row", r["table"]
-                k = canon_json([cond_to_json(p), keys, cur, of_path, mode])
+                    # 테이블을 아는 읽기: 문장 자신의 WHERE에서 읽은 술어, 쓰는 상태 자신을 읽는 술어(자기 경로 읽기, 그 경로가 쓰는
+                    # 행의 상태로 본다). 그 밖의 앞선 조건의 술어는 어느 테이블 값인지 모른다(None, 같은 열 이름의 모든 경로와 겨룸).
+                    if own is None:
+                        own = self._part_preds(r)
+                    known = table if (of_path is not None or pj in own) else None
+                st_table = self._state_table(known) if known else None
+                k = canon_json([cond_to_json(p), keys, cur, of_path, mode] + ([st_table] if st_table else []))
 
-                def make(p=p, keys=keys, cur=cur, of_path=of_path, mode=mode, table=table):
+                def make(p=p, keys=keys, cur=cur, of_path=of_path, mode=mode, table=table, st_table=st_table):
                     g = {"column": self._col_of(p.term, table), "op": p.op, "term": p.term, "pred": cond_to_json(p),
                          "keys": keys, "current": cur, "of_path": of_path, "mode": mode}
                     if p.value is not None:
                         g["value"] = list(p.value) if isinstance(p.value, tuple) else p.value
+                    if st_table:
+                        g["table"] = st_table
                     return g
                 st.group(k, make, rid)
 

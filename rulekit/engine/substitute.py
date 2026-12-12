@@ -65,6 +65,7 @@ class StateRead:
     current: Cond | None = None      # 현재 행 조건. None이면 현재 행만 고르지 않음
     row_subject: str = "self"        # row 읽기의 행: self(본인 행) | household(가구 행)
     members: bool = True             # exists·not_exists가 가구원 행을 도는지(False면 신청자의 여러 키 행만 돈다)
+    table: str | None = None         # 읽는 상태 열의 테이블(None = 모름: 같은 열 이름의 모든 경로와 겨룸, §20.30)
 
     def __post_init__(self):
         if self.op not in READ_OPS:
@@ -367,7 +368,7 @@ def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = No
     바꾸는 것이 그 경로보다 먼저인지 정해지지 않는다. 바깥 읽기에서는 쓰기 경로일 수도 있다)."""
     cfg = cfg or SubstConfig()
     pre_state = pre_state or (lambda p, vals, r: _state_pred(r, p, vals))
-    paths = [p for p in paths if p.column == read.column]
+    paths = [p for p in paths if p.column == read.column and same_state(p, read)]
     V = universe(read, paths, terms, cfg)
     sigma = read_sigma(read, V)
     res = Substitution(read.id, "ok", sigma=tuple(sorted(sigma, key=_vk)))
@@ -515,6 +516,11 @@ def substitute(read: StateRead, paths, terms: dict, cfg: SubstConfig | None = No
     return res
 
 
+def same_state(p: StatePath, read: StateRead) -> bool:
+    """같은 상태인지: 열 이름이 같고, 테이블을 양쪽 다 알면 같은 테이블(한쪽이라도 모르면 겨루는 쪽으로 둔다)."""
+    return p.table is None or read.table is None or p.table == read.table
+
+
 def _subject_ok(p: StatePath, read: StateRead) -> bool:
     if read.mode == "row" or not read.members:
         if read.row_subject == "household":
@@ -581,30 +587,59 @@ def _writers_formula(W, O_tr, Q_ins, read: StateRead):
                     grew = True
         return frozenset(R)
 
+    # 같은 값 집합의 R·이탈은 한 번만 구한다(쓰기 경로 수가 많아도 값 집합 수만큼).
+    reach_of: dict = {}
+    exits_of: dict = {}
     exits = {}
     for w in W:
-        R = reach(w.vals)
-        ex = []
-        for oc, osrc, guard in O_tr:
-            if osrc & R:
-                ex.append(oc if guard is None or R <= osrc else conj(oc, guard))
-        exits[w.id] = tuple(ex)
+        R = reach_of.get(w.vals)
+        if R is None:
+            R = reach_of[w.vals] = reach(w.vals)
+        ex = exits_of.get(R)
+        if ex is None:
+            ex = []
+            for oc, osrc, guard in O_tr:
+                if osrc & R:
+                    ex.append(oc if guard is None or R <= osrc else conj(oc, guard))
+            ex = exits_of[R] = tuple(ex)
+        exits[w.id] = ex
 
     def tier(w):
         return 2 if w.src is not None else (0 if w.first else 1)
 
+    # 뒤일 수 있는 쓰기 후보: 같은 층(전이 쓰기는 원래 상태가 겹칠 때만, τ), 첫 값 INSERT 뒤의 원래 상태를 보지 않는 쓰기.
+    # 뒤의 이탈이 같은 쓰기는 서로 세지 않는다. 층·이탈 묶음별 순서 목록으로 쓰기 경로 쌍을 모두 비교하지 않는다(§20.30).
+    key = {w.id: frozenset(exits[w.id]) for w in W}
+    by_tier: dict = {}
+    for i, w in enumerate(W):
+        by_tier.setdefault(tier(w), []).append((i, w))
+    groups: dict = {}
+
+    def others(t, k):
+        g = groups.get((t, k))
+        if g is None:
+            g = groups[(t, k)] = [(i, w2) for i, w2 in by_tier.get(t, ()) if key[w2.id] != k]
+        return g
+
     terms = []
     for w in W:
+        t, k = tier(w), key[w.id]
+        if t == 0 and 1 in by_tier:
+            cand = groups.get((0.5, k))
+            if cand is None:
+                cand = groups[(0.5, k)] = sorted(others(0, k) + others(1, k), key=lambda x: x[0])
+        else:
+            cand = others(t, k)
         later = []
-        for w2 in W:
-            if w2.id == w.id or set(exits[w2.id]) == set(exits[w.id]):
-                continue
-            t, t2 = tier(w), tier(w2)
-            if t == t2 and (t != 2 or (w.src & w2.src)):
+        for _, w2 in cand:
+            t2 = tier(w2)
+            if t == t2:
+                if t == 2 and not (w.src & w2.src):
+                    continue
                 later.append(conj(w2.cond, Atom("timing", f"τ({w2.id}>{w.id}→{read.id})",
                                                 Origin(f"timing:{w2.id}>{w.id}|{read.id}", RowBinding("state")),
                                                 side="code")))
-            elif t == 0 and t2 == 1:
+            else:                                    # t == 0, t2 == 1
                 later.append(w2.cond)
         guard_ins = tuple(neg(q) for q in Q_ins) if w.first else ()
         terms.append(conj(w.cond, *guard_ins, *(neg(e) for e in exits[w.id]), *(neg(x) for x in later)))
@@ -633,7 +668,8 @@ def substitute_deep(read: StateRead, paths, terms: dict, cfg: SubstConfig | None
                 return _prestate_atom(p, vals, r, "치환 깊이 상한")
             sub = StateRead(f"{r.id}<{p.id}", r.column, "is_null" if vals == (BOTTOM,) else "in",
                             None if vals == (BOTTOM,) else vals, term=r.term, mode="row", keys=dict(r.keys),
-                            current=r.current, row_subject=r.row_subject if r.mode == "row" else "self")
+                            current=r.current, row_subject=r.row_subject if r.mode == "row" else "self",
+                            table=p.table if p.table is not None else r.table)
             rest = [q for q in ps if q.id != p.id]
             rival = tuple(q.id for q in rest if q.source_state is not None and set(q.source_state) & set(vals))
             inner = run(sub, rest, d - 1, rival, True)
@@ -682,5 +718,6 @@ def substitute_all(reads, paths, terms: dict, cfg: SubstConfig | None = None) ->
 
 
 __all__ = ["StateRead", "SubstConfig", "Substitution", "PathRole", "substitute", "substitute_deep", "substitute_all", "read_sigma",
+           "same_state",
            "universe", "key_compat", "current_compat", "is_business", "exists_member", "conj", "disj", "neg",
            "W_CLOSED", "W_ORDER", "W_MANUAL", "W_TIME", "R_UNRESOLVED", "R_NO_WRITER", "R_TOO_LARGE"]

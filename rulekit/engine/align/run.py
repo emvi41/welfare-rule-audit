@@ -84,9 +84,10 @@ def _rename_expr(e, cmap: dict):
     return e
 
 
-def _fn_terms(bundle: dict) -> dict:
-    """결정 함수 이름 → 그 함수 규칙(지침·코드)이 조건에 쓴 용어."""
-    p = pipeline.Pipeline(pipeline.load(bundle))
+def _fn_terms(bundle: dict | None, pipe=None) -> dict:
+    """결정 함수 이름 → 그 함수 규칙(지침·코드)이 조건에 쓴 용어. 그 묶음으로 이미 만든 파이프라인(`pipe`)이 있으면
+    다시 읽지 않고 그것을 쓴다(같은 묶음이면 같은 결과, 전체 규모 메모리)."""
+    p = pipe if pipe is not None else pipeline.Pipeline(pipeline.load(bundle))
     out: dict = {}
     for grp, side in ((p.gg, "guide"), (p.cg, "code")):
         for fns in (grp.bool_fns, grp.value_fns):
@@ -108,11 +109,11 @@ def _walk(c):
     return walk(c)
 
 
-def finish(rec: dict, got: list) -> list:
+def finish(rec: dict, got: list, pipe=None) -> list:
     """정렬 기록과 그 묶음의 판정(`pipeline` 출력)에 정의 비교(3-8)를 더한다: 정의가 다른 용어를 쓰는 판정에 경고,
-    끝에 정의 비교 판정."""
+    끝에 정의 비교 판정. `pipe`: 정렬 기록의 묶음으로 만든 파이프라인(있으면 묶음을 다시 읽지 않는다)."""
     if rec["definition_warnings"]:
-        terms = _fn_terms(rec["bundle"])
+        terms = _fn_terms(rec.get("bundle"), pipe)
         for r in got:
             name = r.get("function", "")
             used = set()

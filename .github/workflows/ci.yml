@@ -22,6 +22,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: local-ocr-mcp (두 저장소 통합 시험: 계약·실제 OCR 결과)
+        uses: actions/checkout@v4
+        with:
+          repository: emvi41/local-ocr-mcp
+          path: _peer/local-ocr-mcp
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            schema/
+            results/*/pages-2.json
+            results/*/pages-2.json.gz
+            results/*/pages.json
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -33,6 +45,8 @@ jobs:
           python -m pip install --quiet pyflakes
           python -m pyflakes rk.py make_bundle.py $(find rulekit tests -name '*.py' -not -path '*/_vendor/*')
       - name: unittest
+        env:
+          LOCAL_OCR_MCP: ${{ github.workspace }}/_peer/local-ocr-mcp
         run: python -X utf8 -W error -m unittest discover -s tests
       - name: bundle is up to date
         shell: python

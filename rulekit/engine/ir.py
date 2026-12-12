@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import zlib
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Iterable
@@ -549,7 +550,10 @@ _RULE_ENUMS = {"side": SIDES, "kind": KINDS, "role": ROLES, "status": STATUSES}
 
 @dataclass(frozen=True)
 class Rule:
-    """IR-1 규칙. 조건(`when`, `population`)과 효과(`then`)는 해석한 형태로, 나머지 칸은 검사한 원래 값으로 둔다."""
+    """IR-1 규칙. 조건(`when`, `population`)과 효과(`then`)는 해석한 형태로, 나머지 칸은 검사한 원래 값으로 둔다.
+
+    `data`는 원래 사전이다. `lean`으로 읽으면(판정 파이프라인, 전체 규모 메모리 §20.30) `data`에서 원래 조건 사전
+    (`when`·`population`)을 빼고, 판정 지문(3-10)이 쓰는 원래 내용(ID 뺀 표준 JSON)은 `content`에 압축해 둔다."""
     id: str
     side: str
     kind: str
@@ -558,9 +562,18 @@ class Rule:
     population: Cond | None = None
     then: tuple = ()
     data: Any = field(default=None, compare=False, hash=False)
+    content: bytes | None = field(default=None, compare=False, hash=False, repr=False)
+
+    @property
+    def content_json(self) -> str:
+        """원래 규칙 내용(ID 뺀 사전)의 표준 JSON. 판정 지문(`stage3.review`)이 쓴다."""
+        if self.content is not None:
+            return zlib.decompress(self.content).decode("utf-8")
+        data = self.data if isinstance(self.data, dict) else {}
+        return canon_json({k: v for k, v in data.items() if k != "id"})
 
     @classmethod
-    def from_dict(cls, d) -> "Rule":
+    def from_dict(cls, d, lean: bool = False) -> "Rule":
         if not isinstance(d, dict):
             raise IRError("rule: 객체여야 함")
         for k in ("id", "side", "kind", "role"):
@@ -599,6 +612,10 @@ class Rule:
         missing = refs - set((d.get("values") or {}))
         if missing:
             raise IRError(f"{rid}: 값 표 {sorted(missing)}가 values에 없음")
+        if lean:
+            content = zlib.compress(canon_json({k: v for k, v in d.items() if k != "id"}).encode("utf-8"))
+            return cls(rid, side, d["kind"], d["role"], when, pop, then,
+                       {k: v for k, v in d.items() if k not in ("when", "population")}, content)
         return cls(rid, side, d["kind"], d["role"], when, pop, then, d)
 
     def to_dict(self) -> dict:
@@ -658,6 +675,8 @@ class StatePath:
     - `current`: 현재 행 대조(§9.7). mode = new_latest·same_current·all_by_key·filter(현재 행 열 술어 `current_filter`)·unknown·none(현재 행 개념 없음).
     - `row_subject`: 쓰는 행의 사람(self 본인 행, member 가구원 행마다, household 가구 행). member이면 `cond`의 주체 self 술어는 그 행의 사람 m에 대한 것이다.
     - `resolved`: 경로를 해석했는지. False면 치환하지 않는다(단계 간 미해석).
+    - `table`: 쓰는 상태 열의 테이블(상태 식별, 프로필 `state_tables`로 뷰·동의어를 본 테이블에 모음). None = 모름(같은 열 이름의
+      모든 읽기와 겨룸). 이름이 같은 열이라도 다른 테이블의 쓰기는 그 상태의 쓰기·이탈이 아니다(§9.7, §20.30).
     - `inserts`: 행을 새로 만드는 INSERT인지. 이력 없는 행을 만들며 Σ 밖의 값(⊥ 포함)을 넣는 것은 이탈이 아니다(그 행에
       나중에 쓰는 쓰기 경로보다 앞선다). 새 차수 행 삽입(`current = new_latest`)은 이탈이 될 수 있다. MERGE는 False.
     """
@@ -677,6 +696,7 @@ class StatePath:
     resolved: bool = True
     sites: tuple = ()
     inserts: bool = False
+    table: str | None = None
 
     def __post_init__(self):
         if self.action not in PATH_ACTIONS:
@@ -718,7 +738,7 @@ class StatePath:
                    vo, d.get("via", "const"), _stamp_side(cond_from_json(d.get("cond"), f"{pid}.cond"), "code"),
                    d.get("source_state"), d.get("keys"), ko, d.get("current", "none"), cf,
                    d.get("row_subject", "self"), bool(d.get("resolved", True)), tuple(d.get("sites", [])),
-                   bool(d.get("inserts", False)))
+                   bool(d.get("inserts", False)), d.get("table"))
 
     def to_dict(self) -> dict:
         d = {"id": self.id, "column": self.column, "action": self.action,
@@ -739,4 +759,6 @@ class StatePath:
             d["sites"] = list(self.sites)
         if self.inserts:
             d["inserts"] = True
+        if self.table is not None:
+            d["table"] = self.table
         return d

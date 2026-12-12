@@ -254,11 +254,12 @@ class Pages2ContractTest(unittest.TestCase):
         other = Path(os.environ.get("LOCAL_OCR_MCP") or ROOT.parent / "local-ocr-mcp") / "schema"
         if not (other / "pages-2.schema.json").is_file():
             self.skipTest("local-ocr-mcp 작업본 없음(LOCAL_OCR_MCP로 지정)")
-        self.assertEqual((S.CONTRACTS / "pages-2.schema.json").read_bytes(),
-                         (other / "pages-2.schema.json").read_bytes())
+        def raw(p):   # Windows 작업본(autocrlf)은 줄 끝만 CRLF로 바뀔 수 있다: 줄 끝 말고는 바이트까지 같아야 한다
+            return p.read_bytes().replace(b"\r\n", b"\n")
+        self.assertEqual(raw(S.CONTRACTS / "pages-2.schema.json"), raw(other / "pages-2.schema.json"))
         for name in self.examples:
             with self.subTest(name):
-                self.assertEqual((EXAMPLES / name).read_bytes(), (other / "examples" / name).read_bytes())
+                self.assertEqual(raw(EXAMPLES / name), raw(other / "examples" / name))
 
 
 if __name__ == "__main__":

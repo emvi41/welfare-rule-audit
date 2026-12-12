@@ -18273,13 +18273,16 @@ if __name__ == "__main__":
 #|        if it.provisional and dictionary.has(tid):
 #|            raise AlignError(f"임시 용어 {tid}가 사전의 표준 용어 ID와 같다")
 #|    return items
-#@FILE rulekit/engine/align/rewrite.py ed28dce2fed6fdf3d1375c82e15d3be70b2a8521782d49691e429901be6b24d3
+#@FILE rulekit/engine/align/rewrite.py 8a586342c382986c4a8436eb428dbd400515f9d9f2110d98b3285a7b7184fa56
 #|"""정렬 결과를 IR 묶음에 반영한다(설계도 §7.2 3단계 술어 정렬, 방법 7).
 #|
 #|- 코드 쪽: 확정된 미정 식별자를 표준 용어로 바꾸고 값을 대응표로 옮긴다(효과·조건·상태 경로·상태 읽기 모두).
 #|- 지침 쪽: 술어에만 쓰인 임시 용어가 확정되면 표준 용어로 바꾼다. 표준 용어 술어의 값이 코드가 아니라 뜻 글자이면
 #|  (예: "중증") 그 용어 값 뜻과 정확히 같은 코드 하나로 바꾼다. 효과로 쓰인 임시 용어는 그대로 두고 짝으로 잇는다.
 #|- 정해지지 않은 술어는 추측으로 맞추지 않고 opaque 원자로 남긴다(사유: 용어 미정 / 공통코드 뜻 없음).
+#|
+#|바꾸지 않은 조건 부분은 새로 만들지 않고 입력의 객체를 그대로 쓴다(전체 규모 메모리, §20.30). 이 층과 뒤 단계는
+#|묶음의 조건 객체를 제자리에서 고치지 않는다(바꿀 때는 새 객체를 만든다).
 #|"""
 #|from __future__ import annotations
 #|
@@ -18327,13 +18330,16 @@ if __name__ == "__main__":
 #|
 #|    # 조건 하나 다시 쓰기
 #|    def cond(self, x, side):
+#|        """조건 다시 쓰기. 바뀐 곳이 없으면 입력 객체를 그대로 돌려준다."""
 #|        if isinstance(x, list):
-#|            return [self.cond(v, side) for v in x]
+#|            out = [self.cond(v, side) for v in x]
+#|            return x if all(a is b for a, b in zip(out, x)) else out
 #|        if not isinstance(x, dict):
 #|            return x
 #|        if isinstance(x.get("term"), str) and "op" in x:
 #|            return self.pred(x, side)
-#|        return {k: self.cond(v, side) for k, v in x.items()}
+#|        out = {k: self.cond(v, side) for k, v in x.items()}
+#|        return x if all(out[k] is v for k, v in x.items()) else out
 #|
 #|    def pred(self, p: dict, side: str):
 #|        tid = p["term"]
@@ -18346,7 +18352,7 @@ if __name__ == "__main__":
 #|            return _opaque(p, side, R_TERM_OPEN, (it.text if side == "guide" else it.column) or tid)
 #|        if side == "guide":
 #|            return self._labels(p)
-#|        return dict(p)
+#|        return p
 #|
 #|    def _renamed(self, p, side, term, vm, label):
 #|        q = dict(p, term=term)
@@ -18363,10 +18369,10 @@ if __name__ == "__main__":
 #|        tdef = self.dic.ir_def(p["term"]) or self.terms.get(p["term"]) or {}
 #|        codes = tdef.get("codes")
 #|        if not codes or "value" not in p:
-#|            return dict(p)
+#|            return p
 #|        codes = {str(c) for c in codes}
 #|        vals = p["value"] if isinstance(p["value"], list) else [p["value"]]
-#|        out = []
+#|        out, same = [], True
 #|        for v in vals:
 #|            if str(v) in codes:
 #|                out.append(v)
@@ -18375,6 +18381,9 @@ if __name__ == "__main__":
 #|            if c is None:
 #|                return _opaque(p, "guide", R_NO_MEANING, p["term"])
 #|            out.append(c)
+#|            same = False
+#|        if same:
+#|            return p
 #|        return dict(p, value=out if isinstance(p["value"], list) else out[0])
 #|
 #|    def effects(self, effs: list, side: str) -> list:
@@ -18393,7 +18402,8 @@ if __name__ == "__main__":
 #|        return out
 #|
 #|    def bundle(self, b: dict) -> dict:
-#|        b = copy.deepcopy(b)
+#|        # 규칙·경로·읽기는 아래에서 바깥 객체를 새로 만든다(바뀌지 않은 조건은 입력과 같은 객체). 나머지는 복사한다.
+#|        b = {k: (v if k in ("rules", "paths", "reads") else copy.deepcopy(v)) for k, v in b.items()}
 #|        rules = []
 #|        for r in b.get("rules") or ():
 #|            side = r.get("side")
@@ -18441,7 +18451,7 @@ if __name__ == "__main__":
 #|
 #|def canon(x) -> str:
 #|    return canon_json(x)
-#@FILE rulekit/engine/align/run.py 2726f30df7988eb711a34031210aac5e3eec791fce6d6041cbb7939729457676
+#@FILE rulekit/engine/align/run.py c0460a49b0a9502b53cc95ade634090930159d51636e7bf414622c7a213651c8
 #|"""정렬 층 실행(설계도 §7.2·§7.3·§10.2 3-0~3-2·3-8). 입력 `align-1`:
 #|
 #|- `bundle`: 정렬 전 IR 묶음(`ir-case-1`, `pairs`·`align` 없음). 지침 임시 용어·코드 미정 식별자를 용어 ID로 쓴다.
@@ -18528,9 +18538,10 @@ if __name__ == "__main__":
 #|    return e
 #|
 #|
-#|def _fn_terms(bundle: dict) -> dict:
-#|    """결정 함수 이름 → 그 함수 규칙(지침·코드)이 조건에 쓴 용어."""
-#|    p = pipeline.Pipeline(pipeline.load(bundle))
+#|def _fn_terms(bundle: dict | None, pipe=None) -> dict:
+#|    """결정 함수 이름 → 그 함수 규칙(지침·코드)이 조건에 쓴 용어. 그 묶음으로 이미 만든 파이프라인(`pipe`)이 있으면
+#|    다시 읽지 않고 그것을 쓴다(같은 묶음이면 같은 결과, 전체 규모 메모리)."""
+#|    p = pipe if pipe is not None else pipeline.Pipeline(pipeline.load(bundle))
 #|    out: dict = {}
 #|    for grp, side in ((p.gg, "guide"), (p.cg, "code")):
 #|        for fns in (grp.bool_fns, grp.value_fns):
@@ -18552,11 +18563,11 @@ if __name__ == "__main__":
 #|    return walk(c)
 #|
 #|
-#|def finish(rec: dict, got: list) -> list:
+#|def finish(rec: dict, got: list, pipe=None) -> list:
 #|    """정렬 기록과 그 묶음의 판정(`pipeline` 출력)에 정의 비교(3-8)를 더한다: 정의가 다른 용어를 쓰는 판정에 경고,
-#|    끝에 정의 비교 판정."""
+#|    끝에 정의 비교 판정. `pipe`: 정렬 기록의 묶음으로 만든 파이프라인(있으면 묶음을 다시 읽지 않는다)."""
 #|    if rec["definition_warnings"]:
-#|        terms = _fn_terms(rec["bundle"])
+#|        terms = _fn_terms(rec.get("bundle"), pipe)
 #|        for r in got:
 #|            name = r.get("function", "")
 #|            used = set()
@@ -19232,7 +19243,7 @@ if __name__ == "__main__":
 #|    return s
 #@FILE rulekit/engine/codepath/__init__.py f144a5f48b1d42488fed85ef1db1efd329fd54a88e658253adad1617a1eec513
 #|"""코드 쪽 규칙화(`codeside`)의 역할별 모듈. 바깥에서는 `rulekit.engine.codeside`로 쓴다."""
-#@FILE rulekit/engine/codepath/assemble.py 7d5c334e3b44722af51e0adca0657ac001a45a5553234b997add4db75d4aeefa
+#@FILE rulekit/engine/codepath/assemble.py cd8bdcf4d1924579d258f0ba3e5c20e2383bb1be207c13c125a07636072b1838
 #|"""규칙 조립: 맥락 원자, 상태 열, 쓰기 경로·읽기, 효과 → IR 규칙(§9.7~§9.8)."""
 #|from __future__ import annotations
 #|
@@ -19481,6 +19492,8 @@ if __name__ == "__main__":
 #|            d["inserts"] = True
 #|        d["effect"] = {"term": tid, "values": d["values"]}
 #|        d["sites"] = [r["stmt"]]
+#|        if r.get("table"):
+#|            d["table"] = self._state_table(r["table"])
 #|        r["path"] = pid
 #|        return d
 #|
@@ -19494,27 +19507,49 @@ if __name__ == "__main__":
 #|                            "effect": {"term": tid, "values": None}})
 #|        return out
 #|
+#|    def _state_table(self, table):
+#|        """상태 식별 테이블: 프로필 `state_tables`(뷰·동의어 → 본 테이블), 없으면 그 테이블(대문자)."""
+#|        t = str(table).upper()
+#|        alias = {str(k).upper(): str(v).upper() for k, v in (self.profile.get("state_tables") or {}).items()}
+#|        return alias.get(t, t)
+#|
+#|    @staticmethod
+#|    def _part_preds(r) -> set:
+#|        """쓰기 문장 자신의 WHERE 조각에 나온 술어(정규 JSON)."""
+#|        return {canon_json(cond_to_json(q)) for _, c in r.get("parts") or () for q in _walk_preds(c)}
+#|
 #|    def _read_groups(self, st, r, ids, rules, state) -> None:
-#|        """상태 술어를 조건에 둔 규칙 → 읽기 묶음(같은 술어·키·현재 행·자기 경로끼리, 저장소의 묶음 표)."""
+#|        """상태 술어를 조건에 둔 규칙 → 읽기 묶음(같은 술어·키·현재 행·자기 경로·상태 테이블끼리, 저장소의 묶음 표)."""
+#|        own = None
 #|        for rid, rule in zip(ids, rules):
 #|            for p in _walk_preds(cond_from_json(rule["when"])):
 #|                if p.term not in state:
 #|                    continue
-#|                meta = (r.get("read_meta") or {}).get(canon_json(cond_to_json(p)))
+#|                pj = canon_json(cond_to_json(p))
+#|                meta = (r.get("read_meta") or {}).get(pj)
 #|                if meta is not None:                     # 다른 테이블의 EXISTS 읽기(§9.6)
 #|                    of_path, keys, cur, mode, table = None, meta["keys"] or None, None, meta["mode"], meta["table"]
+#|                    known = table
 #|                else:
 #|                    of_path = r.get("path") if p.term == r["term"] else None
 #|                    keys = r["keys"] or None
 #|                    cur = cond_to_json(r["current_filter"]) if r["current_filter"] is not None else None
 #|                    mode, table = "row", r["table"]
-#|                k = canon_json([cond_to_json(p), keys, cur, of_path, mode])
+#|                    # 테이블을 아는 읽기: 문장 자신의 WHERE에서 읽은 술어, 쓰는 상태 자신을 읽는 술어(자기 경로 읽기, 그 경로가 쓰는
+#|                    # 행의 상태로 본다). 그 밖의 앞선 조건의 술어는 어느 테이블 값인지 모른다(None, 같은 열 이름의 모든 경로와 겨룸).
+#|                    if own is None:
+#|                        own = self._part_preds(r)
+#|                    known = table if (of_path is not None or pj in own) else None
+#|                st_table = self._state_table(known) if known else None
+#|                k = canon_json([cond_to_json(p), keys, cur, of_path, mode] + ([st_table] if st_table else []))
 #|
-#|                def make(p=p, keys=keys, cur=cur, of_path=of_path, mode=mode, table=table):
+#|                def make(p=p, keys=keys, cur=cur, of_path=of_path, mode=mode, table=table, st_table=st_table):
 #|                    g = {"column": self._col_of(p.term, table), "op": p.op, "term": p.term, "pred": cond_to_json(p),
 #|                         "keys": keys, "current": cur, "of_path": of_path, "mode": mode}
 #|                    if p.value is not None:
 #|                        g["value"] = list(p.value) if isinstance(p.value, tuple) else p.value
+#|                    if st_table:
+#|                        g["table"] = st_table
 #|                    return g
 #|                st.group(k, make, rid)
 #|
@@ -20936,7 +20971,7 @@ if __name__ == "__main__":
 #|        if ok:
 #|            return _lit(v)
 #|        return Val("unknown", reason=f"SQL 식 값 {t}")
-#@FILE rulekit/engine/codepath/stream.py 1c05dd94d1798dc636ae0c28d345158fc7fce1e4543987443bfcc3e4503b7516
+#@FILE rulekit/engine/codepath/stream.py 90883cb24153bc874ca694b4803e36f1ff3c22da5b27ecd267f0d71153b5fd4d
 #|"""코드 쪽 규칙화의 진입점 묶음 내보내기와 이어 하기(설계도 §11.2·§15, M8).
 #|
 #|규칙화는 두 단계다.
@@ -21112,6 +21147,8 @@ if __name__ == "__main__":
 #|        d["current"] = g["current"]
 #|    if g.get("of_path"):
 #|        d["of_path"] = g["of_path"]
+#|    if g.get("table"):
+#|        d["table"] = g["table"]
 #|    if g["mode"] != "row":
 #|        d["mode"], d["members"] = g["mode"], False
 #|    return d
@@ -21660,7 +21697,7 @@ if __name__ == "__main__":
 #|                    if _local(c.tag) in _lower(ui.get("data_column_tags") or ["column"]):
 #|                        cols.add(c.get(ui.get("data_column_name_attr", "name")))
 #|        return cols
-#@FILE rulekit/engine/codeside.py 4f4e40ec9b378836f426e281edb65c4141c93fbb03d8be5456d77ee7c23e4f01
+#@FILE rulekit/engine/codeside.py 71a6bf6e29afef07dbed9c3e6773f68b31fd585cd68445c24eaa10a03862e77d
 #|"""2단계 코드 쪽 규칙화(설계도 §9.5~§9.8, M4): 연결 그래프(link-1) 위에서 진입점마다 효과 지점까지의 경로를 따라가
 #|경로 조건과 효과를 IR 규칙으로 만든다.
 #|
@@ -21746,14 +21783,15 @@ if __name__ == "__main__":
 #|    return prof
 #|
 #|
-#|def build(data: dict) -> tuple[dict, dict]:
+#|def build(data: dict, *, ledger: bool = True) -> tuple[dict, dict]:
 #|    """code-1 입력 → (IR 묶음, 측정·장부). 지침 쪽은 IR 규칙 그대로(지침 층은 M6).
-#|    `code` 대신 `store`(작업 폴더의 코드 규칙 저장소 경로, `export`가 끝난 것)를 주면 저장한 산출물로 묶음을 만든다."""
+#|    `code` 대신 `store`(작업 폴더의 코드 규칙 저장소 경로, `export`가 끝난 것)를 주면 저장한 산출물로 묶음을 만든다.
+#|    `ledger=False`면 저장소의 장부를 읽지 않는다(측정의 `ledger`는 None, 판정·보고서만 할 때)."""
 #|    if data.get("format") != FORMAT:
 #|        raise CodeError(f"형식이 {FORMAT}이 아님")
 #|    gloss = Glossary(data["glossary"])
 #|    if data.get("store"):
-#|        return bundle_of(data, gloss, *from_store(data["store"]))
+#|        return bundle_of(data, gloss, *from_store(data["store"], ledger=ledger))
 #|    profile = data.get("profile") or {}
 #|    plat = _platform(profile)
 #|    roots = data["code"]["roots"] if "roots" in data["code"] else {"": data["code"]["files"]}
@@ -21781,15 +21819,15 @@ if __name__ == "__main__":
 #|    return bundle_of(data, gloss, crules, paths, reads, meta)
 #|
 #|
-#|def from_store(path) -> tuple:
-#|    """작업 폴더 저장소(`SqlStore`, 나 단계까지 끝난 것) → (규칙, 경로, 읽기, 측정·장부)."""
+#|def from_store(path, *, ledger: bool = True) -> tuple:
+#|    """작업 폴더 저장소(`SqlStore`, 나 단계까지 끝난 것) → (규칙, 경로, 읽기, 측정·장부). `ledger=False`면 장부는 None."""
 #|    from .codepath.stream import SqlStore
 #|    st = SqlStore(path)
 #|    try:
 #|        if not st.finished():
 #|            raise CodeError(f"코드 규칙 저장소가 끝나지 않음: {path}(코드 규칙 작업을 먼저 끝까지 돌림)")
 #|        out = (list(st.iter_rules()), list(st.iter_paths()), list(st.iter_reads()),
-#|               {"code": st.final_stats(), "ledger": list(st.iter_ledger()), "points": st.points(),
+#|               {"code": st.final_stats(), "ledger": list(st.iter_ledger()) if ledger else None, "points": st.points(),
 #|                "evidence": dict(st.iter_evidence())})
 #|    finally:
 #|        st.close()
@@ -24891,7 +24929,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["table_ids", "build", "attach", "refs", "conf_min"]
-#@FILE rulekit/engine/ir.py cc516a647462dcca38e858c2fc16c4e0fcc7c5b4e7deef0c0bf2d22f7d6ff599
+#@FILE rulekit/engine/ir.py 44b15e25d08a6da8be45abf082f0195b26483cf73a31ed6358365815e1919210
 #|"""공통 규칙 표현 IR-1(설계도 4.8판 §6, §9.7).
 #|
 #|- 조건식: 술어(`Pred`), 존재(`Exists`), 인원(`Count`), 미분류 원자(`Atom`), 논리(`And`·`Or`·`Not`), 상수(`TRUE`·`FALSE`).
@@ -24906,6 +24944,7 @@ if __name__ == "__main__":
 #|import hashlib
 #|import json
 #|import re
+#|import zlib
 #|from dataclasses import dataclass, field
 #|from decimal import Decimal
 #|from typing import Any, Iterable
@@ -25443,7 +25482,10 @@ if __name__ == "__main__":
 #|
 #|@dataclass(frozen=True)
 #|class Rule:
-#|    """IR-1 규칙. 조건(`when`, `population`)과 효과(`then`)는 해석한 형태로, 나머지 칸은 검사한 원래 값으로 둔다."""
+#|    """IR-1 규칙. 조건(`when`, `population`)과 효과(`then`)는 해석한 형태로, 나머지 칸은 검사한 원래 값으로 둔다.
+#|
+#|    `data`는 원래 사전이다. `lean`으로 읽으면(판정 파이프라인, 전체 규모 메모리 §20.30) `data`에서 원래 조건 사전
+#|    (`when`·`population`)을 빼고, 판정 지문(3-10)이 쓰는 원래 내용(ID 뺀 표준 JSON)은 `content`에 압축해 둔다."""
 #|    id: str
 #|    side: str
 #|    kind: str
@@ -25452,9 +25494,18 @@ if __name__ == "__main__":
 #|    population: Cond | None = None
 #|    then: tuple = ()
 #|    data: Any = field(default=None, compare=False, hash=False)
+#|    content: bytes | None = field(default=None, compare=False, hash=False, repr=False)
+#|
+#|    @property
+#|    def content_json(self) -> str:
+#|        """원래 규칙 내용(ID 뺀 사전)의 표준 JSON. 판정 지문(`stage3.review`)이 쓴다."""
+#|        if self.content is not None:
+#|            return zlib.decompress(self.content).decode("utf-8")
+#|        data = self.data if isinstance(self.data, dict) else {}
+#|        return canon_json({k: v for k, v in data.items() if k != "id"})
 #|
 #|    @classmethod
-#|    def from_dict(cls, d) -> "Rule":
+#|    def from_dict(cls, d, lean: bool = False) -> "Rule":
 #|        if not isinstance(d, dict):
 #|            raise IRError("rule: 객체여야 함")
 #|        for k in ("id", "side", "kind", "role"):
@@ -25493,6 +25544,10 @@ if __name__ == "__main__":
 #|        missing = refs - set((d.get("values") or {}))
 #|        if missing:
 #|            raise IRError(f"{rid}: 값 표 {sorted(missing)}가 values에 없음")
+#|        if lean:
+#|            content = zlib.compress(canon_json({k: v for k, v in d.items() if k != "id"}).encode("utf-8"))
+#|            return cls(rid, side, d["kind"], d["role"], when, pop, then,
+#|                       {k: v for k, v in d.items() if k not in ("when", "population")}, content)
 #|        return cls(rid, side, d["kind"], d["role"], when, pop, then, d)
 #|
 #|    def to_dict(self) -> dict:
@@ -25552,6 +25607,8 @@ if __name__ == "__main__":
 #|    - `current`: 현재 행 대조(§9.7). mode = new_latest·same_current·all_by_key·filter(현재 행 열 술어 `current_filter`)·unknown·none(현재 행 개념 없음).
 #|    - `row_subject`: 쓰는 행의 사람(self 본인 행, member 가구원 행마다, household 가구 행). member이면 `cond`의 주체 self 술어는 그 행의 사람 m에 대한 것이다.
 #|    - `resolved`: 경로를 해석했는지. False면 치환하지 않는다(단계 간 미해석).
+#|    - `table`: 쓰는 상태 열의 테이블(상태 식별, 프로필 `state_tables`로 뷰·동의어를 본 테이블에 모음). None = 모름(같은 열 이름의
+#|      모든 읽기와 겨룸). 이름이 같은 열이라도 다른 테이블의 쓰기는 그 상태의 쓰기·이탈이 아니다(§9.7, §20.30).
 #|    - `inserts`: 행을 새로 만드는 INSERT인지. 이력 없는 행을 만들며 Σ 밖의 값(⊥ 포함)을 넣는 것은 이탈이 아니다(그 행에
 #|      나중에 쓰는 쓰기 경로보다 앞선다). 새 차수 행 삽입(`current = new_latest`)은 이탈이 될 수 있다. MERGE는 False.
 #|    """
@@ -25571,6 +25628,7 @@ if __name__ == "__main__":
 #|    resolved: bool = True
 #|    sites: tuple = ()
 #|    inserts: bool = False
+#|    table: str | None = None
 #|
 #|    def __post_init__(self):
 #|        if self.action not in PATH_ACTIONS:
@@ -25612,7 +25670,7 @@ if __name__ == "__main__":
 #|                   vo, d.get("via", "const"), _stamp_side(cond_from_json(d.get("cond"), f"{pid}.cond"), "code"),
 #|                   d.get("source_state"), d.get("keys"), ko, d.get("current", "none"), cf,
 #|                   d.get("row_subject", "self"), bool(d.get("resolved", True)), tuple(d.get("sites", [])),
-#|                   bool(d.get("inserts", False)))
+#|                   bool(d.get("inserts", False)), d.get("table"))
 #|
 #|    def to_dict(self) -> dict:
 #|        d = {"id": self.id, "column": self.column, "action": self.action,
@@ -25633,6 +25691,8 @@ if __name__ == "__main__":
 #|            d["sites"] = list(self.sites)
 #|        if self.inserts:
 #|            d["inserts"] = True
+#|        if self.table is not None:
+#|            d["table"] = self.table
 #|        return d
 #@FILE rulekit/engine/metrics.py e71a4c02a3de3b377d7852618d770b0a7f424127a1b3746c53adb1a7f4e3ef2d
 #|"""측정 틀(설계도 §10.4, §13.4, §13.5, §18 M0-c).
@@ -26276,7 +26336,7 @@ if __name__ == "__main__":
 #|        if len(roots) > 1:
 #|            candidates.append(sorted(ids))
 #|    return MergeResult(merged, candidates, canon)
-#@FILE rulekit/engine/pipeline.py b196b0a91fb7756b74f58f27c15231b5b306fa917c10b99e8ec466e7158ee961
+#@FILE rulekit/engine/pipeline.py bf734842dddab1742fcaca5960a556033cc5285a2a84c9aaacaa10a7ad4097f6
 #|"""IR 수준 대조(설계도 §10.1·§10.2 3-1~3-3): 정렬된 IR 묶음 하나를 받아 결정 함수마다 판정을 낸다.
 #|
 #|입력은 1·2단계와 정렬(M5)이 끝난 뒤의 모양이다. 지침·코드 규칙, 상태 쓰기·이탈 경로와 읽는 곳, 효과 짝, 맥락별 정렬
@@ -26401,20 +26461,42 @@ if __name__ == "__main__":
 #|    return dict(d, rules=rules, pairs=pairs), unified
 #|
 #|
-#|def load(d: dict) -> Bundle:
+#|def _taken(lists):
+#|    """첫 목록의 i번째를 내주고, 나란한(같은 길이) 목록들의 i번째 자리를 모두 비운다(`load(consume=True)`)."""
+#|    head = lists[0]
+#|    for i in range(len(head)):
+#|        x = head[i]
+#|        for lst in lists:
+#|            lst[i] = None
+#|        yield x
+#|
+#|
+#|def load(d: dict, consume: bool = False) -> Bundle:
+#|    """IR 묶음(사전) → `Bundle`. 규칙은 원래 조건 사전을 두지 않고 읽는다(`Rule.from_dict(lean=True)`).
+#|    `consume`: 이 묶음을 다른 데서 쓰지 않을 때(3단계가 만든 묶음) 규칙·경로·읽기를 IR로 바꾸는 대로 묶음 목록의
+#|    자리를 비운다. 사전과 IR이 한꺼번에 메모리에 있지 않게 한다(전체 규모 메모리, §20.30). 결과는 같다."""
 #|    if not isinstance(d, dict):
 #|        raise PipelineError("묶음은 객체여야 함")
+#|    d0 = d
 #|    d, unified = _unify_effects(d)
+#|
+#|    def rows(key):
+#|        lst = d.get(key) or []
+#|        if not consume:
+#|            return iter(lst)
+#|        other = d0.get(key)                       # 효과 통합(`_unify_effects`)이 새 목록을 만들었으면 원래 목록도
+#|        same = other is not lst and isinstance(other, list) and len(other) == len(lst)
+#|        return _taken([lst, other] if same else [lst])
 #|    terms = {}
 #|    for t in d.get("terms") or []:
 #|        td = TermDef.from_dict(t)
 #|        terms[td.id] = td
-#|    rules = [Rule.from_dict(r) for r in d.get("rules") or []]
+#|    rules = [Rule.from_dict(r, lean=True) for r in rows("rules")]   # 원래 조건 사전은 두지 않음(§20.30)
 #|    ids = [r.id for r in rules]
 #|    if len(set(ids)) != len(ids):
 #|        raise PipelineError("규칙 ID가 겹침")
 #|    paths, path_ctx = [], {}
-#|    for p in d.get("paths") or []:
+#|    for p in rows("paths"):
 #|        p = dict(p)
 #|        ctx = p.pop("context", None)
 #|        sp = StatePath.from_dict(p)
@@ -26422,7 +26504,7 @@ if __name__ == "__main__":
 #|        if ctx:
 #|            path_ctx[sp.id] = _ctx_id(ctx)
 #|    reads = []
-#|    for r in d.get("reads") or []:
+#|    for r in rows("reads"):
 #|        pred = cond_from_json(r["pred"], f"read {r.get('id')}.pred")
 #|        if not isinstance(pred, Pred):
 #|            raise PipelineError(f"read {r.get('id')}: pred는 술어여야 함")
@@ -26433,12 +26515,22 @@ if __name__ == "__main__":
 #|            value = _v(value)
 #|        cur = cond_from_json(r["current"], f"read {r['id']}.current") if r.get("current") is not None else None
 #|        sr = su.StateRead(r["id"], r["column"], r["op"], value, r.get("term", pred.term), r.get("mode", "row"),
-#|                          r.get("rel"), r.get("keys"), cur, r.get("row_subject", "self"), bool(r.get("members", True)))
+#|                          r.get("rel"), r.get("keys"), cur, r.get("row_subject", "self"), bool(r.get("members", True)),
+#|                          r.get("table"))
 #|        reads.append(Read(sr, pred, tuple(r["rules"]) if r.get("rules") is not None else None, r.get("of_path")))
 #|    pairs = [Pair((p["guide"]["term"], p["guide"].get("value")), (p["code"]["term"], p["code"].get("value")),
 #|                  tuple(p["code"].get("paths") or ())) for p in d.get("pairs") or []]
 #|    return Bundle(terms, rules, paths, path_ctx, reads, pairs, d.get("align") or {}, d.get("config") or {},
 #|                  tuple(d.get("checks") or ("judge",)), tuple(unified))
+#|
+#|
+#|def _uniq_subs(subs) -> list:
+#|    seen, out = set(), []
+#|    for s in subs:
+#|        if id(s) not in seen:
+#|            seen.add(id(s))
+#|            out.append(s)
+#|    return out
 #|
 #|
 #|def _ctx_id(ctx) -> str:
@@ -26488,6 +26580,20 @@ if __name__ == "__main__":
 #|        self.pair_by_code = {(p.code[0], _val_json(p.code[1])): p for p in b.pairs}
 #|        self.pair_by_guide = {(p.guide[0], _val_json(p.guide[1])): p for p in b.pairs}
 #|        self._subs: dict = {}
+#|        # 상태(열·테이블) → 그 상태의 경로(번들 순서). 읽기마다 전체 경로를 훑지 않는다(§20.30)
+#|        self._paths_by_col: dict = {}
+#|        self._paths_by_state: dict = {}
+#|        for i, p in enumerate(b.paths):
+#|            self._paths_by_col.setdefault(p.column, []).append(p)
+#|            self._paths_by_state.setdefault((p.column, p.table), []).append((i, p))
+#|        self._paths_for: dict = {}
+#|        self._reads_by_rule: dict | None = None
+#|        self._ctx_cache: dict = {}
+#|        self._reads_any: list = []
+#|        self._pairs_of_path: dict = {}              # 경로 → 그 경로를 효과로 가진 짝(번들 순서)
+#|        for pr in b.pairs:
+#|            for pid in dict.fromkeys(pr.paths):
+#|                self._pairs_of_path.setdefault(pid, []).append(pr)
 #|        self._gbool: dict = {}
 #|        self._opened: list = []
 #|        self._members: dict | None = None
@@ -26525,18 +26631,43 @@ if __name__ == "__main__":
 #|        return out
 #|
 #|    def reads_of(self, rule: Rule) -> list:
-#|        out = []
-#|        for rd in self.b.reads:
-#|            if rd.rules is not None:
-#|                if rule.id in rd.rules:
-#|                    out.append(rd)
-#|            elif any(isinstance(x, Pred) and x == rd.pred for x in walk(rule.when)):
-#|                out.append(rd)
-#|        return out
+#|        """그 규칙이 조건에서 읽는 상태 읽기(번들 순서). 규칙 번호 색인과 규칙 번호 없는 읽기만 훑는다(§20.30)."""
+#|        if self._reads_by_rule is None:
+#|            self._reads_by_rule, self._reads_any = {}, []
+#|            for i, rd in enumerate(self.b.reads):
+#|                if rd.rules is None:
+#|                    self._reads_any.append((i, rd))
+#|                else:
+#|                    for rid in dict.fromkeys(rd.rules):
+#|                        self._reads_by_rule.setdefault(rid, []).append((i, rd))
+#|        got = list(self._reads_by_rule.get(rule.id, ()))
+#|        if self._reads_any:
+#|            preds = [x for x in walk(rule.when) if isinstance(x, Pred)]
+#|            got += [(i, rd) for i, rd in self._reads_any if any(x == rd.pred for x in preds)]
+#|            got.sort(key=lambda x: x[0])
+#|        return [rd for _, rd in got]
+#|
+#|    def state_paths(self, sr) -> list:
+#|        """읽기가 겨루는 경로(번들 순서): 테이블을 모르면 그 열 이름의 모든 경로, 알면 그 테이블과 테이블 모르는 경로."""
+#|        if sr.table is None:
+#|            return self._paths_by_col.get(sr.column, [])
+#|        k = (sr.column, sr.table)
+#|        if k not in self._paths_for:
+#|            both = self._paths_by_state.get(k, []) + self._paths_by_state.get((sr.column, None), [])
+#|            self._paths_for[k] = [p for _, p in sorted(both, key=lambda x: x[0])]
+#|        return self._paths_for[k]
+#|
+#|    def _sub_ctxs(self, s: su.Substitution) -> frozenset:
+#|        """치환의 쓰기·이탈 경로가 속한 맥락(치환마다 한 번)."""
+#|        got = self._ctx_cache.get(id(s))
+#|        if got is None or got[0] is not s:
+#|            ps = list(s.write_paths) + [r.path for r in s.roles if r.role.startswith("exit_")]
+#|            got = self._ctx_cache[id(s)] = (s, frozenset(self.b.path_ctx[p] for p in ps if p in self.b.path_ctx))
+#|        return got[1]
 #|
 #|    def sub(self, rd: Read) -> su.Substitution:
 #|        if rd.sr.id not in self._subs:
-#|            paths = [p for p in self.b.paths if p.id != rd.of_path]
+#|            paths = [p for p in self.state_paths(rd.sr) if p.id != rd.of_path]
 #|            self._subs[rd.sr.id] = su.substitute_deep(rd.sr, paths, self.b.terms, self.scfg, depth=self.depth)
 #|        return self._subs[rd.sr.id]
 #|
@@ -26622,10 +26753,8 @@ if __name__ == "__main__":
 #|                level = dc.choose_level(subs, aligned=pair is not None, all_read=all_read,
 #|                                        paired_paths=frozenset(pair.paths if pair else ()),
 #|                                        guide_expandable=(not guide_reads) or gtarget_key is not None)
-#|            for s in subs:
-#|                for p in list(s.write_paths) + [r.path for r in s.roles if r.role.startswith("exit_")]:
-#|                    if p in self.b.path_ctx:
-#|                        ctxs.add(self.b.path_ctx[p])
+#|            for s in _uniq_subs(subs):
+#|                ctxs |= self._sub_ctxs(s)
 #|            if level.level == "unresolved":
 #|                unresolved.extend(level.reasons)
 #|                continue
@@ -26646,14 +26775,13 @@ if __name__ == "__main__":
 #|                t, c2 = self.guide_bool(gtarget_key, judge)
 #|                ctxs |= c2
 #|                stops = []
-#|                for s in subs:
+#|                for s in _uniq_subs(subs):              # 같은 치환을 여러 규칙이 읽어도 한 번만(순서는 처음 나온 순)
 #|                    for role in s.roles:
 #|                        if role.role in ("exit_transition", "exit_order"):
-#|                            for pr in self.b.pairs:
-#|                                if role.path in pr.paths:
-#|                                    k3 = self.guide_key(pr.guide[0], pr.guide[1], prg)
-#|                                    if k3 is not None and k3 not in [x[0] for x in stops]:
-#|                                        stops.append((k3, self.guide_bool(k3, judge)))
+#|                            for pr in self._pairs_of_path.get(role.path, ()):
+#|                                k3 = self.guide_key(pr.guide[0], pr.guide[1], prg)
+#|                                if k3 is not None and k3 not in [x[0] for x in stops]:
+#|                                    stops.append((k3, self.guide_bool(k3, judge)))
 #|                b = self.target(t, gtarget_key, judge)
 #|                for k3, (st, c3) in stops:
 #|                    ctxs |= c3
@@ -28871,7 +28999,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["make", "members", "totals"]
-#@FILE rulekit/engine/stage3/html.py a5f8e66ebb36ba80c02bc13703d2e006b94aa9ebcf06e52f7464f4afa849ba76
+#@FILE rulekit/engine/stage3/html.py 41b75781d126d487053783cbf0aa9a4f65af551b939244271d07d610c5d15b39
 #|"""보고서 HTML(설계도 §10.6): 외부 파일·CDN 없는 HTML 한 개.
 #|
 #|- 처음 그리는 것: 요약(판정 구분별 수, 일치로 세는 수, 경고·증명/표본 수, 양방향 덮인 비율)과 규칙군 표
@@ -28974,13 +29102,59 @@ if __name__ == "__main__":
 #|    return "—" if r is None else f"{r * 100:.1f}%"
 #|
 #|
+#|def _pieces(records: list):
+#|    """기록 목록의 JSON(정렬 열쇠, 빈칸 없음)을 기록 하나씩 낸다. 이어 붙이면 목록 전체를 한 번에 인코딩한 것과 같다."""
+#|    yield b"["
+#|    for i, r in enumerate(records):
+#|        if i:
+#|            yield b","
+#|        yield json.dumps(r, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+#|    yield b"]"
+#|
+#|
 #|def chunk(records: list) -> str:
-#|    raw = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-#|    return base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
+#|    """규칙군 덩어리: JSON → zlib(9) → base64. 기록 하나씩 흘려 압축한다(메모리는 기록 하나 크기, §20.30)."""
+#|    z = zlib.compressobj(9)
+#|    out = [z.compress(b) for b in _pieces(records)]
+#|    out.append(z.flush())
+#|    return base64.b64encode(b"".join(out)).decode("ascii")
 #|
 #|
 #|def unchunk(text: str) -> list:
 #|    return json.loads(zlib.decompress(base64.b64decode(text)).decode("utf-8"))
+#|
+#|
+#|def _inflated(raw: bytes, step: int = 1 << 16, cap: int = 1 << 20):
+#|    d = zlib.decompressobj()
+#|    for k in range(0, len(raw), step):
+#|        buf = raw[k:k + step]
+#|        while buf:
+#|            yield d.decompress(buf, cap)
+#|            buf = d.unconsumed_tail
+#|    yield d.flush()
+#|    if not d.eof or d.unused_data:
+#|        raise zlib.error("덩어리 끝이 맞지 않음")
+#|
+#|
+#|def same_text(text: str, records: list) -> bool:
+#|    """덩어리를 푼 JSON 글자가 기록 목록의 JSON(`chunk`와 같은 인코딩)과 바이트로 같은지, 둘 다 흘려 대조한다.
+#|    같으면 푼 내용도 같다. 다르면 거짓(인코딩만 다른 같은 내용일 수 있으니 부르는 쪽이 풀어서 다시 본다)."""
+#|    try:
+#|        got = _inflated(base64.b64decode(text, validate=True))
+#|        have = memoryview(b"")
+#|        for piece in _pieces(records):
+#|            want = memoryview(piece)
+#|            while len(want):
+#|                if not len(have):
+#|                    have = memoryview(next(got))
+#|                    continue
+#|                n = min(len(have), len(want))
+#|                if have[:n] != want[:n]:
+#|                    return False
+#|                have, want = have[n:], want[n:]
+#|        return not len(have) and not any(len(x) for x in got)
+#|    except (ValueError, zlib.error, StopIteration):
+#|        return False
 #|
 #|
 #|def _summary(m: dict) -> str:
@@ -29061,7 +29235,7 @@ if __name__ == "__main__":
 #|            f'{_score(model)}{_reviews(model)}{_notes(model)}{_limits(model)}</main>{data}<script>{_JS % PAGE_ROWS}</script></body></html>')
 #|
 #|
-#|__all__ = ["render", "chunk", "unchunk", "PAGE_ROWS"]
+#|__all__ = ["render", "chunk", "unchunk", "same_text", "PAGE_ROWS"]
 #@FILE rulekit/engine/stage3/records.py 031c0e020ec0700b6fa366fe428fb3514f32a2c61f89b122af22ded0f6096930
 #|"""판정 기록(설계도 §10.5): 판정 한 건 + 근거.
 #|
@@ -29140,7 +29314,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["make"]
-#@FILE rulekit/engine/stage3/review.py 724aa4a89e120fe0d36d00fb1ef0a8e471758afeb6e7b8f411cd6070279c07fb
+#@FILE rulekit/engine/stage3/review.py 9974c716527ebabd3e417791b681eadc1317c9c4a50df0be5439ed3cf5f6470c
 #|"""판정 지문과 사람 확인의 이월(설계도 §10.2 3-10, §12.3).
 #|
 #|- 지문: 판정 이름·판정·하위 유형·증명/표본·반례·진입점 판정과, 그 판정에 든 지침·코드 규칙의 **내용**(규칙 ID 빼고)의
@@ -29160,9 +29334,11 @@ if __name__ == "__main__":
 #|_VERDICT_KEYS = ("function", "verdict", "subtypes", "proof", "counterexamples", "entries", "excluded")
 #|
 #|
-#|def _content(rule) -> dict:
-#|    data = rule.data if hasattr(rule, "data") else rule
-#|    return {k: v for k, v in (data or {}).items() if k != "id"}
+#|def _content_json(rule) -> str:
+#|    """규칙 내용(ID 뺀 원래 사전)의 표준 JSON. IR 규칙은 읽을 때 둔 것(`Rule.content_json`), 사전은 그 자리에서."""
+#|    if hasattr(rule, "content_json"):
+#|        return rule.content_json
+#|    return canon_json({k: v for k, v in (rule or {}).items() if k != "id"})
 #|
 #|
 #|def fingerprint(rec: dict, members: dict, rules: dict) -> str:
@@ -29170,7 +29346,7 @@ if __name__ == "__main__":
 #|    m = members.get(rec["function"]) or {}
 #|    body = {k: rec.get(k) for k in _VERDICT_KEYS if rec.get(k) not in (None, [], {})}
 #|    for side in ("guide", "code"):
-#|        body[side] = sorted(canon_json(_content(rules[x])) for x in m.get(side) or () if x in rules)
+#|        body[side] = sorted(_content_json(rules[x]) for x in m.get(side) or () if x in rules)
 #|    return "v1:" + hashlib.sha256(canon_json(body).encode("utf-8")).hexdigest()[:32]
 #|
 #|
@@ -29219,7 +29395,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["fingerprint", "attach", "entry", "DECISIONS"]
-#@FILE rulekit/engine/stage3/run.py 39dc7c17def6b69b0ca75b38085eb86f664dbbd91c325f5c599406ed65099ef0
+#@FILE rulekit/engine/stage3/run.py cac4c5314d107e88fe3f5026ffe9e961f0185e5ebf36b18356a385678a9ffb4d
 #|"""3단계 실행(설계도 §10.2 3-0~3-10): 입력 → 판정 → 기록 → 규칙군 대응표 → 보고서 모형 → HTML.
 #|
 #|입력(`stage3-1`) — 판정 묶음을 얻는 길 하나:
@@ -29279,7 +29455,7 @@ if __name__ == "__main__":
 #|            cin["guide"] = [dict(r) for r in res["rules"]]
 #|            if data.get("align") is not None:
 #|                cin.pop("alignment", None)
-#|            b, meas = codeside.build(cin)
+#|            b, meas = codeside.build(cin, ledger=False)       # 장부는 판정·보고서에 쓰지 않는다(전체 규모 메모리)
 #|            have = {t["id"] for t in b["terms"]}
 #|            b["terms"] = sorted(b["terms"] + [t for t in res["terms"] if t["id"] not in have], key=lambda t: t["id"])
 #|            if res["confirmed_groups"]:
@@ -29299,9 +29475,11 @@ if __name__ == "__main__":
 #|
 #|
 #|def _aligned(ain: dict):
+#|    """정렬 층. 다시 쓴 묶음은 기록에서 떼어 돌려준다(판정이 읽은 뒤 놓을 수 있게). 뒤처리는 판정한 파이프라인을 받는다."""
 #|    from .. import align
 #|    rec = align.build(ain)
-#|    return rec["bundle"], (lambda got: align.finish(rec, got))
+#|    bundle = rec.pop("bundle")
+#|    return bundle, (lambda got, pipe: align.finish(rec, got, pipe))
 #|
 #|
 #|def _contradictions(pairs, rules: dict) -> list:
@@ -29316,13 +29494,15 @@ if __name__ == "__main__":
 #|        raise Stage3Error(f"형식은 {FORMAT}")
 #|    try:
 #|        bundle, finish, groups, contra, notes, code_ev = _bundle(data)
-#|        p = pl.Pipeline(pl.load(bundle))
+#|        # 이 단계가 만든 묶음은 IR로 바꾸는 대로 비운다(사용자가 준 `bundle`은 그대로). 전체 규모 메모리, §20.30
+#|        p = pl.Pipeline(pl.load(bundle, consume=bundle is not data.get("bundle")))
+#|        del bundle
 #|        out = p.run()
 #|        members = dict(p.members())
 #|    except IRError as e:
 #|        raise Stage3Error(f"판정 묶음: {e}") from None
 #|    if finish is not None:
-#|        out = finish(out)
+#|        out = finish(out, p)
 #|    return assemble(out, members, {r.id: r for r in p.b.rules}, groups=groups, contradictions=contra, notes=notes,
 #|                    code_ev=code_ev, config=data.get("config"), gold=data.get("gold"), reviews=data.get("reviews"))
 #|
@@ -29376,7 +29556,8 @@ if __name__ == "__main__":
 #|        if f["id"] not in blobs:
 #|            bad.append(f"덩어리 없음: {f['id']}")
 #|            continue
-#|        if hm.unchunk(blobs[f["id"]]) != model["records_by_family"][f["id"]]:
+#|        recs = model["records_by_family"][f["id"]]
+#|        if not hm.same_text(blobs[f["id"]], recs) and hm.unchunk(blobs[f["id"]]) != recs:   # 글자가 다를 때만 풀어 봄
 #|            bad.append(f"덩어리 내용 다름: {f['id']}")
 #|    for c, n in model["summary"]["by_category"].items():
 #|        if f"<td>{hm._e(c)}</td><td class=\"n\">{n}</td>" not in text:
@@ -29459,7 +29640,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["score"]
-#@FILE rulekit/engine/subject.py bba22f7f2999a3ae1f18ab2e3d089fcf4472fcdf127906063756ae21e71c37c7
+#@FILE rulekit/engine/subject.py 192e311bb18d86c4c3ecf739aea0461c0c141270d892ce16e23667be7c70dc7c
 #|"""술어 주체와 양화(설계도 4.8판 §6 subject, §10.0.6 술어 주체와 양화·값 없음·주체 사이 제약·실현 가능성).
 #|
 #|- 구체 가구(`Household`)와 쪽별 의미로 조건식 평가(`evaluate`), 가구의 차원 값(`dim_value`).
@@ -30083,14 +30264,31 @@ if __name__ == "__main__":
 #|
 #|    # 가구원 수 상한: 본인 + 증인(최댓값·최솟값·has 참·존재 참) + 인원 하한
 #|    need = 1
+#|    # 관계 인원(조건 없음) 차원이 있는 관계는 그 관계 가구원을 인원 쪽에서 한 번에 센다. 그 관계의 존재 증인과 조건 인원
+#|    # (조건을 만족하는 그 관계 가구원은 그 관계 가구원의 일부)은 따로 더하지 않고, 인원의 아래 끝으로 올린다:
+#|    # 존재가 참이면 1, 조건 인원이 k 이상이어야 하면 k. 인원 집합의 틈({0} ∪ [2, ∞) 등)을 0으로 세면 가구원을 덜 넣어
+#|    # 실현 불가로 잘못 낸다(§13.5 변이 시험 110이 찾음).
+#|    def _cnt_ok(d, s):
+#|        return d[0] == "cnt" and isinstance(s, bx.NumSet) and bool(s.ivs)
+#|    floor: dict = {}
+#|    for d, s in box.dims:
+#|        if d[0] == "exists" and not s.contains(False):
+#|            floor[d[1]] = max(floor.get(d[1], 0), 1)
+#|        elif _cnt_ok(d, s) and d[1] is not None and d[2] is not None:
+#|            floor[d[1]] = max(floor.get(d[1], 0), _least_count(s, 0))
+#|    counted = {d[1] for d, s in box.dims if _cnt_ok(d, s) and d[1] is not None and d[2] is None}
 #|    for d, s in box.dims:
 #|        if d[0] in ("max", "min"):
 #|            need += 1
 #|        elif d[0] in ("has", "exists") and not s.contains(False):
-#|            need += 1
-#|        elif d[0] == "cnt" and isinstance(s, bx.NumSet) and s.ivs:
+#|            if not (d[0] == "exists" and d[1] in counted):
+#|                need += 1
+#|        elif _cnt_ok(d, s):
+#|            if d[1] in counted and d[2] is not None:
+#|                continue                  # 그 관계 인원 쪽에서 셈
 #|            # 가능한 가장 작은 인원: 전체 인원(관계·조건 없음)은 본인 때문에 1 이상
-#|            need += _least_count(s, 1 if d[1] is None and d[3] is None else 0)
+#|            base = 1 if d[1] is None and d[3] is None else (floor.get(d[1], 0) if d[2] is None else 0)
+#|            need += _least_count(s, base)
 #|    need += more_members
 #|    n_hi = min(need, limits.max_members)
 #|    if need > limits.max_members:
@@ -30193,7 +30391,7 @@ if __name__ == "__main__":
 #|__all__ = ["Household", "Member", "evaluate", "dim_value", "household_point", "Converter", "region_of",
 #|           "realize", "Realization", "RealizeLimits", "INFEASIBLE", "LIMIT", "bundle_atom", "constant_candidates",
 #|           "TRUE", "FALSE"]
-#@FILE rulekit/engine/substitute.py 150facd0e9a2778a4e6ec36f83f89bdfa703302f5de5e7eadb97f725e731a15f
+#@FILE rulekit/engine/substitute.py b63fe0f19e851d7a411307cec6c2ff4e810bfc9bcc940e2b76caa9d5e27ad5a8
 #|"""상태 치환(설계도 4.8판 §9.7 상태 불변식, §10.0.6 원자, §13.2 116~133).
 #|
 #|뒤 단계가 상태 열 S를 읽으면(`StateRead`), 앞 단계가 S를 바꾸는 경로(`StatePath`)로 그 읽기를 조건식으로 바꾼다.
@@ -30261,6 +30459,7 @@ if __name__ == "__main__":
 #|    current: Cond | None = None      # 현재 행 조건. None이면 현재 행만 고르지 않음
 #|    row_subject: str = "self"        # row 읽기의 행: self(본인 행) | household(가구 행)
 #|    members: bool = True             # exists·not_exists가 가구원 행을 도는지(False면 신청자의 여러 키 행만 돈다)
+#|    table: str | None = None         # 읽는 상태 열의 테이블(None = 모름: 같은 열 이름의 모든 경로와 겨룸, §20.30)
 #|
 #|    def __post_init__(self):
 #|        if self.op not in READ_OPS:
@@ -30563,7 +30762,7 @@ if __name__ == "__main__":
 #|    바꾸는 것이 그 경로보다 먼저인지 정해지지 않는다. 바깥 읽기에서는 쓰기 경로일 수도 있다)."""
 #|    cfg = cfg or SubstConfig()
 #|    pre_state = pre_state or (lambda p, vals, r: _state_pred(r, p, vals))
-#|    paths = [p for p in paths if p.column == read.column]
+#|    paths = [p for p in paths if p.column == read.column and same_state(p, read)]
 #|    V = universe(read, paths, terms, cfg)
 #|    sigma = read_sigma(read, V)
 #|    res = Substitution(read.id, "ok", sigma=tuple(sorted(sigma, key=_vk)))
@@ -30711,6 +30910,11 @@ if __name__ == "__main__":
 #|    return res
 #|
 #|
+#|def same_state(p: StatePath, read: StateRead) -> bool:
+#|    """같은 상태인지: 열 이름이 같고, 테이블을 양쪽 다 알면 같은 테이블(한쪽이라도 모르면 겨루는 쪽으로 둔다)."""
+#|    return p.table is None or read.table is None or p.table == read.table
+#|
+#|
 #|def _subject_ok(p: StatePath, read: StateRead) -> bool:
 #|    if read.mode == "row" or not read.members:
 #|        if read.row_subject == "household":
@@ -30777,30 +30981,59 @@ if __name__ == "__main__":
 #|                    grew = True
 #|        return frozenset(R)
 #|
+#|    # 같은 값 집합의 R·이탈은 한 번만 구한다(쓰기 경로 수가 많아도 값 집합 수만큼).
+#|    reach_of: dict = {}
+#|    exits_of: dict = {}
 #|    exits = {}
 #|    for w in W:
-#|        R = reach(w.vals)
-#|        ex = []
-#|        for oc, osrc, guard in O_tr:
-#|            if osrc & R:
-#|                ex.append(oc if guard is None or R <= osrc else conj(oc, guard))
-#|        exits[w.id] = tuple(ex)
+#|        R = reach_of.get(w.vals)
+#|        if R is None:
+#|            R = reach_of[w.vals] = reach(w.vals)
+#|        ex = exits_of.get(R)
+#|        if ex is None:
+#|            ex = []
+#|            for oc, osrc, guard in O_tr:
+#|                if osrc & R:
+#|                    ex.append(oc if guard is None or R <= osrc else conj(oc, guard))
+#|            ex = exits_of[R] = tuple(ex)
+#|        exits[w.id] = ex
 #|
 #|    def tier(w):
 #|        return 2 if w.src is not None else (0 if w.first else 1)
 #|
+#|    # 뒤일 수 있는 쓰기 후보: 같은 층(전이 쓰기는 원래 상태가 겹칠 때만, τ), 첫 값 INSERT 뒤의 원래 상태를 보지 않는 쓰기.
+#|    # 뒤의 이탈이 같은 쓰기는 서로 세지 않는다. 층·이탈 묶음별 순서 목록으로 쓰기 경로 쌍을 모두 비교하지 않는다(§20.30).
+#|    key = {w.id: frozenset(exits[w.id]) for w in W}
+#|    by_tier: dict = {}
+#|    for i, w in enumerate(W):
+#|        by_tier.setdefault(tier(w), []).append((i, w))
+#|    groups: dict = {}
+#|
+#|    def others(t, k):
+#|        g = groups.get((t, k))
+#|        if g is None:
+#|            g = groups[(t, k)] = [(i, w2) for i, w2 in by_tier.get(t, ()) if key[w2.id] != k]
+#|        return g
+#|
 #|    terms = []
 #|    for w in W:
+#|        t, k = tier(w), key[w.id]
+#|        if t == 0 and 1 in by_tier:
+#|            cand = groups.get((0.5, k))
+#|            if cand is None:
+#|                cand = groups[(0.5, k)] = sorted(others(0, k) + others(1, k), key=lambda x: x[0])
+#|        else:
+#|            cand = others(t, k)
 #|        later = []
-#|        for w2 in W:
-#|            if w2.id == w.id or set(exits[w2.id]) == set(exits[w.id]):
-#|                continue
-#|            t, t2 = tier(w), tier(w2)
-#|            if t == t2 and (t != 2 or (w.src & w2.src)):
+#|        for _, w2 in cand:
+#|            t2 = tier(w2)
+#|            if t == t2:
+#|                if t == 2 and not (w.src & w2.src):
+#|                    continue
 #|                later.append(conj(w2.cond, Atom("timing", f"τ({w2.id}>{w.id}→{read.id})",
 #|                                                Origin(f"timing:{w2.id}>{w.id}|{read.id}", RowBinding("state")),
 #|                                                side="code")))
-#|            elif t == 0 and t2 == 1:
+#|            else:                                    # t == 0, t2 == 1
 #|                later.append(w2.cond)
 #|        guard_ins = tuple(neg(q) for q in Q_ins) if w.first else ()
 #|        terms.append(conj(w.cond, *guard_ins, *(neg(e) for e in exits[w.id]), *(neg(x) for x in later)))
@@ -30829,7 +31062,8 @@ if __name__ == "__main__":
 #|                return _prestate_atom(p, vals, r, "치환 깊이 상한")
 #|            sub = StateRead(f"{r.id}<{p.id}", r.column, "is_null" if vals == (BOTTOM,) else "in",
 #|                            None if vals == (BOTTOM,) else vals, term=r.term, mode="row", keys=dict(r.keys),
-#|                            current=r.current, row_subject=r.row_subject if r.mode == "row" else "self")
+#|                            current=r.current, row_subject=r.row_subject if r.mode == "row" else "self",
+#|                            table=p.table if p.table is not None else r.table)
 #|            rest = [q for q in ps if q.id != p.id]
 #|            rival = tuple(q.id for q in rest if q.source_state is not None and set(q.source_state) & set(vals))
 #|            inner = run(sub, rest, d - 1, rival, True)
@@ -30878,6 +31112,7 @@ if __name__ == "__main__":
 #|
 #|
 #|__all__ = ["StateRead", "SubstConfig", "Substitution", "PathRole", "substitute", "substitute_deep", "substitute_all", "read_sigma",
+#|           "same_state",
 #|           "universe", "key_compat", "current_compat", "is_business", "exists_member", "conj", "disj", "neg",
 #|           "W_CLOSED", "W_ORDER", "W_MANUAL", "W_TIME", "R_UNRESOLVED", "R_NO_WRITER", "R_TOO_LARGE"]
 #@FILE rulekit/engine/verdict.py 1cdbc283aaea3c577fc305070665483b53099eabae4d77a9b7a8506d7a210601
@@ -153938,6 +154173,115 @@ if __name__ == "__main__":
 #|  }
 #| ]
 #|}
+#@FILE tests/mutation.py 8e27b01a9b3a0ff86a52df40e7769c876535cd5b4a5baefc2bea4bc24d5397c5
+#|"""변이 연산자(설계도 §13.5 변이 시험: 연산자·상수·조건 변경).
+#|
+#|코드 쪽 규칙의 조건식(IR-1 JSON)을 한 곳만 바꾼 변이를 차례로 낸다. 같은 입력이면 같은 순서다(시드 없음).
+#|
+#|- ROR: 비교 연산자를 다른 비교 연산자로(`>=`→`>`·`<=`·`<`·`=`·`!=`, 코드 값은 `=`↔`!=`만), `is_null`↔`not_null`, `in`↔`not_in`
+#|- CON: 숫자 상수 ±1(구간은 한쪽 끝씩), 코드 값은 그 용어의 다른 코드로
+#|- NEG: 술어·묶음 하나를 `not`으로 감쌈, 이미 `not`이면 벗김
+#|- LCR: `and`↔`or`
+#|- DEL: `and`·`or`의 항 하나를 뺌(항이 둘 이상일 때)
+#|- TRUE: 조건식 전체를 참으로(조건 검사를 지운 구현)
+#|
+#|변이는 "다르게 구현된 코드"의 대역이다. 변이가 원래와 의미가 같은지(동등 변이)는 변이 연산자가 정하지 않는다:
+#|시험이 기준 구현(`rulekit.engine.reference`) 또는 사례의 의미로 따로 정한다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import copy
+#|
+#|CMP = ("=", "!=", "<", "<=", ">", ">=")
+#|FLIP = {"is_null": "not_null", "not_null": "is_null", "in": "not_in", "not_in": "in"}
+#|
+#|
+#|def _paths(c, path=()):
+#|    """조건식 안의 모든 자리(경로)와 그 노드."""
+#|    yield path, c
+#|    if isinstance(c, dict):
+#|        for k in ("and", "or"):
+#|            if k in c:
+#|                for i, x in enumerate(c[k]):
+#|                    yield from _paths(x, path + (k, i))
+#|        if "not" in c:
+#|            yield from _paths(c["not"], path + ("not",))
+#|
+#|
+#|def _put(root, path, node):
+#|    if not path:
+#|        return node
+#|    root = copy.deepcopy(root)
+#|    cur = root
+#|    for p in path[:-1]:
+#|        cur = cur[p]
+#|    cur[path[-1]] = node
+#|    return root
+#|
+#|
+#|def _is_pred(n) -> bool:
+#|    return isinstance(n, dict) and "op" in n and ("term" in n or str(n.get("subject", "")).startswith("count"))
+#|
+#|
+#|def _num(v) -> bool:
+#|    return isinstance(v, (int, float)) and not isinstance(v, bool)
+#|
+#|
+#|def _pred_mutants(n: dict, codes: dict):
+#|    op, v = n.get("op"), n.get("value")
+#|    if op in CMP:
+#|        for o in (CMP if _num(v) else ("=", "!=")):   # 코드 값에는 크기 비교가 없다
+#|            if o != op:
+#|                yield "ROR", dict(n, op=o)
+#|    if op in FLIP:
+#|        yield "ROR", dict(n, op=FLIP[op])
+#|    if _num(v):
+#|        yield "CON", dict(n, value=v + 1)
+#|        yield "CON", dict(n, value=v - 1)
+#|    elif op == "between" and isinstance(v, list) and len(v) == 2 and all(_num(x) for x in v):
+#|        for i in (0, 1):
+#|            for d in (1, -1):
+#|                w = list(v)
+#|                w[i] += d
+#|                if w[0] <= w[1]:
+#|                    yield "CON", dict(n, value=w)
+#|    elif isinstance(v, str):
+#|        for other in codes.get(n.get("term"), ()):
+#|            if other != v:
+#|                yield "CON", dict(n, value=other)
+#|
+#|
+#|def mutants(cond, codes: dict | None = None) -> list:
+#|    """조건식 `cond`의 한 곳 변이 목록 [(연산자, 변이 조건식, 자리)]. 같은 결과의 변이는 한 번만."""
+#|    codes = codes or {}
+#|    out, seen = [], set()
+#|
+#|    def add(kind, new, path):
+#|        key = repr(new)
+#|        if key not in seen and new != cond:
+#|            seen.add(key)
+#|            out.append((kind, new, path))
+#|
+#|    if cond is not True and cond is not None:
+#|        add("TRUE", True, ())
+#|    for path, n in _paths(cond):
+#|        if not isinstance(n, dict):
+#|            continue
+#|        if _is_pred(n):
+#|            for kind, m in _pred_mutants(n, codes):
+#|                add(kind, _put(cond, path, m), path)
+#|        if "not" in n:
+#|            add("NEG", _put(cond, path, copy.deepcopy(n["not"])), path)
+#|        else:
+#|            add("NEG", _put(cond, path, {"not": copy.deepcopy(n)}), path)
+#|        for k, o in (("and", "or"), ("or", "and")):
+#|            if k in n:
+#|                add("LCR", _put(cond, path, {o: copy.deepcopy(n[k])}), path)
+#|                if len(n[k]) > 1:
+#|                    for i in range(len(n[k])):
+#|                        rest = [copy.deepcopy(x) for j, x in enumerate(n[k]) if j != i]
+#|                        add("DEL", _put(cond, path, rest[0] if len(rest) == 1 else {k: rest}), path)
+#|    return out
 #@FILE tests/scale/__init__.py 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b
 #|
 #@FILE tests/scale/measure.py 12933f5e9ec76282e0e97d198819091b39f559ccc2485a5f7619c1c71498c825
@@ -154009,6 +154353,181 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    main(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else None)
+#@FILE tests/scale/measure_after.py 359e72453bdab8c98649747de2b9769fcb94a29728f5c05e12387fcc70bbed31
+#|"""정렬 이후 단계 전체 규모 실측(설계도 §15, §18 M9). 사람·개발자용, 시험 묶음에 들지 않는다.
+#|
+#|    python -X utf8 -m tests.scale.measure_after <작업 폴더> <시스템당 업무 단위 수> [묶음 크기=2000] [--reuse] [--align]
+#|
+#|M8과 같은 합성 소스(두 시스템, 함정 포함)를 색인·연결하고 코드 규칙을 작업 폴더 저장소(`SqlStore`, 묶음 처리)로 낸 뒤,
+#|그 저장소를 읽는 뒤 단계를 단계별로 잰다: 저장소 읽기(`codeside.from_store`) → IR 묶음(`bundle_of`) → 판정
+#|(`pipeline`) → 보고서 모형(`stage3.assemble`) → HTML(`stage3.render`). 단계마다 걸린 시간과 그때까지의 최대 메모리
+#|(프로세스 최대 RSS)를 낸다. 지침 쪽은 합성 효과(지급 여부·조사 상태)마다 사업별 지침 규칙을 둔다(사내 값이 아니다).
+#|`--reuse`는 같은 폴더의 색인·그래프·저장소를 다시 쓴다(뒤 단계만 다시 잴 때). `--align`은 3단계(`stage3.build`)와 같이
+#|정렬 층(`align.build`)이 묶음을 다시 쓰고 짝을 만든 뒤 판정한다(사전은 합성 용어집).
+#|
+#|용어가 합성 용어집의 물리 이름으로 이미 이어져 있어 정렬(`align`) 대기 항목은 없다. 정렬 층의 규모는 정렬 대기 항목 수에
+#|비례하고(§20.27), 여기서 재는 것은 코드 규칙 전체를 읽는 묶음·판정·보고서다.
+#|"""
+#|from __future__ import annotations
+#|
+#|import gc
+#|import hashlib
+#|import json
+#|import sys
+#|import time
+#|from pathlib import Path
+#|
+#|from rulekit import facts as F, linker as L, platform as P
+#|from rulekit.engine import codeside as C
+#|from rulekit.engine import pipeline as pl
+#|from rulekit.engine import align, stage3
+#|from rulekit.engine.codepath.stream import SqlStore
+#|from rulekit.engine.e2e import Glossary
+#|from tests.scale import synth
+#|from tests.scale.measure_paths import GLOSSARY, model, reader
+#|
+#|
+#|def _peak_mb():
+#|    """이 프로세스의 최대 RSS(MB). Linux는 /proc의 VmHWM(exec 뒤 새로 셈), 없으면 getrusage, Windows는 None."""
+#|    try:
+#|        for line in Path("/proc/self/status").read_text().splitlines():
+#|            if line.startswith("VmHWM:"):
+#|                return round(int(line.split()[1]) / 1024, 1)
+#|    except OSError:
+#|        pass
+#|    try:
+#|        import resource
+#|        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+#|    except ImportError:                       # Windows: 작업 관리자 등으로 따로 잰다
+#|        return None
+#|
+#|
+#|def guide_rules(programs) -> list:
+#|    """사업마다 지급 결정(Y·N)·조사 상태 지침 규칙(허용·필수 짝). 합성 소스의 효과 열(PAY_YN, INV_STAT)·맥락(사업)에 맞춘다."""
+#|    old = {"term": "T:AGE", "subject": "self", "op": ">=", "value": 65}
+#|    poor = {"term": "T:INC", "subject": "self", "op": "<=", "value": 100}
+#|    out = []
+#|    for prog in programs:
+#|        for term, value, when in (("T:PAY", "Y", {"and": [old, poor]}), ("T:PAY", "N", {"not": {"and": [old, poor]}}),
+#|                                  ("T:INV", "01", old)):
+#|            for role in ("GRANT", "REQUIRE"):
+#|                out.append({"id": f"g.{prog}.{term}.{value}.{role}", "kind": "ELIGIBILITY", "role": role, "when": when,
+#|                            "then": [{"type": "decide", "term": term, "value": value}], "context": {"program": prog}})
+#|    return out
+#|
+#|
+#|def build_store(work: Path, units: int, batch: int, reuse: bool) -> dict:
+#|    out = {}
+#|    roots = {name: work / "src" / name for name in ("online", "batch")}
+#|    if not reuse:
+#|        t = time.perf_counter()
+#|        out["generated"] = sum(synth.generate(root, units, seed=i, traps=True, system=name)
+#|                               for i, (name, root) in enumerate(roots.items()))
+#|        for p in list(work.glob("facts.sqlite*")) + list(work.glob("graph.sqlite*")) + list(work.glob("store.sqlite*")):
+#|            p.unlink()
+#|        prof = P.load()
+#|        F.build([f"{k}={v}" for k, v in roots.items()], work / "facts.sqlite", profile=prof)
+#|        L.link(work / "facts.sqlite", work / "graph.sqlite", prof)
+#|        out["index_link_s"] = round(time.perf_counter() - t, 1)
+#|    prof, db = model(work / "facts.sqlite")
+#|    store = work / "store.sqlite"
+#|    st = SqlStore(store)
+#|    try:
+#|        if not st.finished():
+#|            t = time.perf_counter()
+#|            g = L.Graph(work / "graph.sqlite")
+#|            try:
+#|                cs = C.CodeSide(g, reader(work / "facts.sqlite", work / "src"), Glossary(GLOSSARY), prof,
+#|                                C._platform(prof), db, {"entry_batch": batch})
+#|                cs.export(st, fingerprint=f"scale-{units}-{batch}")
+#|            finally:
+#|                g.close()
+#|            out["export_s"] = round(time.perf_counter() - t, 1)
+#|        out["store_mb"] = round(store.stat().st_size / 2 ** 20, 1)
+#|        out["counts"] = {k: st.con.execute(f"SELECT count(*) FROM {k}").fetchone()[0] for k in ("rules", "paths")}
+#|    finally:
+#|        st.close()
+#|    out["peak_mb_store"] = _peak_mb()
+#|    return out, prof, db
+#|
+#|
+#|def after(work: Path, prof: dict, db: dict, aligned: bool = False) -> dict:
+#|    """저장소를 읽는 뒤 단계. 이 함수만 따로 새 프로세스에서 돌려야 최대 메모리가 뒤 단계의 값이다."""
+#|    steps = {}
+#|
+#|    def mark(name, t):
+#|        gc.collect()
+#|        steps[name] = {"s": round(time.perf_counter() - t, 1), "peak_mb": _peak_mb()}
+#|
+#|    progs = sorted({v["program"] for v in prof.get("menu", {}).values()})
+#|    data = {"format": C.FORMAT, "glossary": GLOSSARY, "profile": prof, "db": db, "guide": guide_rules(progs),
+#|            "store": str(work / "store.sqlite")}
+#|    t = time.perf_counter()
+#|    crules, paths, reads, meta = C.from_store(data["store"], ledger=False)     # 3단계와 같이 장부는 읽지 않음
+#|    mark("store_read", t)
+#|    sizes = {"code_rules": len(crules), "paths": len(paths), "reads": len(reads)}
+#|    t = time.perf_counter()
+#|    bundle, meas = C.bundle_of(data, Glossary(GLOSSARY), crules, paths, reads, meta)
+#|    del crules, paths, reads, meta
+#|    mark("bundle", t)
+#|    finish = None
+#|    if aligned:                                # 3단계와 같은 순서: 정렬 층이 묶음을 다시 쓰고 짝을 만든다
+#|        t = time.perf_counter()
+#|        bundle.pop("pairs", None)
+#|        bundle.pop("align", None)
+#|        rec = align.build({"format": align.FORMAT, "bundle": bundle, "points": list(meas["points"]),
+#|                           "dictionary": {"terms": [dict(g, name=g["id"]) for g in GLOSSARY]}})
+#|        bundle = rec.pop("bundle")
+#|        finish = lambda got, pipe: align.finish(rec, got, pipe)  # noqa: E731
+#|        sizes["pairs"] = len(rec["pairs"])
+#|        mark("align", t)
+#|    t = time.perf_counter()
+#|    p = pl.Pipeline(pl.load(bundle, consume=True))
+#|    del bundle
+#|    out = p.run()
+#|    if finish is not None:
+#|        out = finish(out, p)
+#|    members = dict(p.members())
+#|    mark("judge", t)
+#|    sizes["verdicts"] = len(out)
+#|    t = time.perf_counter()
+#|    model_ = stage3.assemble(out, members, {r.id: r for r in p.b.rules}, code_ev=meas["evidence"])
+#|    mark("assemble", t)
+#|    t = time.perf_counter()
+#|    html = stage3.render(model_)
+#|    bad = stage3.check_html(model_, html)
+#|    mark("render", t)
+#|    sizes["html_mb"] = round(len(html.encode("utf-8")) / 2 ** 20, 1)
+#|    sizes["html_check"] = bad or "통과"
+#|    sizes["verdicts_sha"] = hashlib.sha256(json.dumps(out, ensure_ascii=False, sort_keys=True, default=str)
+#|                                           .encode("utf-8")).hexdigest()[:16]
+#|    sizes["html_sha"] = hashlib.sha256(html.encode("utf-8")).hexdigest()[:16]
+#|    sizes["by_category"] = model_["summary"]["by_category"]
+#|    return {"steps": steps, "sizes": sizes}
+#|
+#|
+#|def main(argv):
+#|    args = [a for a in argv if not a.startswith("--")]
+#|    work, units = Path(args[0]), int(args[1])
+#|    batch = int(args[2]) if len(args) > 2 else 2000
+#|    work.mkdir(parents=True, exist_ok=True)
+#|    if "--after-only" in argv:                 # 새 프로세스: 뒤 단계만(최대 메모리를 섞지 않음)
+#|        prof, db = model(work / "facts.sqlite")
+#|        return after(work, prof, db, "--align" in argv)
+#|    res, _, _ = build_store(work, units, batch, "--reuse" in argv)
+#|    import subprocess
+#|    t = time.perf_counter()
+#|    r = subprocess.run([sys.executable, "-X", "utf8", "-m", "tests.scale.measure_after", str(work), str(units),
+#|                        str(batch), "--after-only"] + (["--align"] if "--align" in argv else []), capture_output=True, text=True, encoding="utf-8")
+#|    if r.returncode:
+#|        raise SystemExit(r.stderr[-3000:])
+#|    res["after"] = json.loads(r.stdout)
+#|    res["after_total_s"] = round(time.perf_counter() - t, 1)
+#|    return res
+#|
+#|
+#|if __name__ == "__main__":
+#|    print(json.dumps(main(sys.argv[1:]), ensure_ascii=False, indent=1))
 #@FILE tests/scale/measure_link.py 2293d3ff240bc988b9c1ca6dd8589722a10d6c8e3e42115b23cf5c20ac812f0d
 #|"""연결(link-1) 규모 실측(설계도 §18 M3). 사람·개발자용, 시험 묶음에 들지 않는다.
 #|
@@ -155566,7 +156085,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_code_stream.py 75042ae54e313e0aad4a99c3ede10006fb42e47a698a31a8ff47b98525377568
+#@FILE tests/test_code_stream.py fb4774e7a1b96dbff35472ae106edf0e12cbc8fdb06539111ee7be45232840ea
 #|"""M8: 진입점 묶음 내보내기(코드 규칙 저장소)와 이어 하기.
 #|
 #|- 한 번에 메모리로 만든 결과(build)와 묶음마다 sqlite 저장소에 쌓은 결과가 규칙·경로·읽기·장부·근거·통계·접점까지 같다.
@@ -155717,6 +156236,12 @@ if __name__ == "__main__":
 #|        rules, paths, reads, meta = C.from_store(EL.path(self.work, "code_store"))
 #|        self.assertEqual(len(rules), a["counts"]["rules"])
 #|        self.assertEqual(len(paths), a["counts"]["paths"])
+#|        # 판정·보고서만 할 때(3단계)는 장부를 읽지 않는다. 나머지는 같다(§20.30)
+#|        r2, p2, d2, m2 = C.from_store(EL.path(self.work, "code_store"), ledger=False)
+#|        self.assertEqual((r2, p2, d2), (rules, paths, reads))
+#|        self.assertIsNone(m2["ledger"])
+#|        self.assertTrue(isinstance(meta["ledger"], list))
+#|        self.assertEqual({k: v for k, v in m2.items() if k != "ledger"}, {k: v for k, v in meta.items() if k != "ledger"})
 #|        # 묶음 크기가 다르면 저장소를 다시 쓰라고 거절, reset이면 처음부터
 #|        with self.assertRaises(CodeError):
 #|            EC.run(self.work, self.roots, batch=5)
@@ -155818,7 +156343,7 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
-#@FILE tests/test_contracts.py ea7bcdb8f3f09f9178ff7a8df64082c51bafcc748ab71fba2eefb0e4d9b7bb74
+#@FILE tests/test_contracts.py 3808bf389041b12914d831a5fd09f5d79be51c71432ddaf44185eb042990dd4d
 #|"""데이터 계약 시험(설계도 §5·§18 M1-h): 표준 라이브러리 검사기, `ir-1`·`pages-2` 스키마와 고정 예제.
 #|
 #|- 검사기(`rulekit.engine.schema`): 낱말마다 통과·실패 사례, 모르는 낱말은 `SchemaError`.
@@ -156075,11 +156600,12 @@ if __name__ == "__main__":
 #|        other = Path(os.environ.get("LOCAL_OCR_MCP") or ROOT.parent / "local-ocr-mcp") / "schema"
 #|        if not (other / "pages-2.schema.json").is_file():
 #|            self.skipTest("local-ocr-mcp 작업본 없음(LOCAL_OCR_MCP로 지정)")
-#|        self.assertEqual((S.CONTRACTS / "pages-2.schema.json").read_bytes(),
-#|                         (other / "pages-2.schema.json").read_bytes())
+#|        def raw(p):   # Windows 작업본(autocrlf)은 줄 끝만 CRLF로 바뀔 수 있다: 줄 끝 말고는 바이트까지 같아야 한다
+#|            return p.read_bytes().replace(b"\r\n", b"\n")
+#|        self.assertEqual(raw(S.CONTRACTS / "pages-2.schema.json"), raw(other / "pages-2.schema.json"))
 #|        for name in self.examples:
 #|            with self.subTest(name):
-#|                self.assertEqual((EXAMPLES / name).read_bytes(), (other / "examples" / name).read_bytes())
+#|                self.assertEqual(raw(EXAMPLES / name), raw(other / "examples" / name))
 #|
 #|
 #|if __name__ == "__main__":
@@ -161415,6 +161941,329 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
+#@FILE tests/test_mutation.py 1f4864547b1553e6c5e1f441ef2bc66c5abe931835b4a19e8f591ddf87380740
+#|"""M9 변이 시험(설계도 §13.5, §18 M9 "변이 점수"): 일치하는 코드를 한 곳 바꿔 엔진이 다름을 찾는지.
+#|
+#|세 층으로 본다. 변이 연산자는 `tests/mutation.py`.
+#|1. 생성 함수: 지침과 똑같이 구현한 코드(기준 구현도 일치)를 만들고 코드 조건을 바꾼다. 정답은 기준 구현
+#|   (`rulekit.engine.reference`, 가구 전수)이다. 기준이 '일치'면 동등 변이로 빼고, 다르면 엔진이 '일치'로 내면
+#|   놓친 변이다. 엔진이 동등 변이에 확정 불일치를 내면 거짓 경보다. 둘 다 0이어야 한다.
+#|2. 코퍼스: IR층 사례 중 경고 없는 일치 판정이 있는 묶음의 코드 규칙을 바꿔 파이프라인 전체로 판정한다. 규칙 수준에서
+#|   의미가 같은 변이(기준 구현의 점 공간에서 참·거짓이 모두 같음)는 동등으로 뺀다. 일치가 그대로인 변이는 파이프라인이
+#|   만든 함수 식(특칙 충돌 영역 제외·depends_on 정의역·진입점 합 포함)을 기준 구현으로 다시 판정해, 기준도 일치면 함수 수준
+#|   동등(다른 진입점이 같은 영역을 덮는 등)으로 세고, 아니면 살아남은 변이(엔진 결함)로 센다.
+#|3. 소스: 코퍼스 사례 32(조사 → 결정 두 화면)의 SQL·사례 1의 Java 조건을 바꿔 1·2·3단계 전체(e2e)로 판정한다.
+#|   변이의 의미는 만든 쪽이 안다(정수 나이 위의 다른 조건). 모두 일치가 아니어야 한다.
+#|
+#|개수는 환경 변수 RULEKIT_MUT_N(생성 함수 수, 기본 12), 기준 구현 가구 수 상한은 RULEKIT_MUT_POINTS(기본 8000)로
+#|바꾼다. 상한을 넘은 변이는 건너뛰고 따로 센다. 점수는 표준 출력에 낸다.
+#|"""
+#|import collections
+#|import copy
+#|import itertools
+#|import json
+#|import os
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit.engine import decision as dc
+#|from rulekit.engine import e2e, pipeline
+#|from rulekit.engine import reference as ref
+#|from rulekit.engine import verdict as vd
+#|from rulekit.engine.ir import Rule, cond_from_json
+#|from tests import mutation as M
+#|from tests.corpus import e2e_cases as ec
+#|from tests.test_differential import APPROX, CTX, PAY, SINGLE, TERMS, Gen
+#|
+#|N = int(os.environ.get("RULEKIT_MUT_N", "12"))
+#|MAX_POINTS = int(os.environ.get("RULEKIT_MUT_POINTS", "8000"))   # 기준 구현 가구 수 상한(넘으면 그 변이는 건너뜀·셈)
+#|CASES = Path(__file__).resolve().parent / "corpus" / "cases"
+#|CODES = {"T:FAC": ["Y", "N"]}
+#|
+#|
+#|def _rule(rid, side, cond, entry=None, role="GRANT"):
+#|    d = {"id": rid, "side": side, "kind": "ELIGIBILITY", "role": role, "when": cond, "then": PAY, "context": dict(CTX)}
+#|    if entry:
+#|        d["entry"] = entry
+#|    return Rule.from_dict(d)
+#|
+#|
+#|def _judge(guide_cond, code_cond, ref_cfg=None):
+#|    j = vd.Judge(TERMS, vd.JudgeConfig(single_rels=SINGLE))
+#|    gg = dc.group_rules([_rule("g0", "guide", guide_cond), _rule("r0", "guide", guide_cond, role="REQUIRE")])  # 상한·하한 모두
+#|    g = dc.build_guide_bool(next(iter(gg.bool_fns.values())), gg.exceptions, j)
+#|    cg = dc.group_rules([_rule("c0", "code", code_cond, "E0")])
+#|    c = dc.build_code_bool(next(iter(cg.bool_fns.values())), judge=j, exceptions=cg.exceptions)
+#|    v = vd.judge_bool(j, g, c)
+#|    rv = ref.judge_bool(TERMS, g, c, cfg=ref_cfg or ref.RefConfig(single_rels=SINGLE, max_points=MAX_POINTS))
+#|    return v, rv
+#|
+#|
+#|class GeneratedMutationTest(unittest.TestCase):
+#|    def test_mutation_score(self):
+#|        st = collections.Counter()
+#|        by_op = collections.defaultdict(collections.Counter)
+#|        missed, alarms = [], []
+#|        seed = 0
+#|        while st["bases"] < N and seed < N * 20:
+#|            gen = Gen(seed)
+#|            seed += 1
+#|            cond = gen.cond(atoms=False)
+#|            try:
+#|                v, rv = _judge(cond, cond)
+#|            except (ref.RefLimit, dc.DecisionError):
+#|                continue
+#|            if v.kind != vd.V_MATCH or rv.kind != vd.V_MATCH:   # 값 없음 규칙이 두 쪽에서 달라 같은 식도 일치가 아닌 것은 뺀다
+#|                st["base_not_match"] += 1
+#|                continue
+#|            st["bases"] += 1
+#|            for op, mut, _ in M.mutants(cond, CODES):
+#|                try:
+#|                    v, rv = _judge(cond, mut)
+#|                except ref.RefLimit:
+#|                    st["ref_limit"] += 1
+#|                    continue
+#|                except dc.DecisionError:
+#|                    st["decision_error"] += 1
+#|                    continue
+#|                if rv.kind == vd.V_MATCH:
+#|                    st["equivalent"] += 1
+#|                    if v.kind not in (vd.V_MATCH, vd.V_UNKNOWN):
+#|                        alarms.append((seed - 1, op, mut, v.label))
+#|                    continue
+#|                st["mutants"] += 1
+#|                by_op[op]["mutants"] += 1
+#|                if v.kind == vd.V_MATCH:
+#|                    missed.append((seed - 1, op, mut, rv.label))
+#|                    continue
+#|                st["killed"] += 1
+#|                by_op[op]["killed"] += 1
+#|                if v.kind == rv.kind:
+#|                    st["exact"] += 1
+#|                elif v.kind == vd.V_UNKNOWN and set(v.reasons) <= APPROX:
+#|                    st["approx"] += 1
+#|        score = st["killed"] / st["mutants"] if st["mutants"] else 0
+#|        per_op = {k: "%d/%d" % (c["killed"], c["mutants"]) for k, c in sorted(by_op.items())}
+#|        print(f"\n변이 시험(생성 함수 {st['bases']}개): 변이 {st['mutants']}, 찾음 {st['killed']}({score:.3f}), "
+#|              f"판정까지 같음 {st['exact']}, 근사로 판단 불가 {st['approx']}, 동등 {st['equivalent']}, 상한으로 건너뜀 {st['ref_limit']}, "
+#|              f"연산자별 {per_op}")
+#|        self.assertGreaterEqual(st["bases"], N)
+#|        self.assertEqual(missed, [], "기준 구현은 다르다는데 엔진이 일치로 낸 변이")
+#|        self.assertEqual(alarms, [], "기준 구현은 같다는데 엔진이 확정 불일치를 낸 변이")
+#|        self.assertEqual(st["exact"] + st["approx"], st["killed"], st)
+#|
+#|
+#|class CountExistsSweepTest(unittest.TestCase):
+#|    """관계 존재·양화·인원(조건 있음·없음)·가구원 수 술어를 지침·코드 두 쪽에 모두 짝지어 기준 구현과 대조한다.
+#|    코퍼스 변이(사례 110 '자녀 수 = 1')가 찾은 결함의 일반 회귀: 인원 집합에 틈({0} ∪ [2, ∞))이 있으면 실현 가구원 수를
+#|    덜 세어 좁음을 일치로 냈다. 기준 구현은 가구원 5명까지(자녀 3명 이상 + 다른 자녀 반례가 4명으로는 안 보임)."""
+#|
+#|    def test_sweep(self):
+#|        w = {"term": "T:AGE", "subject": "self", "op": "<", "value": 18}
+#|        preds = [{"subject": "exists:rel:child"}, {"term": "T:AGE", "subject": "any:rel:child", "op": "<", "value": 18},
+#|                 {"term": "T:AGE", "subject": "all:rel:child", "op": "<", "value": 18}]
+#|        for op in ("=", "!=", ">=", "<=", ">", "<"):
+#|            for k in (0, 1, 2):
+#|                preds += [{"subject": "count:rel:child", "op": op, "value": k},
+#|                          {"subject": "count:rel:child", "op": op, "value": k, "where": w}]
+#|        for op in ("=", ">=", "<=", "!="):
+#|            for k in (1, 2, 3):
+#|                preds.append({"subject": "count", "op": op, "value": k})
+#|        cfg = ref.RefConfig(single_rels=SINGLE, max_members=5)
+#|        n, bad = 0, []
+#|        for g, c in itertools.product(preds, preds):
+#|            try:
+#|                v, rv = _judge(g, c, cfg)
+#|            except (ref.RefLimit, dc.DecisionError):
+#|                continue
+#|            n += 1
+#|            if v.kind != rv.kind and v.kind != vd.V_UNKNOWN:
+#|                bad.append((g, c, v.kind, rv.kind))
+#|        print(f"\n인원·존재 술어 짝 {n}개: 기준 구현과 다름 {len(bad)}")
+#|        self.assertGreater(n, 2000)
+#|        self.assertEqual(bad, [])
+#|
+#|
+#|def _clean_matches(expect) -> set:
+#|    return {x["function"] for x in expect if x.get("verdict") == vd.V_MATCH and not x.get("warnings")}
+#|
+#|
+#|def _corpus_bundles():
+#|    for p in sorted(CASES.glob("*.json")):
+#|        lay = json.loads(p.read_text(encoding="utf-8"))["layers"].get("ir")
+#|        if not lay or lay.get("input") is None:
+#|            continue
+#|        many = isinstance(lay["input"], list)
+#|        for i, (b, e) in enumerate(zip(lay["input"] if many else [lay["input"]], lay["expect"] if many else [lay["expect"]])):
+#|            fns = _clean_matches(e)
+#|            if fns:
+#|                yield f"{p.stem}.{i}", b, fns
+#|
+#|
+#|def _codes(bundle) -> dict:
+#|    return {t["id"]: list(t["codes"]) for t in bundle.get("terms") or [] if t.get("codes")}
+#|
+#|
+#|def _same_meaning(terms, a, b) -> bool:
+#|    """규칙 수준 동등: 기준 구현의 점 공간(두 식의 상수 ±1, ⊥, 가구 목록)과 원자 참·거짓 조합에서 코드 의미가 같다."""
+#|    ca, cb = cond_from_json(a), cond_from_json(b)
+#|    space = ref.build_space([ca, cb], terms, ref.RefConfig(single_rels=SINGLE))
+#|    atoms = sorted(set(ref._atoms(ca)) | set(ref._atoms(cb)))
+#|    for hh in space.points:
+#|        for bits in itertools.product((False, True), repeat=len(atoms)):
+#|            env = dict(zip(atoms, bits))
+#|            if ref.holds(ca, hh, "code", terms, env) != ref.holds(cb, hh, "code", terms, env):
+#|                return False
+#|    return True
+#|
+#|
+#|def _verdicts(bundle) -> dict:
+#|    return {x["function"]: x for x in pipeline.run(bundle)}
+#|
+#|
+#|def _function_reference(bundle) -> list:
+#|    """파이프라인이 판정한 함수마다(만든 지침·코드 식 그대로) 기준 구현의 판정. 함수 수준 동등(다른 규칙·진입점이 같은 영역을
+#|    덮음, 특칙 충돌로 판정에서 뺀 영역, depends_on으로 정의역 밖)을 엔진과 따로 가린다."""
+#|    seen = []
+#|    eb, ev = vd.judge_bool, vd.judge_value
+#|
+#|    def jb(judge, g, c, D=None, warnings=()):
+#|        try:
+#|            seen.append(ref.judge_bool(judge.terms, g, c, D, cfg=ref.RefConfig(single_rels=SINGLE)).kind)
+#|        except ref.RefLimit:
+#|            seen.append(None)
+#|        return eb(judge, g, c, D, warnings)
+#|
+#|    def jv(judge, g, c, *, term_eps=None, dep=None, D=None):
+#|        try:
+#|            seen.append(ref.judge_value(judge.terms, g, c, term_eps=term_eps, dep=dep,
+#|                                        cfg=ref.RefConfig(single_rels=SINGLE)).kind)
+#|        except ref.RefLimit:
+#|            seen.append(None)
+#|        return ev(judge, g, c, term_eps=term_eps, dep=dep, D=D)
+#|    vd.judge_bool, vd.judge_value = jb, jv
+#|    try:
+#|        pipeline.run(bundle)
+#|    finally:
+#|        vd.judge_bool, vd.judge_value = eb, ev
+#|    return seen
+#|
+#|
+#|class CorpusMutationTest(unittest.TestCase):
+#|    def test_corpus_mutation_score(self):
+#|        st = collections.Counter()
+#|        survived = []
+#|        for name, bundle, fns in _corpus_bundles():
+#|            terms = pipeline.load(bundle).terms
+#|            base = _verdicts(bundle)
+#|            st["bundles"] += 1
+#|            for k, r in enumerate(bundle["rules"]):
+#|                if r.get("side") != "code" or "when" not in r:
+#|                    continue
+#|                for op, mut, _ in M.mutants(r["when"], _codes(bundle)):
+#|                    b2 = copy.deepcopy(bundle)
+#|                    b2["rules"][k]["when"] = mut
+#|                    try:
+#|                        equal = _same_meaning(terms, r["when"], mut)
+#|                    except ref.RefLimit:
+#|                        st["ref_limit"] += 1
+#|                        continue
+#|                    try:
+#|                        got = _verdicts(b2)
+#|                    except Exception as e:     # 변이가 IR 형식을 깨면(예: 묶음 원자 밖의 not) 엔진이 거절한다
+#|                        st["refused"] += 1
+#|                        if equal:
+#|                            self.fail(f"{name} {op}: 같은 의미의 변이를 엔진이 거절 {e}")
+#|                        continue
+#|                    if equal:
+#|                        st["equivalent"] += 1
+#|                        for f in fns:
+#|                            self.assertEqual(got.get(f, {}).get("verdict"), base[f]["verdict"], (name, op, mut))
+#|                        continue
+#|                    hit = [f for f in fns if got.get(f, {}).get("verdict") != vd.V_MATCH or got[f].get("warnings")]
+#|                    touched = [f for f in fns if _touches(r, f)]
+#|                    if not touched:
+#|                        st["other_function"] += 1      # 이 규칙은 경고 없는 일치 함수에 들지 않음
+#|                        continue
+#|                    if hit:
+#|                        st["mutants"] += 1
+#|                        st["killed"] += 1
+#|                        continue
+#|                    refs = _function_reference(b2)
+#|                    if refs and all(k == vd.V_MATCH for k in refs):
+#|                        st["equivalent_function"] += 1   # 규칙은 달라도 함수로는 같음(기준 구현 확인)
+#|                        continue
+#|                    st["mutants"] += 1
+#|                    survived.append((name, r["id"], op, mut, refs))
+#|        score = st["killed"] / st["mutants"] if st["mutants"] else 0
+#|        print(f"\n변이 시험(코퍼스 IR 묶음 {st['bundles']}개): 변이 {st['mutants']}, 찾음 {st['killed']}({score:.3f}), "
+#|              f"동등 {st['equivalent']}, 함수 수준 동등 {st['equivalent_function']}, 엔진 거절 {st['refused']}, 다른 함수 규칙 {st['other_function']}, 살아남음 {len(survived)}")
+#|        for s in survived:
+#|            print("  살아남음:", json.dumps(s, ensure_ascii=False))
+#|        self.assertGreater(st["mutants"], 100)
+#|        self.assertEqual(survived, [], "의미가 다른 변이인데 일치가 그대로")
+#|
+#|
+#|def _touches(rule, function) -> bool:
+#|    """규칙이 판정 함수(`용어=값@단계` 또는 `용어@단계`)의 효과를 내는지."""
+#|    stage = (rule.get("context") or {}).get("stage")
+#|    for t in rule.get("then") or []:
+#|        name = f"{t.get('term')}={t.get('value')}@{stage}" if t.get("type") == "decide" else f"{t.get('term')}@{stage}"
+#|        if name == function or function.startswith(f"{t.get('term')}=") and function.endswith(f"@{stage}"):
+#|            return True
+#|    return False
+#|
+#|
+#|SQL_AGE = [(">= 64", "64세도 조사"), (">= 66", "65세 빠짐"), ("> 65", "65세 빠짐"), ("<= 65", "방향 반대"),
+#|           ("< 65", "방향 반대"), ("= 65", "65세만"), ("<> 65", "65세만 빠짐")]
+#|SQL_STAT = [("<> 'Y'", "적합 아닌 자에게 지급"), ("= 'N'", "부적합 자에게 지급")]
+#|JAVA_AGE = [("age > 65", "65세 빠짐"), ("age >= 66", "65세 빠짐"), ("age >= 64", "64세 포함"), ("age <= 65", "방향 반대"),
+#|            ("age != 65", "65세만 빠짐"), ("!(age >= 65)", "부정")]
+#|
+#|
+#|class SourceMutationTest(unittest.TestCase):
+#|    """소스 글자를 바꾼 변이를 1·2·3단계 전체로. 기준(바꾸기 전)은 모두 일치다."""
+#|
+#|    def verdicts(self, inp):
+#|        b, _ = e2e.build(inp)
+#|        return {x["function"]: x["verdict"] for x in pipeline.run(b)}
+#|
+#|    def test_sql_mutants_case32(self):
+#|        base = ec._two_stage()
+#|        self.assertEqual(set(self.verdicts(base).values()), {vd.V_MATCH})
+#|        killed = []
+#|        for new, why in SQL_AGE:
+#|            got = self.verdicts(ec._two_stage(new))
+#|            self.assertNotEqual(got["T:INV=Y@INVESTIGATE"], vd.V_MATCH, (new, why, got))
+#|            killed.append(new)
+#|        for new, why in SQL_STAT:
+#|            inp = ec._two_stage()
+#|            f = "mappers/ElderPayMapper.xml"
+#|            inp["code"]["files"][f] = inp["code"]["files"][f].replace("INV_STAT = 'Y'", f"INV_STAT {new}")
+#|            self.assertIn(f"INV_STAT {new}", inp["code"]["files"][f])
+#|            got = self.verdicts(inp)
+#|            self.assertNotEqual(got["T:PAY=Y@DECIDE"], vd.V_MATCH, (new, why, got))
+#|            killed.append(new)
+#|        print(f"\n변이 시험(소스, 사례 32 SQL): {len(killed)}/{len(SQL_AGE) + len(SQL_STAT)} 찾음")
+#|
+#|    def test_java_mutants_case1(self):
+#|        inp, _ = ec.c1()
+#|        f = "server/ElderPayService.java"
+#|        good = copy.deepcopy(inp)
+#|        good["code"]["files"][f] = good["code"]["files"][f].replace("age > 65", "age >= 65")
+#|        self.assertEqual(self.verdicts(good)["T:PAY=Y@DECIDE"], vd.V_MATCH)
+#|        n = 0
+#|        for new, why in JAVA_AGE:
+#|            m = copy.deepcopy(good)
+#|            m["code"]["files"][f] = m["code"]["files"][f].replace("age >= 65", new)
+#|            got = self.verdicts(m)["T:PAY=Y@DECIDE"]
+#|            self.assertNotEqual(got, vd.V_MATCH, (new, why))
+#|            n += 1
+#|        print(f"\n변이 시험(소스, 사례 1 Java): {n}/{len(JAVA_AGE)} 찾음")
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
 #@FILE tests/test_pages2.py e119af31e9eee603b7df124b9c4bd0ac5e38e3ffcda35ebafd00f6945349c0e2
 #|"""local-ocr pages-2 입력(설계도 §8.1): 두 저장소가 같은 바이트로 둔 계약 예제를 감사 도구 1단계가 읽는다."""
 #|import copy
@@ -162809,6 +163658,169 @@ if __name__ == "__main__":
 #|
 #|if __name__ == "__main__":
 #|    unittest.main()
+#@FILE tests/test_scale_memory.py 330bd8adb5806c12d26550c065a41784e4d16171c828cbba5fedccc0cb70b471
+#|"""전체 규모 메모리를 줄인 변경이 결과를 바꾸지 않는지(설계도 §20.30, M9).
+#|
+#|- 정렬 층(`Rewriter`): 입력 묶음을 고치지 않고, 바꾸지 않은 조건은 입력 객체를 그대로 쓴다. 같은 입력이면 같은 출력.
+#|- 규칙 읽기(`Rule.from_dict(lean=True)`): 원래 조건 사전을 두지 않아도 `to_dict`·판정 지문(3-10)이 같다.
+#|- 묶음 읽기(`pipeline.load(consume=True)`): 읽은 결과·판정이 같고, 묶음 목록의 자리를 모두 비운다.
+#|- 보고서 덩어리: 기록 하나씩 흘려 압축한 것이 한 번에 압축한 것과 같은 바이트, 흘려 대조(`same_text`)가 다른 내용을
+#|  잡고, 압축만 다른 같은 내용은 확인을 통과한다.
+#|"""
+#|import copy
+#|import base64
+#|import importlib
+#|import json
+#|import random
+#|import unittest
+#|import zlib
+#|from pathlib import Path
+#|
+#|from rulekit.engine import align, pipeline as pl, stage3
+#|from rulekit.engine.ir import Rule, canon_json
+#|from rulekit.engine.stage3 import html as hm, review as rv
+#|
+#|s3run = importlib.import_module("rulekit.engine.stage3.run")
+#|CASES = Path(__file__).resolve().parent / "corpus" / "cases"
+#|
+#|
+#|def _inputs(fmt):
+#|    for p in sorted(CASES.glob("*.json")):
+#|        c = json.loads(p.read_text(encoding="utf-8"))
+#|        for layer in c["layers"].values():
+#|            ins = (layer or {}).get("input")
+#|            for i in (ins if isinstance(ins, list) else [ins] if ins else []):
+#|                if isinstance(i, dict) and i.get("format") == fmt:
+#|                    yield c["id"], i
+#|
+#|
+#|def _bundles():
+#|    yield from _inputs("ir-case-1")
+#|    for cid, a in _inputs("align-1"):
+#|        yield f"{cid}/정렬", align.build(copy.deepcopy(a))["bundle"]
+#|
+#|
+#|class RewriterSharingTest(unittest.TestCase):
+#|    def test_input_is_not_changed_and_output_is_stable(self):
+#|        n = 0
+#|        for cid, a in _inputs("align-1"):
+#|            before = canon_json(a)
+#|            first = align.build(a)
+#|            self.assertEqual(canon_json(a), before, f"{cid}: 입력 묶음이 바뀜")
+#|            again = align.build(copy.deepcopy(a))
+#|            self.assertEqual(canon_json(first["bundle"]), canon_json(again["bundle"]), cid)
+#|            n += 1
+#|        self.assertGreater(n, 5)
+#|
+#|    def test_unchanged_conditions_are_the_input_objects(self):
+#|        shared = 0
+#|        for cid, a in _inputs("align-1"):
+#|            src = {r["id"]: r for r in a["bundle"].get("rules") or ()}
+#|            out = align.build(a)["bundle"]
+#|            for r in out.get("rules") or ():
+#|                w = src.get(r["id"], {}).get("when")
+#|                if isinstance(w, dict) and canon_json(w) == canon_json(r.get("when")):
+#|                    self.assertIs(r["when"], w, f"{cid} {r['id']}: 바뀌지 않은 조건을 새로 만듦")
+#|                    shared += 1
+#|        self.assertGreater(shared, 0)
+#|
+#|
+#|class LeanRuleTest(unittest.TestCase):
+#|    def test_lean_rule_keeps_to_dict_and_content(self):
+#|        n = 0
+#|        for cid, b in _bundles():
+#|            for d in b.get("rules") or ():
+#|                full, lean = Rule.from_dict(d), Rule.from_dict(d, lean=True)
+#|                self.assertEqual(lean, full)
+#|                self.assertNotIn("when", lean.data)
+#|                self.assertEqual(lean.to_dict(), full.to_dict(), f"{cid} {d['id']}")
+#|                self.assertEqual(lean.content_json, canon_json({k: v for k, v in d.items() if k != "id"}))
+#|                self.assertEqual(lean.content_json, full.content_json)
+#|                n += 1
+#|        self.assertGreater(n, 100)
+#|
+#|    def test_fingerprints_are_the_same(self):
+#|        n = 0
+#|        for cid, b in _bundles():
+#|            full = {r["id"]: Rule.from_dict(r) for r in b.get("rules") or ()}
+#|            lean = {r["id"]: Rule.from_dict(r, lean=True) for r in b.get("rules") or ()}
+#|            members = {"f": {"guide": [k for k, r in full.items() if r.side == "guide"],
+#|                             "code": [k for k, r in full.items() if r.side == "code"]}}
+#|            rec = {"function": "f", "verdict": "x"}
+#|            self.assertEqual(rv.fingerprint(rec, members, lean), rv.fingerprint(rec, members, full), cid)
+#|            raw = {r["id"]: r for r in b["rules"]}             # 사전 규칙(IR 아님)도 같은 지문
+#|            self.assertEqual(rv.fingerprint(rec, members, raw), rv.fingerprint(rec, members, full), cid)
+#|            n += 1
+#|        self.assertGreater(n, 20)
+#|
+#|
+#|class ConsumeLoadTest(unittest.TestCase):
+#|    def test_same_bundle_same_verdicts_and_lists_emptied(self):
+#|        n = 0
+#|        for cid, b in _bundles():
+#|            keep = pl.load(copy.deepcopy(b))
+#|            d = copy.deepcopy(b)
+#|            used = pl.load(d, consume=True)
+#|            for k in ("terms", "rules", "paths", "path_ctx", "reads", "pairs"):
+#|                self.assertEqual(getattr(used, k), getattr(keep, k), f"{cid} {k}")
+#|            self.assertEqual([r.data for r in used.rules], [r.data for r in keep.rules], cid)
+#|            for k in ("rules", "paths", "reads"):
+#|                self.assertTrue(all(x is None for x in d.get(k) or ()), f"{cid} {k}: 자리가 남음")
+#|            self.assertEqual(canon_json(pl.Pipeline(used).run()), canon_json(pl.Pipeline(keep).run()), cid)
+#|            n += 1
+#|        self.assertGreater(n, 20)
+#|
+#|    def test_report_does_not_consume_a_given_bundle(self):
+#|        cid, b = next(_inputs("ir-case-1"))
+#|        data = {"format": stage3.FORMAT, "bundle": b}
+#|        before = canon_json(b)
+#|        stage3.build(data)
+#|        self.assertEqual(canon_json(b), before)
+#|
+#|
+#|class StreamedChunkTest(unittest.TestCase):
+#|    @staticmethod
+#|    def _one_shot(records, level=9):
+#|        raw = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+#|        return base64.b64encode(zlib.compress(raw, level)).decode("ascii")
+#|
+#|    def _records(self, rng):
+#|        words = ["판단 불가", "T:AGE", "self", "<", "경로", "x" * 40, " ", "😀"]
+#|
+#|        def v(depth=0):
+#|            if depth > 3 or rng.random() < 0.3:
+#|                return rng.choice([rng.randint(-10 ** 9, 10 ** 9), rng.random(), rng.choice(words), None, True])
+#|            if rng.random() < 0.5:
+#|                return [v(depth + 1) for _ in range(rng.randint(0, 5))]
+#|            return {rng.choice(words) + str(rng.randint(0, 9)): v(depth + 1) for _ in range(rng.randint(0, 5))}
+#|        recs = [v() for _ in range(rng.randint(0, 20))]
+#|        return recs * rng.choice((1, 1, 40))
+#|
+#|    def test_streamed_equals_one_shot_and_detects_changes(self):
+#|        rng = random.Random(30)
+#|        for _ in range(120):
+#|            recs = self._records(rng)
+#|            blob = hm.chunk(recs)
+#|            self.assertEqual(blob, self._one_shot(recs))
+#|            self.assertEqual(hm.unchunk(blob), recs)
+#|            self.assertTrue(hm.same_text(blob, recs))
+#|            self.assertFalse(hm.same_text(blob, recs + [0]))
+#|            if recs:
+#|                self.assertFalse(hm.same_text(blob, recs[:-1]))
+#|        self.assertFalse(hm.same_text("not base64!", []))
+#|        self.assertFalse(hm.same_text(base64.b64encode(b"xx").decode(), []))
+#|
+#|    def test_check_html_accepts_other_compression_of_same_content(self):
+#|        recs = [{"function": "T:A=1", "category": "일치", "id": "a"}]
+#|        model = {"families": [{"id": "F0001"}], "records_by_family": {"F0001": recs},
+#|                 "summary": {"by_category": {}}}
+#|        for blob, ok in ((self._one_shot(recs, 1), True), (hm.chunk(recs + recs), False)):
+#|            text = f'<script type="application/octet-stream" id="d-F0001">{blob}</script>'
+#|            self.assertEqual(s3run.check_html(model, text) == [], ok)
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
 #@FILE tests/test_stage3.py b3a589c1a8a0c409837e2ceaf757dd65e055cdd84db1c1f06f0bdbd89de24f45
 #|"""3단계 대조·보고서(설계도 §10.2 3-9·3-10, §10.4~§10.6, §18 M7) 시험.
 #|
@@ -163139,6 +164151,314 @@ if __name__ == "__main__":
 #|            r = subprocess.run([_node(), str(f)], capture_output=True, text=True, encoding="utf-8")
 #|        self.assertEqual(r.returncode, 0, r.stderr)
 #|        self.assertEqual(json.loads(r.stdout), m["records_by_family"][fid])
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_state_identity.py 6e7e196d85469db7f740a22f5e0d6e2f5df1895a9b2dd7c57e5d5673eeb3675e
+#|"""M9: 상태 식별(열 이름 + 테이블)과 치환의 규모(설계도 §9.7, §20.30).
+#|
+#|- 열 이름이 같아도 테이블이 다른 쓰기는 그 상태의 쓰기·이탈이 아니다. 한쪽이라도 테이블을 모르면 겨루는 쪽으로 둔다.
+#|- 쓰기 경로 쌍 비교를 층·이탈 묶음 목록으로 바꾼 `_writers_formula`가 쌍을 모두 비교하던 식과 같은 식을 낸다(무작위 대조).
+#|- 판정 준비(`Pipeline.state_paths`)가 상태별 경로를 번들 순서로 낸다.
+#|- 코드 쪽: 쓰기 경로에 쓰는 테이블, 자기 경로 읽기·문장 WHERE 읽기에 그 테이블이 붙고, 프로필 `state_tables`가 뷰·동의어를
+#|  본 테이블로 모은다.
+#|"""
+#|import random
+#|import shutil
+#|import tempfile
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit.engine import pipeline as pl
+#|from rulekit.engine import substitute as su
+#|from rulekit.engine.ir import TRUE, And, Atom, Not, Origin, RowBinding, StatePath
+#|from tests.test_engine_substitute import AGE65, CFG, INCX, TERMS, P, same
+#|
+#|
+#|def W(pid, vals, cond=TRUE, table=None, **kw):
+#|    return StatePath(pid, "STAT", "write", vals, cond=cond, table=table, **kw)
+#|
+#|
+#|def R(op, value=None, table=None, **kw):
+#|    return su.StateRead("P", "STAT", op, value, term="T:STAT", table=table, **kw)
+#|
+#|
+#|class TableIdentity(unittest.TestCase):
+#|
+#|    def test_other_table_is_not_an_exit(self):
+#|        paths = [W("W", ("Y",), AGE65, table="T_A"), W("Z", ("09",), INCX, table="T_B", source_state=("Y",))]
+#|        s = su.substitute(R("=", "Y", table="T_A"), paths, TERMS, CFG)
+#|        self.assertTrue(s.ok)
+#|        self.assertTrue(same(s.cond, AGE65))
+#|        self.assertEqual(s.exit_kinds, ())
+#|        self.assertNotIn("Z", {r.path for r in s.roles})
+#|
+#|    def test_unknown_table_competes(self):
+#|        paths = [W("W", ("Y",), AGE65, table="T_A"), W("Z", ("09",), INCX, table="T_B", source_state=("Y",))]
+#|        for read, ps in ((R("=", "Y"), paths),                                       # 읽기 테이블 모름
+#|                         (R("=", "Y", table="T_A"), [paths[0], W("Z", ("09",), INCX, source_state=("Y",))])):
+#|            s = su.substitute(read, ps, TERMS, CFG)
+#|            self.assertTrue(same(s.cond, And((AGE65, Not(INCX)))))
+#|            self.assertEqual(s.exit_kinds, ("transition",))
+#|
+#|    def test_other_table_writer_does_not_write(self):
+#|        s = su.substitute(R("=", "Y", table="T_A"), [W("V", ("Y",), AGE65, table="T_B")], TERMS, CFG)
+#|        self.assertFalse(s.ok)
+#|        self.assertEqual(s.reasons, [su.R_NO_WRITER])
+#|
+#|    def test_deep_read_keeps_the_table(self):
+#|        # Z(T_A)의 원래 상태 'Y'를 다시 치환할 때 T_B의 쓰기는 들지 않는다
+#|        paths = [W("W", ("Y",), AGE65, table="T_A"), W("Z", ("03",), INCX, table="T_A", source_state=("Y",)),
+#|                 W("V", ("Y",), P("T:DIS", "=", True), table="T_B")]
+#|        s = su.substitute_deep(R("=", "03", table="T_A"), paths, TERMS, CFG)
+#|        alone = su.substitute_deep(R("=", "03", table="T_A"), paths[:2], TERMS, CFG)
+#|        mixed = su.substitute_deep(R("=", "03"), [W(x.id, x.values, x.cond, source_state=x.source_state) for x in paths],
+#|                                   TERMS, CFG)
+#|        self.assertTrue(s.ok)
+#|        self.assertEqual(s.cond, alone.cond)
+#|        self.assertNotEqual(s.cond, mixed.cond)                 # 테이블을 모르면 V가 안쪽 쓰기로 든다
+#|
+#|    def test_pipeline_state_paths_keep_bundle_order(self):
+#|        b = pl.Bundle(TERMS, [], [W("W1", ("Y",), table="T_A"), W("W2", ("Y",)), W("W3", ("Y",), table="T_B"),
+#|                                  W("W4", ("N",), table="T_A")], {}, [], [], {}, {}, ("judge",), ())
+#|        p = pl.Pipeline(b)
+#|        self.assertEqual([x.id for x in p.state_paths(R("=", "Y", table="T_A"))], ["W1", "W2", "W4"])
+#|        self.assertEqual([x.id for x in p.state_paths(R("=", "Y"))], ["W1", "W2", "W3", "W4"])
+#|        self.assertEqual(p.state_paths(su.StateRead("Q", "OTHER", "=", "Y")), [])
+#|
+#|
+#|# ---------------------------------------------------------------- 쓰기 경로 식: 쌍 비교 판과 대조
+#|
+#|def _pairwise(W_, O_tr, Q_ins, read):
+#|    """§20.30 이전의 쌍 비교 판(대조용 사본)."""
+#|    from rulekit.engine.substitute import conj, disj, neg
+#|    if not W_:
+#|        return None
+#|    moves = [(w.src, w.vals) for w in W_ if w.src is not None]
+#|
+#|    def reach(vs):
+#|        R_ = set(vs)
+#|        grew = True
+#|        while grew:
+#|            grew = False
+#|            for src, vals in moves:
+#|                if src & R_ and not vals <= R_:
+#|                    R_ |= vals
+#|                    grew = True
+#|        return frozenset(R_)
+#|    exits = {}
+#|    for w in W_:
+#|        R_ = reach(w.vals)
+#|        exits[w.id] = tuple(oc if guard is None or R_ <= osrc else conj(oc, guard)
+#|                            for oc, osrc, guard in O_tr if osrc & R_)
+#|
+#|    def tier(w):
+#|        return 2 if w.src is not None else (0 if w.first else 1)
+#|    terms = []
+#|    for w in W_:
+#|        later = []
+#|        for w2 in W_:
+#|            if w2.id == w.id or set(exits[w2.id]) == set(exits[w.id]):
+#|                continue
+#|            t, t2 = tier(w), tier(w2)
+#|            if t == t2 and (t != 2 or (w.src & w2.src)):
+#|                later.append(conj(w2.cond, Atom("timing", f"τ({w2.id}>{w.id}→{read.id})",
+#|                                                Origin(f"timing:{w2.id}>{w.id}|{read.id}", RowBinding("state")),
+#|                                                side="code")))
+#|            elif t == 0 and t2 == 1:
+#|                later.append(w2.cond)
+#|        guard_ins = tuple(neg(q) for q in Q_ins) if w.first else ()
+#|        terms.append(conj(w.cond, *guard_ins, *(neg(e) for e in exits[w.id]), *(neg(x) for x in later)))
+#|    return disj(*terms)
+#|
+#|
+#|class WritersFormula(unittest.TestCase):
+#|
+#|    def test_same_formula_as_pairwise(self):
+#|        rnd = random.Random(20261212)
+#|        vals = ["01", "03", "09", "Y", "N"]
+#|        conds = [AGE65, INCX, P("T:DIS", "=", True), P("T:AGE", ">=", 18), TRUE]
+#|        read = R("=", "Y")
+#|        for n in range(300):
+#|            ws = []
+#|            for i in range(rnd.randint(1, 9)):
+#|                src = None if rnd.random() < 0.5 else frozenset(rnd.sample(vals, rnd.randint(1, 3)))
+#|                ws.append(su._Writer(f"W{i}", rnd.choice(conds), frozenset(rnd.sample(vals, rnd.randint(1, 2))), src,
+#|                                     src is None and rnd.random() < 0.3))
+#|            o_tr = [(rnd.choice(conds), frozenset(rnd.sample(vals, rnd.randint(1, 2))),
+#|                     None if rnd.random() < 0.6 else rnd.choice(conds)) for _ in range(rnd.randint(0, 3))]
+#|            q_ins = [rnd.choice(conds) for _ in range(rnd.randint(0, 2))]
+#|            self.assertEqual(su._writers_formula(ws, o_tr, q_ins, read), _pairwise(ws, o_tr, q_ins, read), n)
+#|
+#|
+#|# ---------------------------------------------------------------- 코드 쪽: 쓰기·읽기의 상태 테이블
+#|
+#|class CodeSideTables(unittest.TestCase):
+#|
+#|    @classmethod
+#|    def setUpClass(cls):
+#|        from rulekit import linker as L
+#|        from tests.test_code_stream import _make
+#|        cls.tmp = Path(tempfile.mkdtemp(prefix="rk-state-"))
+#|        _make(cls.tmp)
+#|        cls.g = L.Graph(cls.tmp / "graph.sqlite")
+#|
+#|    @classmethod
+#|    def tearDownClass(cls):
+#|        cls.g.close()
+#|        shutil.rmtree(cls.tmp, ignore_errors=True)
+#|
+#|    def _build(self, state_tables=None):
+#|        from tests.test_code_stream import _side
+#|        cs = _side(self.tmp, self.g)
+#|        if state_tables is not None:
+#|            cs.profile = dict(cs.profile, state_tables=state_tables)
+#|        return cs.build()
+#|
+#|    def test_paths_and_own_reads_carry_the_table(self):
+#|        rules, paths, reads = self._build()
+#|        tables = {p["id"]: p.get("table") for p in paths}
+#|        self.assertTrue(paths and all(t and t.startswith("T_") for t in tables.values()), tables)
+#|        self.assertGreater(len({t for t in tables.values()}), 1)          # 단위마다 테이블이 다르다
+#|        own = [r for r in reads if r.get("of_path")]
+#|        self.assertTrue(own)
+#|        for r in own:
+#|            self.assertEqual(r.get("table"), tables[r["of_path"]], r)
+#|
+#|    def test_profile_folds_views_into_a_state_table(self):
+#|        _, paths, _ = self._build()
+#|        some = sorted({p["table"] for p in paths})[:2]
+#|        _, paths2, reads2 = self._build({some[0]: some[1]})
+#|        got = {p["table"] for p in paths2}
+#|        self.assertNotIn(some[0], got)
+#|        self.assertIn(some[1], got)
+#|        self.assertNotIn(some[0], {r.get("table") for r in reads2})
+#|
+#|
+#|if __name__ == "__main__":
+#|    unittest.main()
+#@FILE tests/test_two_repos.py e4c77f2132130cf91e546f11a151968759b57894de11399509ad7e0187943412
+#|"""M9 두 저장소 통합 시험(설계도 §14, §18 M9 "계약 왕복"): local-ocr-mcp가 실제 지침으로 낸 결과를 이 도구가 받는다.
+#|
+#|local-ocr-mcp 작업본(`LOCAL_OCR_MCP` 또는 `../local-ocr-mcp`)의 `results/*/pages-2.json`(50MB를 넘으면 `.gz`)마다 본다.
+#|CI는 그 저장소의 main을 `_peer/local-ocr-mcp`에 받아 두고 돌린다. 작업본이 없으면 건너뛴다.
+#|
+#|- 시간: 1단계 넣기(`guideline ingest`, 명령 그대로)가 문서마다 정해진 시간 안에 끝난다(숫자 많은 쪽에서 멈추던 결함의 회귀).
+#|- 쪽: 쪽 수가 PDF 쪽 수와 같고 1부터 빠짐없으며, 쪽 글이 OCR 결과와 글자까지 같다.
+#|- 글자 회계: 조각이 쪽 글자를 모두 담고 OCR이 센 글자 수와 이 도구가 센 글자 수가 같다(불일치 쪽 0).
+#|- 판정 전달: OCR이 pass가 아니라고 한 쪽과 이 도구가 사람 확인으로 잡은 쪽이 같다.
+#|- 분절: 엔진 지침 경로(`guidepath.segment`)가 같은 조각을 같은 수로 낸다.
+#|- 같은 결과 폴더의 `pages.json`(pages-1)은 쪽 글이 pages-2와 같다.
+#|
+#|수치(쪽 수, 확인 필요 쪽 수)는 OCR 쪽이 바뀌면 바뀌므로 고정하지 않고 두 저장소 사이의 관계만 본다.
+#|"""
+#|import gzip
+#|import json
+#|import os
+#|import shutil
+#|import subprocess
+#|import sys
+#|import tempfile
+#|import time
+#|import unittest
+#|from pathlib import Path
+#|
+#|from rulekit import guideline as gl
+#|from rulekit.engine.guidepath.markers import MarkerSet
+#|from rulekit.engine.guidepath.segment import fragments
+#|
+#|ROOT = Path(__file__).resolve().parent.parent
+#|LIMIT = float(os.environ.get("RULEKIT_INGEST_LIMIT", "120"))   # 문서 하나 넣기 시간 상한(초). 지금 545쪽 2~3초
+#|
+#|
+#|def peer() -> Path:
+#|    return Path(os.environ.get("LOCAL_OCR_MCP") or ROOT.parent / "local-ocr-mcp")
+#|
+#|
+#|def results() -> list:
+#|    out = []
+#|    for d in sorted((peer() / "results").glob("*")):
+#|        for name in ("pages-2.json", "pages-2.json.gz"):
+#|            if (d / name).is_file():
+#|                out.append(d / name)
+#|                break
+#|    return out
+#|
+#|
+#|def _key(k) -> int:
+#|    return int(str(k).rsplit("/", 1)[-1])
+#|
+#|
+#|class TwoReposTest(unittest.TestCase):
+#|    @classmethod
+#|    def setUpClass(cls):
+#|        cls.docs = results()
+#|        if not cls.docs:
+#|            raise unittest.SkipTest("local-ocr-mcp 결과 없음(LOCAL_OCR_MCP로 작업본 지정)")
+#|        cls.tmp = Path(tempfile.mkdtemp(prefix="rk-two-"))
+#|
+#|    @classmethod
+#|    def tearDownClass(cls):
+#|        shutil.rmtree(cls.tmp, ignore_errors=True)
+#|
+#|    def plain(self, src: Path) -> Path:
+#|        if src.suffix != ".gz":
+#|            return src
+#|        out = self.tmp / src.parent.name / src.stem
+#|        if not out.is_file():
+#|            out.parent.mkdir(parents=True, exist_ok=True)
+#|            with gzip.open(src, "rb") as f, open(out, "wb") as g:
+#|                shutil.copyfileobj(f, g)
+#|        return out
+#|
+#|    def test_ingest_command_in_time(self):
+#|        for src in self.docs:
+#|            with self.subTest(src.parent.name):
+#|                work = self.tmp / ("work-" + src.parent.name)
+#|                t = time.monotonic()
+#|                r = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "rk.py"), "--work", str(work),
+#|                                    "guideline", "ingest", "--pages", str(self.plain(src))],
+#|                                   capture_output=True, text=True, encoding="utf-8", timeout=LIMIT * 2)
+#|                took = time.monotonic() - t
+#|                self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+#|                self.assertLess(took, LIMIT, f"넣기 {took:.1f}초")
+#|                print(f"\n두 저장소: {src.parent.name} 넣기 {took:.1f}초")
+#|
+#|    def test_pages_accounting_and_gate(self):
+#|        for src in self.docs:
+#|            with self.subTest(src.parent.name):
+#|                path = self.plain(src)
+#|                raw = json.loads(path.read_text(encoding="utf-8-sig"))
+#|                doc = gl.load_document(path)                     # 계약 스키마 검사 포함(어기면 예외)
+#|                n = raw["page_count"]
+#|                self.assertEqual(doc["page_count"], n)
+#|                self.assertEqual([p["page"] for p in doc["pages"]], list(range(1, n + 1)))
+#|                self.assertEqual([p["text"] for p in doc["pages"]], [p["text"] for p in raw["pages"]])
+#|                led = gl.build_ledger(doc["pages"], doc="g", page_count=doc["page_count"])
+#|                st = gl.page_states(led, [])
+#|                self.assertEqual(st["char_accounting_mismatch_pages"], [])
+#|                self.assertEqual(st["missing_source_pages"], [])
+#|                self.assertEqual(st["pages_beyond_count"], [])
+#|                self.assertEqual(led["docs"]["g"]["page_gaps"], [])
+#|                peer_hold = {p["page"] for p in raw["pages"] if p["gate"]["result"] != "pass" and p["chars"]}
+#|                self.assertEqual({_key(k) for k in st["held_pages"]}, peer_hold)
+#|                frs = fragments({"id": "g", "pages": doc["pages"]}, MarkerSet(None))
+#|                self.assertEqual(len(frs), len(led["fragments"]))
+#|                self.assertEqual([f.text for f in frs], [f["text"] for f in led["fragments"]])
+#|                print(f"\n두 저장소: {src.parent.name} {n}쪽, 조각 {len(frs)}, OCR 보류 {len(peer_hold)}쪽 = 도구 확인 대상, "
+#|                      f"저신뢰 숫자 쪽 {len(st['unsure_number_pages'])}")
+#|
+#|    def test_pages1_same_text(self):
+#|        for src in self.docs:
+#|            p1 = src.parent / "pages.json"
+#|            if not p1.is_file():
+#|                continue
+#|            with self.subTest(src.parent.name):
+#|                a = gl.load_document(p1)
+#|                b = gl.load_document(self.plain(src))
+#|                self.assertIn(a["schema"], gl.PAGE_SCHEMAS)
+#|                self.assertEqual([p["text"] for p in a["pages"]], [p["text"] for p in b["pages"]])
 #|
 #|
 #|if __name__ == "__main__":

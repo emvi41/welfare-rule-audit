@@ -148,6 +148,12 @@ class WorkFolderTest(unittest.TestCase):
         rules, paths, reads, meta = C.from_store(EL.path(self.work, "code_store"))
         self.assertEqual(len(rules), a["counts"]["rules"])
         self.assertEqual(len(paths), a["counts"]["paths"])
+        # 판정·보고서만 할 때(3단계)는 장부를 읽지 않는다. 나머지는 같다(§20.30)
+        r2, p2, d2, m2 = C.from_store(EL.path(self.work, "code_store"), ledger=False)
+        self.assertEqual((r2, p2, d2), (rules, paths, reads))
+        self.assertIsNone(m2["ledger"])
+        self.assertTrue(isinstance(meta["ledger"], list))
+        self.assertEqual({k: v for k, v in m2.items() if k != "ledger"}, {k: v for k, v in meta.items() if k != "ledger"})
         # 묶음 크기가 다르면 저장소를 다시 쓰라고 거절, reset이면 처음부터
         with self.assertRaises(CodeError):
             EC.run(self.work, self.roots, batch=5)

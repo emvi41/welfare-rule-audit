@@ -83,14 +83,15 @@ def _platform(case_profile: dict, work=None) -> dict:
     return prof
 
 
-def build(data: dict) -> tuple[dict, dict]:
+def build(data: dict, *, ledger: bool = True) -> tuple[dict, dict]:
     """code-1 입력 → (IR 묶음, 측정·장부). 지침 쪽은 IR 규칙 그대로(지침 층은 M6).
-    `code` 대신 `store`(작업 폴더의 코드 규칙 저장소 경로, `export`가 끝난 것)를 주면 저장한 산출물로 묶음을 만든다."""
+    `code` 대신 `store`(작업 폴더의 코드 규칙 저장소 경로, `export`가 끝난 것)를 주면 저장한 산출물로 묶음을 만든다.
+    `ledger=False`면 저장소의 장부를 읽지 않는다(측정의 `ledger`는 None, 판정·보고서만 할 때)."""
     if data.get("format") != FORMAT:
         raise CodeError(f"형식이 {FORMAT}이 아님")
     gloss = Glossary(data["glossary"])
     if data.get("store"):
-        return bundle_of(data, gloss, *from_store(data["store"]))
+        return bundle_of(data, gloss, *from_store(data["store"], ledger=ledger))
     profile = data.get("profile") or {}
     plat = _platform(profile)
     roots = data["code"]["roots"] if "roots" in data["code"] else {"": data["code"]["files"]}
@@ -118,15 +119,15 @@ def build(data: dict) -> tuple[dict, dict]:
     return bundle_of(data, gloss, crules, paths, reads, meta)
 
 
-def from_store(path) -> tuple:
-    """작업 폴더 저장소(`SqlStore`, 나 단계까지 끝난 것) → (규칙, 경로, 읽기, 측정·장부)."""
+def from_store(path, *, ledger: bool = True) -> tuple:
+    """작업 폴더 저장소(`SqlStore`, 나 단계까지 끝난 것) → (규칙, 경로, 읽기, 측정·장부). `ledger=False`면 장부는 None."""
     from .codepath.stream import SqlStore
     st = SqlStore(path)
     try:
         if not st.finished():
             raise CodeError(f"코드 규칙 저장소가 끝나지 않음: {path}(코드 규칙 작업을 먼저 끝까지 돌림)")
         out = (list(st.iter_rules()), list(st.iter_paths()), list(st.iter_reads()),
-               {"code": st.final_stats(), "ledger": list(st.iter_ledger()), "points": st.points(),
+               {"code": st.final_stats(), "ledger": list(st.iter_ledger()) if ledger else None, "points": st.points(),
                 "evidence": dict(st.iter_evidence())})
     finally:
         st.close()

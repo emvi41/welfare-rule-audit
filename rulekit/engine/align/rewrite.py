@@ -4,6 +4,9 @@
 - 지침 쪽: 술어에만 쓰인 임시 용어가 확정되면 표준 용어로 바꾼다. 표준 용어 술어의 값이 코드가 아니라 뜻 글자이면
   (예: "중증") 그 용어 값 뜻과 정확히 같은 코드 하나로 바꾼다. 효과로 쓰인 임시 용어는 그대로 두고 짝으로 잇는다.
 - 정해지지 않은 술어는 추측으로 맞추지 않고 opaque 원자로 남긴다(사유: 용어 미정 / 공통코드 뜻 없음).
+
+바꾸지 않은 조건 부분은 새로 만들지 않고 입력의 객체를 그대로 쓴다(전체 규모 메모리, §20.30). 이 층과 뒤 단계는
+묶음의 조건 객체를 제자리에서 고치지 않는다(바꿀 때는 새 객체를 만든다).
 """
 from __future__ import annotations
 
@@ -51,13 +54,16 @@ class Rewriter:
 
     # 조건 하나 다시 쓰기
     def cond(self, x, side):
+        """조건 다시 쓰기. 바뀐 곳이 없으면 입력 객체를 그대로 돌려준다."""
         if isinstance(x, list):
-            return [self.cond(v, side) for v in x]
+            out = [self.cond(v, side) for v in x]
+            return x if all(a is b for a, b in zip(out, x)) else out
         if not isinstance(x, dict):
             return x
         if isinstance(x.get("term"), str) and "op" in x:
             return self.pred(x, side)
-        return {k: self.cond(v, side) for k, v in x.items()}
+        out = {k: self.cond(v, side) for k, v in x.items()}
+        return x if all(out[k] is v for k, v in x.items()) else out
 
     def pred(self, p: dict, side: str):
         tid = p["term"]
@@ -70,7 +76,7 @@ class Rewriter:
             return _opaque(p, side, R_TERM_OPEN, (it.text if side == "guide" else it.column) or tid)
         if side == "guide":
             return self._labels(p)
-        return dict(p)
+        return p
 
     def _renamed(self, p, side, term, vm, label):
         q = dict(p, term=term)
@@ -87,10 +93,10 @@ class Rewriter:
         tdef = self.dic.ir_def(p["term"]) or self.terms.get(p["term"]) or {}
         codes = tdef.get("codes")
         if not codes or "value" not in p:
-            return dict(p)
+            return p
         codes = {str(c) for c in codes}
         vals = p["value"] if isinstance(p["value"], list) else [p["value"]]
-        out = []
+        out, same = [], True
         for v in vals:
             if str(v) in codes:
                 out.append(v)
@@ -99,6 +105,9 @@ class Rewriter:
             if c is None:
                 return _opaque(p, "guide", R_NO_MEANING, p["term"])
             out.append(c)
+            same = False
+        if same:
+            return p
         return dict(p, value=out if isinstance(p["value"], list) else out[0])
 
     def effects(self, effs: list, side: str) -> list:
@@ -117,7 +126,8 @@ class Rewriter:
         return out
 
     def bundle(self, b: dict) -> dict:
-        b = copy.deepcopy(b)
+        # 규칙·경로·읽기는 아래에서 바깥 객체를 새로 만든다(바뀌지 않은 조건은 입력과 같은 객체). 나머지는 복사한다.
+        b = {k: (v if k in ("rules", "paths", "reads") else copy.deepcopy(v)) for k, v in b.items()}
         rules = []
         for r in b.get("rules") or ():
             side = r.get("side")
