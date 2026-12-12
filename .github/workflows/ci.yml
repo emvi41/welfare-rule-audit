@@ -22,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: local-ocr-mcp (두 저장소 통합 시험: 계약·실제 OCR 결과)
+      - name: "local-ocr-mcp (두 저장소 통합 시험, 계약과 실제 OCR 결과)"
         uses: actions/checkout@v4
         with:
           repository: emvi41/local-ocr-mcp
